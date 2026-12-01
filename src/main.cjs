@@ -1,0 +1,807 @@
+// Opsyn 2.0 main process: hosts, terminals, files, assistant, settings.
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, clipboard, Menu, shell, Tray, nativeImage, net, systemPreferences } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const { randomUUID } = require('node:crypto');
+const { pathToFileURL } = require('node:url');
+const { Store } = require('./store.cjs');
+const { SSHSession } = require('./ssh.cjs');
+const { AgentService } = require('./agent/service.cjs');
+const { PromptBroker } = require('./prompt-broker.cjs');
+const { groupHosts } = require('./app/host-order.mjs');   // ESM, loaded synchronously (no top-level await)
+const { cleanQuickTasks, quickTasks, QUICK_TASK_LIMITS } = require('./app/quick-tasks.mjs');
+const { validateText } = require('./clipboard.cjs');
+const localFiles = require('./local-files.cjs');
+const { MAX_EDIT_BYTES, digest, decodeText, encodeText, EditSessions } = require('./text-edit.cjs');
+const edits = new EditSessions();   // files open in the editor dialog
+const { readSshConfig } = require('./ssh-config.cjs');
+const configExport = require('./config-export.cjs');
+const { Delegation } = require('./delegate.cjs');
+const { migrate } = require('./migrate.cjs');
+const { identityKey, probeInventory } = require('./host-os.cjs');
+const { resolveDataDir } = require('./data-dir.cjs');
+const atomicFile = require('./atomic-file.cjs');
+const { HostMonitor } = require('./host-monitor.cjs');
+const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
+
+app.setName('Opsyn');
+const root = path.join(__dirname, '..');
+// userData is the data directory itself, so Electron's key for saved passwords lives with the data.
+// Must run before app ready; a packaged build moves the pre-2.0.2 "Termus" folder to "Opsyn".
+const dataPath = process.env.OPSYN_DATA_DIR || (app.isPackaged ? resolveDataDir(app.getPath('appData')).directory : path.join(root, 'data'));
+app.setPath('userData', dataPath);
+
+const indexUrl = pathToFileURL(path.join(root, 'dist/index.html')).href;
+const connections = new Map();   // id -> SSHSession (terminal or sftp)
+const transfers = new Map();     // id -> { controller }
+const conflicts = new Map();     // id -> resolve
+let window, store, agent, prompts, migration, preferences, delegation;
+
+function send(message) {
+  if (window && !window.isDestroyed()) window.webContents.send('opsyn:event', message);
+}
+
+function trusted(event) {
+  return window && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame && event.senderFrame.url.split('#')[0] === indexUrl;
+}
+
+function handle(name, action) {
+  ipcMain.handle('opsyn:' + name, async (event, ...args) => {
+    if (!trusted(event)) throw new Error('拒绝未授权请求');
+    return action(...args);
+  });
+}
+
+function session(id) {
+  const ssh = connections.get(id);
+  if (!ssh) throw new Error('连接已关闭');
+  return ssh;
+}
+
+// ---- preferences (theme, terminal) ------------------------------------------
+// Window-button strip (Windows / Linux): the top bar's --bg and --muted tokens, one per theme.
+const { PALETTES } = require('./ui/palettes.cjs');
+const titleColors = (theme, palette) => (PALETTES[palette] || PALETTES.opsyn).title[theme === 'light' ? 'light' : 'dark'];
+const titleBarOverlay = (theme, palette) => ({ ...titleColors(theme, palette), height: 47 });
+// Tray and window icon in the palette's colours (scripts/generate-icons.cjs). The installer, exe and
+// shortcuts keep the default — and so does the taskbar of an installed copy: Windows 11 takes the
+// button's icon from the Start menu shortcut, not from the window (decisions 2026-11-30).
+function appIcon(palette) {
+  const ext = process.platform === 'win32' ? '.ico' : '.png';
+  return palette && palette !== 'opsyn' && Object.hasOwn(PALETTES, palette)
+    ? path.join(root, 'assets', 'palettes', palette + ext)
+    : path.join(root, 'assets', 'opsyn' + ext);
+}
+function trayImage(palette) {
+  const icon = nativeImage.createFromPath(appIcon(palette));
+  return process.platform === 'win32' || icon.isEmpty() ? icon : icon.resize({ width: 22, height: 22 });   // .ico carries its own sizes
+}
+// Window buttons, window icon and tray follow the theme and palette as soon as they change.
+function applyLook({ theme, palette }) {
+  if (process.platform === 'darwin') return;
+  window?.setTitleBarOverlay?.(titleBarOverlay(theme, palette));
+  window?.setIcon?.(appIcon(palette));
+  if (!trayTimer) tray?.setImage(trayImage(palette));   // while animating, the next frame takes the new palette
+  else if (trayTimer === 'still') tray?.setImage(trayFrameImage(palette, 4));
+}
+const PREFERENCE_DEFAULTS ={ theme: 'dark', terminalFontSize: 14, terminalFont: 'jetbrains', terminalHighlights: true, hostView: 'grid' };
+function loadPreferences() {
+  try {
+    const saved = { ...PREFERENCE_DEFAULTS, ...JSON.parse(fs.readFileSync(path.join(dataPath, 'preferences.json'), 'utf8')) };
+    if (saved.palette === 'termlo') saved.palette = 'opsyn';   // the default palette's id before 3.2
+    return saved;
+  }
+  catch { return { ...PREFERENCE_DEFAULTS }; }
+}
+function savePreferences(input) {
+  const next = { ...preferences };
+  if (['dark', 'light'].includes(input.theme)) next.theme = input.theme;
+  const palette = input.palette === 'termlo' ? 'opsyn' : input.palette;   // the default palette's id before 3.2 (settings imported from then)
+  if (typeof palette === 'string' && Object.hasOwn(PALETTES, palette)) next.palette = palette;
+  if (Number.isInteger(input.terminalFontSize) && input.terminalFontSize >= 11 && input.terminalFontSize <= 22) next.terminalFontSize = input.terminalFontSize;
+  if (['grid', 'list'].includes(input.hostView)) next.hostView = input.hostView;
+  if ([1, 2, 4].includes(input.terminalLayout)) next.terminalLayout = input.terminalLayout;   // 整屏 / 两屏 / 四屏
+  if (['jetbrains', 'cascadia', 'system'].includes(input.terminalFont)) next.terminalFont = input.terminalFont;
+  if (typeof input.terminalHighlights === 'boolean') next.terminalHighlights = input.terminalHighlights;
+  if (typeof input.closeToTray === 'boolean') next.closeToTray = input.closeToTray;
+  if (typeof input.filesLocal === 'boolean') next.filesLocal = input.filesLocal;
+  // Host groups folded away in lists (pickers).
+  if (Array.isArray(input.collapsedGroups) && input.collapsedGroups.length <= 500 && input.collapsedGroups.every(name => typeof name === 'string' && name.length <= 100)) next.collapsedGroups = [...new Set(input.collapsedGroups)];
+  // Group order the user dragged into place: names only (hosts keep their own group field).
+  if (Array.isArray(input.groupOrder) && input.groupOrder.length <= 500 && input.groupOrder.every(name => typeof name === 'string' && name.length <= 100)) next.groupOrder = [...new Set(input.groupOrder)];
+  // The assistant's quick-task tags, edited by the user (absent = the built-in defaults).
+  if (Object.hasOwn(input, 'quickTasks')) { const list = cleanQuickTasks(input.quickTasks); if (list) next.quickTasks = list; }
+  if (typeof input.trayHintShown === 'boolean') next.trayHintShown = input.trayHintShown;
+  if (typeof input.updateCheck === 'boolean') next.updateCheck = input.updateCheck;
+  if (typeof input.guideDone === 'boolean') next.guideDone = input.guideDone;
+  if (typeof input.askedInTerminal === 'boolean') next.askedInTerminal = input.askedInTerminal;
+  if (typeof input.updateSeen === 'string' && /^[\w.-]{1,40}$/.test(input.updateSeen)) next.updateSeen = input.updateSeen;
+  // Card order the user dragged into place: host ids only; unknown ids are harmless and skipped.
+  if (Array.isArray(input.hostOrder) && input.hostOrder.length <= 2000 && input.hostOrder.every(id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id))) next.hostOrder = [...new Set(input.hostOrder)];
+  const file = path.join(dataPath, 'preferences.json');
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  fs.writeFileSync(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
+  atomicFile.renameSync(temporary, file);
+  preferences = next;
+  return preferences;
+}
+
+// ---- host key verification --------------------------------------------------
+function verifier({ quiet = false } = {}) {
+  return async (host, fingerprint) => {
+    const previous = store.known(host);
+    if (previous === fingerprint) return true;
+    if (previous) {
+      if (!quiet) await prompts.ask({ type: 'error', message: '服务器指纹变了，已拒绝连接', detail: `${host.name} · ${host.address}:${host.port}\n\n原指纹：${previous}\n现指纹：${fingerprint}\n\n如果确认服务器换过密钥，请到"设置 → 已知主机"删除旧记录后重新连接。`, buttons: ['知道了'] });
+      return false;
+    }
+    const { response } = await prompts.ask({ type: 'question', message: '第一次连接，请确认服务器身份', detail: `${host.name} · ${host.address}:${host.port}\n\n${fingerprint}\n\n请和服务器管理员提供的指纹核对。`, buttons: ['取消', '信任并连接'] });
+    if (response !== 1) return false;
+    const current = store.known(host);
+    if (current && current !== fingerprint) return false;
+    store.trust(host, fingerprint);
+    return true;
+  };
+}
+
+function credentialsFor(route, supplied = {}) {
+  return Object.fromEntries(route.map(host => {
+    const input = supplied[host.id] || {};
+    return [host.id, host.auth === 'key' ? { passphrase: String(input.passphrase || '') } : { password: input.password ?? store.password(host.id) }];
+  }));
+}
+
+// Learn the OS of a host once connected (shown on host cards, given to the assistant).
+const probed = new Map();
+// Live metrics ride on the terminals the user opened: a terminal open means "online". File
+// sessions linger in the background and the assistant's have no kind, so neither is sampled.
+const monitor = new HostMonitor({ notify: message => send(message) });
+SSHSession.observe = (hostId, ssh) => {
+  if (ssh.kind === 'terminal') monitor.attach(hostId, ssh);
+  let key;
+  try { key = identityKey(store.get(hostId)); } catch { return; }
+  if (Date.now() - (probed.get(hostId + key) || 0) < 60000) return;
+  probed.set(hostId + key, Date.now());
+  probeInventory(ssh).then(info => {
+    if (info && store.cacheInventory(hostId, info, key)) send({ type: 'hosts', hosts: store.list() });
+  }).catch(() => {});
+};
+
+async function openConnection(id, hostId, credentials, kind, size = {}) {
+  if (typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id) || connections.has(id)) throw new Error('连接标识无效');
+  if (connections.size >= 24) throw new Error('最多同时打开 24 个连接');
+  const route = store.route(hostId);
+  const ssh = new SSHSession();
+  ssh.kind = kind;
+  connections.set(id, ssh);
+  ssh.on('data', data => send({ type: 'data', id, data }));
+  ssh.on('fault', message => send({ type: 'fault', id, message }));
+  ssh.on('stage', message => send({ type: 'stage', id, message }));
+  ssh.on('status', status => {
+    send({ type: 'status', id, status });
+    if (status === 'closed') { connections.delete(id); edits.dropConnection(id); }
+  });
+  try {
+    await ssh.connectRoute(route, credentialsFor(route, credentials), verifier());
+    if (ssh.closed) throw new Error('连接已取消');
+    if (kind === 'sftp') {
+      const channel = await ssh.sftp();
+      channel.on('close', () => ssh.close());
+      ssh.emit('status', 'ready');
+    } else {
+      const cols = Number.isInteger(size.cols) ? Math.max(2, Math.min(size.cols, 500)) : 100;
+      const rows = Number.isInteger(size.rows) ? Math.max(2, Math.min(size.rows, 500)) : 30;
+      await ssh.shell(cols, rows);
+    }
+    return true;
+  } catch (error) {
+    ssh.close();
+    connections.delete(id);
+    throw error;
+  }
+}
+
+// ---- transfers ----------------------------------------------------------------
+async function runTransfer(id, direction, name, run) {
+  const transferId = randomUUID();
+  const controller = new AbortController();
+  transfers.set(transferId, { controller });
+  const notify = data => send({ type: 'transfer', id, transferId, direction, name, ...data });
+  notify({ state: 'started' });
+  try {
+    const result = await run({
+      signal: controller.signal,
+      onProgress: progress => notify({ state: 'running', ...progress }),
+      conflict: 'ask',
+      resolveConflict: info => new Promise(resolve => {
+        const conflictId = randomUUID();
+        conflicts.set(conflictId, resolve);
+        notify({ state: 'conflict', conflictId, name: info.name, conflictType: info.type, incoming: info.incoming, existing: info.existing });
+      }),
+    });
+    notify({ state: 'done', files: result.files, bytes: result.bytes, skipped: result.skipped?.length || 0 });
+    return result;
+  } catch (error) {
+    notify({ state: error.name === 'AbortError' ? 'cancelled' : 'failed', message: error.message });
+    if (error.name !== 'AbortError') throw error;
+    return { cancelled: true };
+  } finally {
+    transfers.delete(transferId);
+  }
+}
+
+// ---- update check ---------------------------------------------------------------
+// Installed builds look for a newer release on GitHub shortly after start and twice a day; the
+// user is told and downloads it from the release page. Can be turned off in Settings.
+let update = { checking: false, result: null, error: '', checkedAt: 0 };
+async function runUpdateCheck() {
+  if (update.checking) return update;
+  update = { ...update, checking: true };
+  send({ type: 'update', update });
+  try {
+    update = { checking: false, result: await checkForUpdate({ current: app.getVersion(), fetch: net.fetch }), error: '', checkedAt: Date.now() };
+  } catch (error) {
+    update = { ...update, checking: false, error: error.message, checkedAt: Date.now() };
+  }
+  send({ type: 'update', update });
+  return update;
+}
+function scheduleUpdateChecks() {
+  if (!app.isPackaged) return;   // development and test runs never reach out on their own
+  const tick = () => { if (preferences.updateCheck !== false) runUpdateCheck(); };
+  setTimeout(tick, 15000).unref?.();
+  setInterval(tick, 12 * 60 * 60 * 1000).unref?.();
+}
+
+// ---- IPC ----------------------------------------------------------------------
+function installHandlers() {
+  handle('init', () => ({
+    hosts: store.list(),
+    preferences,
+    migration,
+    platform: process.platform,
+    version: app.getVersion(),
+    metrics: monitor.snapshot(),
+    update,
+  }));
+  handle('checkUpdate', () => runUpdateCheck());
+  handle('openRelease', url => {
+    const safe = releaseUrl(url);
+    if (!safe) throw new Error('只能打开 Opsyn 的发布页');
+    return shell.openExternal(safe);
+  });
+  handle('savePreferences', input => {
+    const saved = savePreferences(input || {});
+    applyLook(saved);
+    return saved;
+  });
+  handle('answerPrompt', (id, response) => prompts.answer(id, response));
+
+  // hosts
+  handle('saveHost', input => store.save(input));
+  handle('setHostGroup', (ids, group) => store.setGroup(ids, group));
+  handle('deleteHost', id => {
+    if ([...connections.values()].some(ssh => ssh.hostId === id)) throw new Error('请先关闭这台主机的终端和文件连接');
+    store.remove(id);
+    return store.list();
+  });
+  handle('pickKey', async () => {
+    const result = await dialog.showOpenDialog(window, { title: '选择 SSH 私钥', defaultPath: path.join(os.homedir(), '.ssh'), properties: ['openFile', 'showHiddenFiles'] });
+    return result.canceled ? null : result.filePaths[0];
+  });
+  handle('previewSshConfig', () => {
+    const { hosts, warnings } = readSshConfig({ homeDir: os.homedir() });
+    const existing = store.list();
+    return {
+      hosts: hosts.map(host => ({
+        ...host,
+        duplicate: existing.some(h => h.address === host.address && Number(h.port) === Number(host.port) && h.username === host.username),
+      })),
+      warnings: warnings.slice(0, 20),
+    };
+  });
+  handle('importSshConfig', ids => {
+    if (!Array.isArray(ids)) throw new Error('导入列表无效');
+    const { hosts } = readSshConfig({ homeDir: os.homedir() });
+    const wanted = new Set(ids);
+    // Jump hosts are listed before the hosts using them; keep that order and remap ids.
+    const mapping = new Map();
+    const needed = new Set();
+    const mark = id => { if (!id || needed.has(id)) return; needed.add(id); mark(hosts.find(h => h.id === id)?.jumpHostId); };
+    for (const id of wanted) mark(id);
+    let imported = 0;
+    for (const host of hosts) {
+      if (!needed.has(host.id)) continue;
+      const { id, ...input } = host;
+      const duplicate = store.list().find(h => h.address === input.address && Number(h.port) === Number(input.port) && h.username === input.username && (h.jumpHostId || '') === (mapping.get(input.jumpHostId) || ''));
+      if (duplicate) { mapping.set(id, duplicate.id); continue; }
+      const before = new Set(store.list().map(h => h.id));
+      const after = store.save({ ...input, jumpHostId: mapping.get(input.jumpHostId) || '', needsKeyFile: input.auth === 'key' && !input.keyPath });
+      mapping.set(id, after.find(h => !before.has(h.id)).id);
+      imported++;
+    }
+    return { hosts: store.list(), imported };
+  });
+
+  // To another computer: a sealed .opsyn file with the parts the user picks (src/config-export.cjs).
+  // Secrets (host passwords, API keys) leave this process only inside the file, locked with the
+  // export password; the page never sees them, only counts.
+  const settingsHere = () => agent.store.config;
+  handle('exportConfig', async ({ parts = {}, exportPassword } = {}) => {
+    const data = {};
+    const secrets = { hosts: new Map(), channels: new Map() };
+    let unreadable = 0;
+    if (Array.isArray(parts.hosts) && parts.hosts.length) {
+      data.hosts = configExport.withJumpHosts(store.data.hosts, parts.hosts);
+      if (exportPassword) for (const host of data.hosts) {
+        if (!host.encryptedPassword) continue;
+        try { secrets.hosts.set(host.id, store.password(host.id)); } catch { unreadable++; }
+      }
+    }
+    if (parts.channels) {
+      const { channels, activeId, fallbackId, maxRounds } = settingsHere();
+      data.channels = { list: channels, activeId, fallbackId, maxRounds };
+      if (exportPassword) for (const channel of channels) {
+        if (!channel.encryptedKey) continue;
+        try { secrets.channels.set(channel.id, agent.store.key(channel.id)); } catch { unreadable++; }
+      }
+    }
+    if (parts.quickTasks) data.quickTasks = quickTasks(preferences);
+    if (parts.security) data.security = agent.store.publicSettings().securityLevels;
+    if (parts.settings) data.settings = { ...preferences };
+    const text = configExport.buildExport(data, { secrets, exportPassword });
+    const stamp = new Date().toISOString().slice(0, 10);
+    const result = await dialog.showSaveDialog(window, {
+      title: '导出配置', defaultPath: path.join(app.getPath('documents'), `Opsyn-配置-${stamp}.opsyn`),
+      filters: [{ name: 'Opsyn 配置文件', extensions: ['opsyn'] }],
+    });
+    if (result.canceled || !result.filePath) return null;
+    fs.writeFileSync(result.filePath, text, { mode: 0o600 });
+    return { path: result.filePath, hosts: data.hosts?.length || 0, channels: data.channels?.list.length || 0, secrets: secrets.hosts.size + secrets.channels.size, unreadable };
+  });
+  let pendingImport = null;   // the opened file, until it is imported or another one is opened
+  handle('openConfigFile', async () => {
+    const result = await dialog.showOpenDialog(window, { title: '导入配置', properties: ['openFile'], filters: [{ name: 'Opsyn 配置文件', extensions: ['opsyn', 'termlo'] }, { name: '所有文件', extensions: ['*'] }] });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const file = result.filePaths[0];
+    if (fs.statSync(file).size > 5 * 1024 * 1024) throw new Error(configExport.BROKEN);
+    const opened = configExport.readExport(fs.readFileSync(file, 'utf8'));
+    pendingImport = opened;
+    const existing = store.list();
+    const channelsHere = settingsHere().channels;
+    return {
+      file: path.basename(file), exportedAt: opened.exportedAt, hasSecrets: !!opened.secrets,
+      hosts: (opened.hosts || []).map(h => ({
+        id: h.id, name: String(h.name || ''), address: String(h.address || ''), port: Number(h.port) || 22, username: String(h.username || ''),
+        group: String(h.group || ''), duplicate: existing.some(e => configExport.sameEndpoint(e, h)),
+      })),
+      channels: (opened.channels?.list || []).map(c => ({ name: c.name, model: c.model, duplicate: channelsHere.some(e => e.baseUrl === c.baseUrl && e.model === c.model) })),
+      quickTasks: opened.quickTasks?.length || 0,
+      security: !!opened.security,
+      settings: opened.settings ? Object.keys(opened.settings) : [],
+    };
+  });
+  handle('importConfigFile', ({ parts = {}, exportPassword } = {}) => {
+    const opened = pendingImport;
+    if (!opened) throw new Error('请重新选择要导入的文件');
+    // Wrong export password: nothing is imported, the page asks again.
+    const secrets = exportPassword ? configExport.unlockSecrets(opened.secrets, exportPassword, opened.magic) : { hosts: new Map(), channels: new Map() };
+    const report = { hosts: 0, existingHosts: 0, passwords: 0, needKey: 0, channels: 0, keys: 0, quickTasks: 0, security: false, settings: false, failed: [] };
+    // Hosts: jump hosts first, re-linked; same address + port + user is skipped.
+    if (Array.isArray(parts.hosts) && parts.hosts.length && opened.hosts) {
+      const plan = configExport.planImport(opened.hosts, parts.hosts, store.list());
+      const mapping = new Map();
+      for (const { ref, input, duplicateOf } of plan) {
+        if (duplicateOf) { mapping.set(ref, duplicateOf); report.existingHosts++; continue; }
+        const keyHere = input.auth === 'key' && typeof input.keyPath === 'string' && fs.existsSync(input.keyPath.replace(/^~(?=$|[\\/])/, os.homedir()));
+        const password = input.auth === 'password' ? secrets.hosts.get(ref) : undefined;
+        const keep = password && safeStorage.isEncryptionAvailable();
+        try {
+          const before = new Set(store.list().map(h => h.id));
+          const after = store.save({
+            ...input, jumpHostId: mapping.get(input.jumpHostId) || '',
+            ...(input.auth === 'key' && !keyHere ? { keyPath: '', needsKeyFile: true } : {}),
+            ...(keep ? { password, rememberPassword: true } : {}),
+          });
+          mapping.set(ref, after.find(h => !before.has(h.id)).id);
+          report.hosts++;
+          if (keep) report.passwords++;
+          if (input.auth === 'key' && !keyHere) report.needKey++;
+        } catch (error) { report.failed.push(`${input.name || input.address}：${error.message}`); }
+      }
+    }
+    // Model channels: added through the same checks as typing them in; same address + model is skipped.
+    if (parts.channels && opened.channels) {
+      const hadChannels = settingsHere().channels.length > 0;
+      const mapping = new Map();
+      for (const channel of opened.channels.list) {
+        const same = settingsHere().channels.find(e => e.baseUrl === channel.baseUrl && e.model === channel.model);
+        if (same) { mapping.set(channel.id, same.id); continue; }
+        const apiKey = secrets.channels.get(channel.id);
+        try {
+          const before = new Set(settingsHere().channels.map(c => c.id));
+          agent.configure({ op: 'save', channel: { name: channel.name, baseUrl: channel.baseUrl, model: channel.model, ...(apiKey ? { apiKey } : {}) } });
+          mapping.set(channel.id, settingsHere().channels.find(c => !before.has(c.id)).id);
+          report.channels++;
+          if (apiKey) report.keys++;
+        } catch (error) { report.failed.push(`通道 ${channel.name || channel.model}：${error.message}`); }
+      }
+      // A computer that had no channels takes over which one is in use, the fallback and the round limit.
+      if (!hadChannels) {
+        const active = mapping.get(opened.channels.activeId);
+        const fallback = mapping.get(opened.channels.fallbackId);
+        try {
+          if (active) agent.configure({ op: 'use', id: active });
+          agent.configure({ op: 'options', ...(fallback && fallback !== active ? { fallbackId: fallback } : {}), ...(Number.isInteger(opened.channels.maxRounds) ? { maxRounds: opened.channels.maxRounds } : {}) });
+        } catch (error) { report.failed.push(`通道设置：${error.message}`); }
+      }
+    }
+    if (parts.security && opened.security) {
+      try { agent.configure({ op: 'levels', levels: opened.security }); report.security = true; }
+      catch (error) { report.failed.push(`安全级别：${error.message}`); }
+    }
+    const patch = {};
+    if (parts.quickTasks && opened.quickTasks) {
+      const incoming = cleanQuickTasks(opened.quickTasks) || [];
+      const merged = configExport.mergeQuickTasks(quickTasks(preferences), incoming, QUICK_TASK_LIMITS.count);
+      report.quickTasks = merged.length - quickTasks(preferences).length;
+      patch.quickTasks = merged;
+    }
+    if (parts.settings && opened.settings) { Object.assign(patch, opened.settings); report.settings = true; }
+    if (Object.keys(patch).length) {
+      const saved = savePreferences(patch);   // validates every key, ignores the rest
+      applyLook(saved);
+    }
+    pendingImport = null;
+    return { ...report, failed: report.failed.slice(0, 10), hostList: store.list(), preferences };
+  });
+
+  // terminals and files
+  handle('connect', (id, hostId, credentials, size) => openConnection(id, hostId, credentials, 'terminal', size).then(() => { connections.get(id).hostId = hostId; return true; }));
+  handle('connectFiles', (id, hostId, credentials) => openConnection(id, hostId, credentials, 'sftp').then(() => { connections.get(id).hostId = hostId; return true; }));
+  handle('disconnect', id => { connections.get(id)?.close(); connections.delete(id); edits.dropConnection(id); });
+  handle('resize', (id, cols, rows) => session(id).resize(cols, rows));
+  ipcMain.on('opsyn:write', (event, id, data) => {
+    if (!trusted(event)) return;
+    try { session(id).write(data); } catch (error) { send({ type: 'fault', id, message: error.message }); }
+  });
+  handle('listRemote', (id, directory) => session(id).list(directory));
+  handle('mkdirRemote', (id, directory) => session(id).mkdirp(directory));
+  handle('createRemote', (id, target) => session(id).createFile(target));
+  handle('renameRemote', (id, from, to) => session(id).rename(from, to));
+  handle('removeRemote', async (id, target, isDirectory) => {
+    const ssh = session(id);
+    if (!isDirectory) return ssh.removeFile(target);
+    const { response } = await prompts.ask({ type: 'warning', message: `删除文件夹 ${path.posix.basename(target)} 及其全部内容？`, detail: `${target}\n\n删除后无法恢复。`, buttons: ['取消', '删除文件夹'] });
+    if (response !== 1) return { cancelled: true };
+    return ssh.removeDirectory(target, { force: true });
+  });
+  handle('upload', async (id, remoteDirectory, localPaths) => {
+    const ssh = session(id);
+    let paths = Array.isArray(localPaths) ? localPaths.filter(p => typeof p === 'string' && path.isAbsolute(p)) : [];
+    if (!paths.length) {
+      const result = await dialog.showOpenDialog(window, { title: '上传到服务器', properties: ['openFile', 'multiSelections'] });
+      if (result.canceled) return { cancelled: true };
+      paths = result.filePaths;
+    }
+    const results = [];
+    for (const local of paths) results.push(await runTransfer(id, 'upload', path.basename(local), options => ssh.upload(local, remoteDirectory, options)));
+    return results;
+  });
+  handle('uploadFolder', async (id, remoteDirectory) => {
+    const result = await dialog.showOpenDialog(window, { title: '上传文件夹', properties: ['openDirectory'] });
+    if (result.canceled) return { cancelled: true };
+    return runTransfer(id, 'upload', path.basename(result.filePaths[0]), options => session(id).upload(result.filePaths[0], remoteDirectory, options));
+  });
+  // Into the folder open in the local pane, or (no folder given) one the user picks now.
+  handle('download', async (id, remotePaths, localDirectory) => {
+    const ssh = session(id);
+    let target;
+    if (localDirectory != null) target = localFiles.checkLocalFolder(localDirectory);
+    else {
+      const result = await dialog.showOpenDialog(window, { title: '下载到…', defaultPath: path.join(os.homedir(), 'Downloads'), properties: ['openDirectory', 'createDirectory'] });
+      if (result.canceled) return { cancelled: true };
+      target = result.filePaths[0];
+    }
+    for (const remote of remotePaths) await runTransfer(id, 'download', path.posix.basename(remote), options => ssh.download(remote, target, options));
+    return { directory: target };
+  });
+  handle('cancelTransfer', transferId => transfers.get(transferId)?.controller.abort());
+  handle('answerConflict', (conflictId, answer) => {
+    const resolve = conflicts.get(conflictId);
+    if (!resolve) return false;
+    conflicts.delete(conflictId);
+    resolve(answer);
+    return true;
+  });
+  // Editor dialog (files page). Opening reads the file and starts an edit session; a save names
+  // that session (never a path from the page) and is refused when the file changed meanwhile.
+  const readForEdit = async (side, connectionId, target) => {
+    if (side === 'remote') return session(connectionId).readFile(target, MAX_EDIT_BYTES);
+    if (side !== 'local' || typeof target !== 'string' || !path.isAbsolute(target)) throw new Error('文件路径无效');
+    const stats = await fs.promises.stat(target);
+    if (!stats.isFile()) throw new Error('这不是文件');
+    if (stats.size > MAX_EDIT_BYTES) throw new Error(`文件超过 ${MAX_EDIT_BYTES / 1024 / 1024} MB，请用本机软件编辑`);
+    return fs.promises.readFile(target);
+  };
+  handle('openText', async (side, connectionId, target) => {
+    const buffer = await readForEdit(side, connectionId, target);
+    const { text, eol, bom } = decodeText(buffer);
+    const editId = edits.open({ side, connectionId: side === 'remote' ? connectionId : null, path: target, hash: digest(buffer), eol, bom });
+    return { editId, text, eol, bom, size: buffer.length };
+  });
+  handle('saveText', async (editId, text, options = {}) => {
+    const edit = edits.get(editId);
+    const next = encodeText(text, edit);
+    edits.check(editId, await readForEdit(edit.side, edit.connectionId, edit.path), { force: options?.force === true });
+    if (edit.side === 'remote') {
+      await session(edit.connectionId).writeFileInPlace(edit.path, next);
+      const back = await readForEdit('remote', edit.connectionId, edit.path);
+      if (digest(back) !== digest(next)) throw new Error('保存后读回的内容不一致，请重新打开文件检查');
+    } else {
+      // This computer: write a temp file next to it and swap it in (keeps the old file intact on failure).
+      const temporary = `${edit.path}.opsyn-${randomUUID()}.tmp`;
+      const { mode } = await fs.promises.stat(edit.path);
+      try { await fs.promises.writeFile(temporary, next, { mode }); await atomicFile.rename(temporary, edit.path); }
+      catch (error) { await fs.promises.unlink(temporary).catch(() => {}); throw error; }
+    }
+    edits.saved(editId, next);
+    return { size: next.length };
+  });
+  handle('closeText', editId => { edits.close(editId); });
+  // Local pane (read only). No folder: where it starts.
+  handle('listLocal', folder => localFiles.listLocal(folder === undefined || folder === null ? (process.env.OPSYN_LOCAL_START || localFiles.startFolder()) : folder));
+  handle('showInFolder', target => { if (typeof target === 'string' && path.isAbsolute(target)) shell.openPath(target); });
+
+  // known hosts
+  handle('knownHosts', () => Object.entries(store.data.knownHosts).map(([key, fingerprint]) => {
+    const [address, port] = JSON.parse(key);
+    return { key, address, port, fingerprint };
+  }));
+  handle('forgetHostKey', key => store.forget(key));
+
+  // clipboard
+  // Electron 44 made the clipboard asynchronous (it returns promises); await keeps both kinds working.
+  handle('readClipboard', async () => validateText(await clipboard.readText()));
+  handle('writeClipboard', async text => { await clipboard.writeText(validateText(text)); });
+  handle('editMenu', readOnly => {
+    Menu.buildFromTemplate([
+      { role: 'cut', label: '剪切', enabled: !readOnly },
+      { role: 'copy', label: '复制' },
+      { role: 'paste', label: '粘贴', enabled: !readOnly },
+      { type: 'separator' },
+      { role: 'selectAll', label: '全选' },
+    ]).popup({ window });
+  });
+
+  // assistant
+  handle('agentState', () => agent.state());
+  handle('delegateInfo', () => delegation.info());
+  handle('delegateEnable', enabled => delegation.setEnabled(enabled === true));
+  handle('delegateRotate', () => delegation.rotate());
+  handle('delegateCancelTransfer', id => { delegation.cancelTransfer({ transferId: String(id) }); });
+  // One-click add in editors that take an install link. Built here from the live link, never from
+  // the page, so only these two fixed addresses can be opened.
+  handle('delegateInstall', target => {
+    const { link } = delegation.info();
+    if (target === 'vscode') return shell.openExternal('vscode:mcp/install?' + encodeURIComponent(JSON.stringify({ name: 'opsyn', type: 'http', url: link })));
+    if (target === 'cursor') return shell.openExternal('cursor://anysphere.cursor-deeplink/mcp/install?name=opsyn&config=' + encodeURIComponent(Buffer.from(JSON.stringify({ url: link })).toString('base64')));
+    throw new Error('不支持的智能体');
+  });
+  handle('agentTask', id => agent.task(id));
+  handle('agentConfigure', input => agent.configure(input));
+  handle('agentTest', input => agent.test(input || {}));
+  handle('agentStart', input => ({ id: agent.start(input).id }));
+  handle('agentFollowup', input => agent.followup(input));
+  handle('agentResume', input => ({ id: agent.resume(input).id }));
+  handle('agentAnswer', input => ({ id: agent.answer(input).id }));
+  handle('agentExecutePlan', input => ({ id: agent.executePlan(input).id }));
+  handle('agentApprove', input => ({ id: agent.approve(input).id }));
+  handle('agentPause', async id => { await agent.pause(id); return agent.state(); });
+  handle('agentRemove', async input => {
+    const { id, clean = false, credentials = {} } = typeof input === 'string' ? { id: input } : input || {};
+    const result = await agent.remove(id, { clean: !!clean, credentials });
+    return { ...result, state: agent.state() };
+  });
+  handle('agentRecover', input => agent.recover(input));
+  handle('agentArchive', input => agent.archive(input || {}));
+  handle('agentAddHosts', input => agent.addHosts(input || {}));
+  handle('agentAddAttachments', paths => {
+    const files = Array.isArray(paths) ? paths.filter(p => typeof p === 'string' && path.isAbsolute(p)) : [];
+    if (!files.length) throw new Error('没有可添加的文件');
+    return agent.attachments.importFiles(files);
+  });
+  handle('agentPickAttachments', async () => {
+    const result = await dialog.showOpenDialog(window, { title: '添加附件（单个最多 25 MB）', properties: ['openFile', 'multiSelections'] });
+    return result.canceled ? [] : agent.attachments.importFiles(result.filePaths);
+  });
+  handle('agentDropAttachment', id => agent.attachments.drop(id));
+}
+
+function createWindow() {
+  window = new BrowserWindow({
+    width: 1360, height: 860, minWidth: 1000, minHeight: 680,
+    show: false, autoHideMenuBar: true, title: 'Opsyn',
+    backgroundColor: titleColors(preferences.theme, preferences.palette).color,
+    // The app draws its own top bar; the system keeps only the window buttons, in our colors.
+    ...(process.platform === 'darwin'
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 17 } }
+      : { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlay(preferences.theme, preferences.palette) }),
+    icon: appIcon(preferences.palette),
+    webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
+  });
+  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  window.webContents.on('will-navigate', event => event.preventDefault());
+  window.once('ready-to-show', () => window.show());
+  // Closing the window keeps Opsyn (and its terminals) running in the tray, like most desktop
+  // tools; the tray menu quits. The first time, say where it went.
+  window.on('close', event => {
+    if (quitting || !tray || preferences.closeToTray === false) return;
+    event.preventDefault();
+    window.hide();
+    if (!preferences.trayHintShown) {
+      tray.displayBalloon?.({ title: 'Opsyn 还在运行', content: '终端连接保持不断。点托盘图标打开，右键可以退出。', iconType: 'info' });
+      savePreferences({ trayHintShown: true });
+    }
+  });
+  window.loadURL(indexUrl);
+}
+
+// ---- tray (Windows / Linux) -------------------------------------------------------------
+let tray = null, quitting = false;
+function showWindow() {
+  if (!window || window.isDestroyed()) return createWindow();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+function trayMenu() {
+  // Same sections as the in-app host pickers: a disabled group title, then that group's hosts.
+  const sections = groupHosts(store.list(), preferences.hostOrder, preferences.groupOrder);
+  const openTerminal = h => ({ label: h.name, click: () => { showWindow(); send({ type: 'navigate', page: 'terminal', params: { hostId: h.id } }); } });
+  const items = sections.flatMap((s, i) => [
+    ...(s.name ? [...(i ? [{ type: 'separator' }] : []), { label: s.name, enabled: false }] : []),
+    ...s.hosts.map(openTerminal),
+  ]);
+  const terminals = [...connections.values()].filter(ssh => ssh.kind === 'terminal' && !ssh.closed).length;
+  return Menu.buildFromTemplate([
+    { label: '打开 Opsyn', click: showWindow },
+    { label: '打开终端', enabled: items.length > 0, submenu: items },
+    { type: 'separator' },
+    { label: terminals ? `退出（关闭 ${terminals} 个终端）` : '退出 Opsyn', click: () => { quitting = true; app.quit(); } },
+  ]);
+}
+// ---- delegated work shows outside the window ---------------------------------------------
+// While another agent's task runs, the tray star twinkles and the taskbar button shows Windows'
+// "busy" bar; the tooltip says who asked for what. Waiting for that agent to decide is quiet.
+let activityKey = '', activityTimer = null, trayTimer = null, trayFrame = 0;
+const trayFrames = new Map();
+function trayFrameImage(palette, n) {
+  const id = Object.hasOwn(PALETTES, palette) ? palette : 'opsyn';
+  const key = id + n;
+  if (!trayFrames.has(key)) {
+    const icon = nativeImage.createFromPath(path.join(root, 'assets', 'tray', `${id}-${n}${process.platform === 'win32' ? '.ico' : '.png'}`));
+    trayFrames.set(key, process.platform === 'win32' || icon.isEmpty() ? icon : icon.resize({ width: 22, height: 22 }));
+  }
+  return trayFrames.get(key);
+}
+function activityTip(list) {
+  if (!list.length) return 'Opsyn';
+  const working = list.filter(a => !a.waiting);
+  if (list.length === 1) {
+    const [a] = list;
+    return `Opsyn · ${a.waiting ? `等 ${a.by} 决定` : `${a.by} 发起的对话进行中`}：${a.title}（${a.hosts.join('、')}）`.slice(0, 120);
+  }
+  const by = [...new Set(list.map(a => a.by))].join('、');
+  return `Opsyn · ${list.length} 个智能体发起的对话（${by}）${working.length ? `，${working.length} 个进行中` : '，都在等决定'}`.slice(0, 120);
+}
+function activityChanged() {
+  if (activityTimer || quitting) return;
+  activityTimer = setTimeout(() => { activityTimer = null; showActivity(); }, 200);
+}
+function showActivity() {
+  if (!delegation || quitting) return;
+  const list = delegation.activity();
+  const key = JSON.stringify(list);
+  if (key === activityKey) return;
+  activityKey = key;
+  send({ type: 'delegate-activity', activity: list });
+  const working = list.some(a => !a.waiting);
+  tray?.setToolTip(activityTip(list));
+  if (window && !window.isDestroyed()) window.setProgressBar(working ? 2 : -1, { mode: working ? 'indeterminate' : 'none' });
+  if (!tray) return;
+  if (working && !trayTimer) {
+    if (systemPreferences.getAnimationSettings?.().prefersReducedMotion) { tray.setImage(trayFrameImage(preferences.palette, 4)); trayTimer = 'still'; return; }
+    trayTimer = setInterval(() => { trayFrame = (trayFrame + 1) % 8; tray?.setImage(trayFrameImage(preferences.palette, trayFrame)); }, 140);
+  } else if (!working && trayTimer) {
+    if (trayTimer !== 'still') clearInterval(trayTimer);
+    trayTimer = null;
+    tray.setImage(trayImage(preferences.palette));
+  }
+}
+
+function createTray() {
+  if (process.platform === 'darwin' || tray) return;
+  tray = new Tray(trayImage(preferences.palette));
+  tray.setToolTip('Opsyn');
+  tray.on('click', showWindow);
+  // Built on demand so the host list and terminal count are current.
+  if (process.platform === 'win32') tray.on('right-click', () => tray.popUpContextMenu(trayMenu()));
+  else tray.setContextMenu(trayMenu());
+}
+
+app.whenReady().then(() => {
+  fs.mkdirSync(dataPath, { recursive: true });
+  migration = migrate(dataPath);
+  preferences = loadPreferences();
+  store = new Store(dataPath, safeStorage);
+  prompts = new PromptBroker(send);
+  agent = new AgentService({
+    directory: dataPath,
+    vault: safeStorage,
+    hosts: { get: id => store.get(id), list: () => store.list(), route: id => store.route(id), password: id => store.password(id) },
+    verify: verifier({ quiet: true }),
+    notify: message => { send(message); delegation?.changed(); activityChanged(); },
+  });
+  // Other agents hand work to Opsyn over MCP (src/delegate.cjs); off until the person turns it on.
+  delegation = new Delegation({
+    dataPath, agent, vault: safeStorage,
+    // Transfers the agent runs itself: a session of their own on the host's route, with the saved
+    // credentials and the quiet fingerprint check (only hosts already confirmed get here).
+    connect: async hostId => {
+      const route = store.route(hostId);
+      const ssh = new SSHSession();
+      ssh.on('fault', () => {});
+      try { await ssh.connectRoute(route, credentialsFor(route), verifier({ quiet: true })); return ssh; }
+      catch (error) { ssh.close(); throw error; }
+    },
+    // The Files page lists them beside the person's own, with who asked; the person can cancel.
+    onTransfer: view => send({ type: 'delegate-transfer', ...view }),
+    // Never sent anywhere or overwritten by a download: the private keys of saved hosts.
+    protectedPaths: () => store.list().filter(h => h.auth === 'key' && h.keyPath && path.isAbsolute(h.keyPath)).map(h => h.keyPath),
+    hosts: {
+      list: () => store.list(), route: id => store.route(id), known: host => !!store.known(host),
+      save: input => { const hosts = store.save(input); send({ type: 'hosts', hosts }); return hosts; },
+      remove: id => {
+        if ([...connections.values()].some(ssh => ssh.hostId === id)) throw new Error('这台主机的终端或文件连接还开着，请用户先在 Opsyn 里关掉');
+        store.remove(id);
+        send({ type: 'hosts', hosts: store.list() });
+      },
+    },
+    onChange: () => { send({ type: 'delegate' }); activityChanged(); },
+    // A host another agent added waits for the person: password and the first connection.
+    onHostAdded: (host, by) => send({ type: 'delegate-host', hostId: host.id, name: host.name, by }),
+  });
+  delegation.listen();
+  // No menu bar on Windows / Linux (the window draws its own top bar). macOS needs the standard
+  // menu: Cmd+C / V / X / A / Z, Cmd+Q, Cmd+W and Cmd+M only work through its items.
+  Menu.setApplicationMenu(process.platform === 'darwin'
+    ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+    : null);
+  installHandlers();
+  createWindow();
+  createTray();
+  scheduleUpdateChecks();
+});
+
+// One Opsyn per data directory: launching it again brings the running window back.
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('second-instance', () => { if (app.isReady()) showWindow(); });
+
+app.on('before-quit', () => {
+  quitting = true;
+  // Stop everything that draws on the tray before it goes (the "working" animation and the pending
+  // activity update would otherwise touch a destroyed tray and Electron shows an error box).
+  if (trayTimer && trayTimer !== 'still') clearInterval(trayTimer);
+  trayTimer = null;
+  clearTimeout(activityTimer);
+  activityTimer = null;
+  tray?.destroy();
+  tray = null;
+  monitor.close();
+  agent?.close();
+  delegation?.close();
+  for (const ssh of connections.values()) ssh.close();
+});
+app.on('window-all-closed', () => app.quit());

@@ -1,0 +1,1050 @@
+// Assistant (2.2): one conversation per session, sessions listed on the left by host.
+// Commands sit in the conversation as expandable rows. Only decisions are cards — plan,
+// question, approval (risk gate), recovery, result. Everything else is one line.
+import { api, html, raw, ico, render, $, on, dialog, confirm, toast, fail, menu, contextMenu, duration, when, escape, sectionRows, bytes, copied, selectable, uid } from './ui.js';
+import { groupHosts } from './host-order.mjs';
+import { quickTasks, moveQuickTask, DEFAULT_QUICK_TASKS, QUICK_TASK_ICONS, QUICK_TASK_LIMITS } from './quick-tasks.mjs';
+
+const STATUS = {
+  running: ['执行中', 'running'], awaiting_input: ['等你回答', 'warning'], awaiting_approval: ['等你确认', 'warning'], plan_ready: ['方案待确认', 'accent'],
+  awaiting_reply: ['等你回复', 'accent'], needs_input: ['需要补充', 'warning'], completed: ['已完成', 'success'],
+  failed: ['失败', 'danger'], paused: ['已暂停', ''], idle: ['未开始', ''],
+};
+
+// Minimal, safe markdown for model output: fenced code, tables, lists, headings,
+// paragraphs, inline code and bold. Everything is escaped first; no raw HTML passes.
+const inline = text => escape(text)
+  .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+  .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+
+function markdownBlock(block) {
+  const lines = block.split('\n');
+  const out = [];
+  let paragraph = [];
+  const flush = () => { if (paragraph.length) out.push('<p>' + paragraph.map(inline).join('<br>') + '</p>'); paragraph = []; };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!line.trim()) { flush(); continue; }
+    if (line.trim().startsWith('|') && TABLE_RULE.test(lines[i + 1] || '')) {
+      flush();
+      const head = cells(line);
+      const rows = [];
+      for (i += 2; i < lines.length && lines[i].trim().startsWith('|'); i++) rows.push(cells(lines[i]));
+      i--;
+      out.push(`<div class="md-table"><table><thead><tr>${head.map(c => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+      continue;
+    }
+    const list = line.match(/^\s*([-*]|\d+[.)])\s+(.*)$/);
+    if (list) {
+      flush();
+      const ordered = /\d/.test(list[1]);
+      const items = [];
+      for (; i < lines.length; i++) {
+        const m = lines[i].match(/^\s*([-*]|\d+[.)])\s+(.*)$/);
+        if (!m || /\d/.test(m[1]) !== ordered) break;
+        items.push(`<li>${inline(m[2])}</li>`);
+      }
+      i--;
+      out.push(`<${ordered ? 'ol' : 'ul'} class="md-list">${items.join('')}</${ordered ? 'ol' : 'ul'}>`);
+      continue;
+    }
+    const heading = line.match(/^#{1,6}\s+(.*)$/);
+    if (heading) { flush(); out.push(`<p class="md-heading">${inline(heading[1])}</p>`); continue; }
+    paragraph.push(line.trim());
+  }
+  flush();
+  return out.join('');
+}
+
+function prose(text) {
+  const blocks = String(text || '').split(/```[\w-]*\n?/);
+  return raw(blocks.map((block, i) => i % 2
+    ? `<pre class="code" translate="no"><code>${escape(block.replace(/\n$/, ''))}</code></pre>`
+    : markdownBlock(block)).join(''));
+}
+
+const basename = path => String(path || '').split('/').filter(Boolean).pop() || path;
+const shorten = (text, n = 60) => { const line = String(text || '').trim().split('\n')[0]; return line.length > n ? line.slice(0, n - 1) + '…' : line; };
+
+// Human label for an execution-console row.
+function toolLabel(event) {
+  const a = event.args || {};
+  switch (event.name) {
+    case 'run': return a.purpose ? shorten(a.purpose, 48) : `运行 ${shorten(a.command, 48)}`;
+    case 'inspect': return { overview: '检查系统概况', docker: '查看 Docker 容器', service: `检查服务 ${a.target || ''}`, process: `查找进程 ${a.target || ''}` }[a.topic] || '只读检查';
+    case 'read_file': return `读取 ${basename(a.path)}`;
+    case 'write_file': return `${a.purpose ? shorten(a.purpose, 40) : '修改 ' + basename(a.path)}（可撤销）`;
+    case 'upload': return '上传附件';
+    case 'wait': return `等待后台命令 ${a.id || ''}`;
+    case 'cancel': return `停止后台命令 ${a.id || ''}`;
+    case 'web': return a.query ? `搜索 ${shorten(a.query, 40)}` : `读取网页 ${shorten(a.url, 40)}`;
+    default: return null;   // ask / plan / finish show up as cards instead
+  }
+}
+
+const CONSOLE_STATE = { completed: 'success', failed: 'failed', timeout: 'failed', interrupted: 'failed', running: 'running', awaiting_approval: 'waiting' };
+
+export function createAssistantPage(element, app) {
+  const { store } = app;
+  let state = { settings: {}, tasks: [], activeId: null };
+  let task = null;            // full detail of the open task
+  let currentId = null;
+  let composing = null;       // { hostIds, attachments }: a new conversation being written
+  let archivedView = false;   // the sidebar lists archived conversations instead
+  let refreshTimer = null;
+  let thinking = null;        // { taskId, events, text }: live preview of the model's reasoning, cleared by the next event
+  let draft = '';
+  let imeComposing = false;   // an input method is composing in the message box (see draw)
+
+  render(element, html`<div class="assistant-page" id="assistant-root"></div>`);
+  const root = $('#assistant-root', element);
+
+  // ---- data ---------------------------------------------------------------------------
+  async function refresh() {
+    try {
+      state = await api.agentState();
+      if (currentId && state.tasks.some(t => t.id === currentId)) task = await api.agentTask(currentId);
+      else if (currentId) { currentId = null; task = null; }
+      // A wrong password typed for this session must be asked again next time.
+      if (task?.status === 'failed' && /认证|登录|authentication/i.test(task.notice || '')) app.forgetCredentials(task.hostIds);
+      draw();
+    } catch (error) { fail(error); }
+  }
+  function scheduleRefresh() {
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(refresh, 120);
+  }
+
+  function openTask(id) {
+    currentId = id;
+    composing = null;
+    refresh();
+  }
+
+  // ---- layout -----------------------------------------------------------------------------
+  function draw() {
+    if (element.hidden && root.childElementCount) return;
+    const keepFocus = document.activeElement?.id === 'assistant-input';
+    const caret = keepFocus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+    let main;
+    if (!state.settings.baseUrl || !state.settings.model || state.settings.keyBroken) main = setupView();
+    // A task is being opened but its detail has not arrived yet: don't fall back to the
+    // new-conversation view, which would recreate `composing` and keep the page there.
+    else if (currentId && !task && !composing) main = html`<div class="files-state"><span class="spinner"></span></div>`;
+    else if (composing || !task) main = composeView();
+    else main = taskView();
+    const ready = state.settings.baseUrl && state.settings.model && !state.settings.keyBroken;
+    render(root, html`${ready ? sidebar() : ''}<section class="assistant-main" aria-label="对话">${main}</section>`);
+    root.dataset.sidebar = String(!!ready);
+    const stream = $('.stream', root);
+    if (stream) stream.scrollTop = stream.scrollHeight;
+    const input = $('#assistant-input', root);
+    // The page redraws on every streamed update. The box the user is typing in is left alone: its
+    // text is only set when it differs, never during an input-method composition (setting it then
+    // throws away the half-typed 拼音), and focus is only restored if a redraw really took it away.
+    if (input && !imeComposing) {
+      if (input.value !== draft) input.value = draft;
+      if (keepFocus && document.activeElement !== input) { input.focus(); input.setSelectionRange(caret[0], caret[1]); }
+    }
+  }
+
+  function header() {
+    const shown = composing ? null : task;   // a new conversation being written has no title yet
+    const [ownLabel, tone] = STATUS[shown?.status] || ['', ''];
+    // A delegated task waits on the agent that sent it, not on the person here.
+    const waiting = ['awaiting_approval', 'awaiting_input', 'plan_ready', 'awaiting_reply'].includes(shown?.status);
+    const label = shown?.origin?.kind === 'agent' && waiting ? `等 ${shown.origin.name}` : ownLabel;
+    return html`
+      <div class="assistant-header">
+        <h2 class="assistant-title truncate" title="${shown?.prompt || ''}">${shown ? shown.title : '新对话'}</h2>
+        ${shown ? html`<span class="badge ${tone ? 'badge-' + tone : ''}">${label}</span>` : ''}
+        ${shown?.origin?.kind === 'agent' ? html`<span class="badge badge-outline" title="${shown.origin.name} 发起的对话：提问、方案、不同意见和风险操作由它回应，你也可以随时接管">来自 ${shown.origin.name}</span>` : ''}
+        <span class="toolbar-spacer"></span>
+        ${shown ? usageMeter(shown) : ''}
+        ${shown ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="task-more" aria-label="对话操作" title="更多">${ico('more', 'sm')}</button>` : ''}
+      </div>`;
+  }
+
+  // Model usage of this conversation (kernel: meter() in service.cjs). One line to decide whether
+  // to keep going; the details open below it. Older conversations only know calls and tokens.
+  const compact = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 });
+  const count = new Intl.NumberFormat('zh-CN');
+  // The details close when you click elsewhere or press Esc, like a menu.
+  document.addEventListener('click', event => { for (const d of document.querySelectorAll('.usage-meter[open]')) if (!d.contains(event.target)) d.open = false; });
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') for (const d of document.querySelectorAll('.usage-meter[open]')) { d.open = false; d.querySelector('summary').focus(); } });
+  function usageMeter(t) {
+    const u = t.usage;
+    const calls = u?.calls ?? t.rounds ?? 0;
+    const tokens = u?.tokens || t.tokens || 0;
+    if (!calls && !tokens) return '';
+    const max = state.settings?.maxRounds || 0;
+    const streak = t.streak?.rounds || 0;
+    const live = ['running', 'paused'].includes(t.status) && streak > 0 && max;
+    const tight = live && streak >= max * 0.75;
+    const share = (part, whole) => whole ? ` · ${Math.round(part / whole * 100)}%` : '';
+    const rows = [
+      ['模型调用', `${count.format(calls)} 次${u?.failed ? `（另有 ${u.failed} 次失败重试）` : ''}`],
+      ...(max && streak ? [['你上次发言后', `${streak} / ${max} 次${tight ? '，快到上限，到了会停下等你' : ''}`]] : []),
+      ['tokens 合计', count.format(tokens)],
+      ...(u?.prompt || u?.completion ? [
+        ['输入', `${count.format(u.prompt)}${u.cached ? `，缓存命中 ${count.format(u.cached)}${share(u.cached, u.prompt)}` : ''}`],
+        ['输出', count.format(u.completion)],
+      ] : []),
+      ...(u ? [
+        ...(u.lastPrompt ? [['当前上下文', `${count.format(u.lastPrompt)} tokens（下一次请求从这里起步）`]] : []),
+        ...(u.ms ? [['模型耗时', `${duration(u.ms)}${calls ? `，平均每次 ${duration(u.ms / calls)}` : ''}`]] : []),
+        ...(Object.keys(u.models || {}).length ? [['用过的模型', Object.entries(u.models).map(([m, n]) => `${m} × ${n}`).join('；')]] : []),
+      ] : []),
+    ];
+    return html`
+      <details class="usage-meter" data-key="usage" data-tone="${tight ? 'warning' : ''}">
+        <summary title="这个对话的模型用量">${ico('activity', 'sm')}<span class="num">${live ? `${streak}/${max} · ` : ''}${count.format(calls)} 次 · ${compact.format(tokens)}</span></summary>
+        <dl class="usage-panel">${rows.map(([k, v]) => html`<dt>${k}</dt><dd translate="no">${v}</dd>`)}</dl>
+      </details>`;
+  }
+
+  // Sessions, grouped by the host they work on (most recent first).
+  function sidebar() {
+    const groups = new Map();
+    const archived = state.tasks.filter(t => t.archived);
+    if (!archived.length) archivedView = false;
+    const shown = state.tasks.filter(t => !!t.archived === archivedView);
+    for (const t of shown) {
+      const key = t.hostIds.length === 1 ? t.hostIds[0] : t.hostIds.length ? '*' : '-';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(t);
+    }
+    const groupName = key => key === '*' ? '多台主机' : key === '-' ? '未选主机' : app.hostLabel(key);
+    return html`
+      <aside class="sessions" aria-label="对话列表">
+        <div class="sessions-head">
+          ${archivedView
+            ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="archived-close" aria-label="返回对话列表" title="返回">${ico('chevron-left', 'sm')}</button><span class="sessions-title">已归档</span>`
+            : html`<span class="sessions-title">对话</span>
+              <button class="btn btn-icon btn-sm" type="button" data-action="new" aria-label="新对话" title="新对话">${ico('plus', 'sm')}</button>`}
+        </div>
+        <div class="sessions-list">
+          ${shown.length ? [...groups].map(([key, list]) => html`
+            <div class="sessions-group">
+              <p class="sessions-group-title truncate">${key.length > 1 && key !== '*' ? ico('host', 'sm') : ''}<span class="truncate">${groupName(key)}</span></p>
+              ${list.map(t => html`
+                <button class="session" type="button" data-task="${t.id}" ${t.id === currentId && !composing ? raw('aria-current="true"') : ''} title="${t.title}">
+                  <span class="session-dot" data-tone="${STATUS[t.status]?.[1] || ''}" aria-hidden="true"></span>
+                  <span class="session-title truncate">${t.title}</span>
+                  <span class="session-time">${when(t.updatedAt)}</span>
+                  <span class="visually-hidden">${STATUS[t.status]?.[0] || ''}</span>
+                </button>`)}
+            </div>`)
+            : html`<p class="sessions-empty">还没有对话</p>`}
+        </div>
+        ${archived.length && !archivedView ? html`<button class="sessions-archive" type="button" data-action="archived-open">${ico('folder', 'sm')}<span>已归档</span><span class="session-time">${archived.length}</span></button>` : ''}
+      </aside>`;
+  }
+
+  function setupView() {
+    return html`
+      <div class="page">
+        <div class="card empty empty-page">
+          <span class="empty-icon">${ico('assistant', 'lg')}</span>
+          <h2 class="empty-title">先连接一个模型</h2>
+          <p class="empty-text">${state.settings.keyBroken ? '保存的密钥在这台电脑上解不开，请重新填写' : '任何支持工具调用的 OpenAI 兼容模型都可以'}</p>
+          <button class="btn btn-primary" type="button" data-action="settings">${ico('settings')}设置模型</button>
+        </div>
+      </div>`;
+  }
+
+  // Quick tasks under the box (the user's own list; see quick-tasks.mjs). One click starts the
+  // conversation, or fills the box for tasks that still need a detail.
+  const quickList = () => quickTasks(store.get().preferences);
+  function quickTasksRow() {
+    const list = quickList();
+    return html`<div class="suggestions" role="group" aria-label="常用任务">${list.map(t => html`
+      <button class="suggestion" type="button" data-quick="${t.id}" title="${t.send ? '点一下直接开始' : '点一下填入输入框'}：${t.text}">${ico(t.icon, 'sm')}<span>${t.label}</span></button>`)}
+      <button class="suggestion suggestion-manage" type="button" data-action="quick-manage" aria-label="管理常用任务" title="添加、修改、排序常用任务">${ico(list.length ? 'edit' : 'plus', 'sm')}${list.length ? '' : html`<span>添加常用任务</span>`}</button>
+    </div>`;
+  }
+
+  function composeView() {
+    composing ||= { hostIds: [], attachments: [] };
+    const hosts = store.get().hosts.slice().sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
+    return html`
+      ${header()}
+      <div class="compose">
+        <div class="compose-main">
+          <h2 class="compose-title"><span class="compose-mark" aria-hidden="true">${ico('assistant')}</span>要在服务器上做什么？</h2>
+          <p class="compose-hint">问问题、排查、动手都行；复杂的改动会先给你方案</p>
+          <form class="composer composer-large" data-form="start">
+            <label class="visually-hidden" for="assistant-input">任务目标</label>
+            <textarea id="assistant-input" name="prompt" rows="4" placeholder="例如：nginx 为什么 502？／用 Docker 部署 nginx，把 80 端口指向 /srv/site…" required></textarea>
+            <div class="composer-bar">
+              <button class="btn btn-sm btn-ghost" type="button" data-action="pick-hosts" aria-haspopup="menu">${ico('host', 'sm')}${composing.hostIds.length ? composing.hostIds.map(app.hostLabel).join('、') : '选择主机'}</button>
+              ${composing.attachments.map(a => html`<span class="badge badge-outline">${ico('attach', 'sm')}${a.name}<button class="btn btn-icon btn-sm btn-ghost chip-remove" type="button" data-drop="${a.id}" aria-label="移除附件 ${a.name}" title="移除">${ico('close', 'sm')}</button></span>`)}
+              <span class="toolbar-spacer"></span>
+              ${channelSwitch()}
+              <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="attach" aria-label="添加附件" title="添加附件">${ico('attach', 'sm')}</button>
+              <button class="btn btn-primary btn-sm" type="submit" ${!hosts.length ? raw('disabled') : ''}>${ico('send', 'sm')}发送</button>
+            </div>
+          </form>
+          ${!hosts.length ? html`<p class="text-muted">还没有主机，<a href="#hosts" data-action="add-host">先添加一台</a></p>`
+            : quickTasksRow()}
+        </div>
+      </div>`;
+  }
+
+  // Which saved model channel new conversations use; one click to switch. Shown once there are two.
+  function channelSwitch() {
+    const { channels = [], activeId } = state.settings;
+    if (channels.length < 2) return '';
+    const active = channels.find(c => c.id === activeId);
+    return html`<button class="btn btn-sm btn-ghost channel-switch" type="button" data-action="pick-channel" aria-haspopup="menu" title="模型通道：${active ? `${active.name}（${active.model}）` : '未选择'}。切换后，之后开始的对话用它">${ico('assistant', 'sm')}<span class="truncate">${active?.name || '选择通道'}</span>${ico('chevron-down', 'sm')}</button>`;
+  }
+
+  function pickChannel(button) {
+    const { channels = [], activeId } = state.settings;
+    menu(button, [
+      ...channels.map(c => ({ label: c.name, meta: c.model, title: `${c.name}（${c.model}）`, checked: c.id === activeId, run: async () => {
+        if (c.id === activeId) return;
+        try { state.settings = await api.agentConfigure({ op: 'use', id: c.id }); toast(`已切换到 ${c.name}${task?.status === 'running' ? '，这次运行仍用原来的' : ''}`, { tone: 'success' }); draw(); }
+        catch (error) { fail(error); }
+      } })),
+      'separator',
+      { label: '管理通道…', icon: 'settings', run: () => app.navigate('settings', { section: 'model' }) },
+    ]);
+  }
+
+  function taskView() {
+    const running = task.status === 'running';
+    const runningTool = running ? [...task.events].reverse().find(e => e.type === 'tool' && e.status === 'running') : null;
+    const placeholder = running ? '补充要求，例如 不要重启数据库…（立即生效）'
+      : task.status === 'awaiting_input' ? '也可以直接写回答…'
+      : task.status === 'awaiting_approval' ? '也可以直接说怎么做…'
+      : task.status === 'plan_ready' ? '想改方案就直接说…'
+      : '继续对话…';
+    return html`
+      ${header()}
+      <div class="assistant">
+        <div class="conversation">
+          <div class="stream" aria-live="polite">
+            ${streamItems(running)}
+            ${running && !runningTool && !task.events.at(-1)?.streaming ? thinkingStep() : ''}
+            ${footprintFold(running)}
+            ${task.recovery ? recoveryCard() : ''}
+            ${task.notice && !running && task.status !== 'completed' && !task.events.some(e => (e.type === 'notice' && e.content === task.notice) || (e.type === 'result' && e.report?.headline === task.notice)) ? html`<p class="msg-step" data-tone="warning">${ico('status-warning')}${task.notice}</p>` : ''}
+          </div>
+          <form class="composer" data-form="${running ? 'followup' : 'resume'}">
+            <label class="visually-hidden" for="assistant-input">给助手的消息</label>
+            <textarea id="assistant-input" name="message" rows="2" placeholder="${placeholder}"></textarea>
+            <div class="composer-bar">
+              ${task.hostIds.map(id => html`<span class="badge badge-outline">${ico('host', 'sm')}${app.hostLabel(id)}</span>`)}
+              ${(task.pendingHostIds || []).map(id => html`<span class="badge badge-outline" title="下一轮开始时加入">${ico('clock', 'sm')}${app.hostLabel(id)}</span>`)}
+              <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="add-hosts" aria-label="给这个对话加主机" title="加主机">${ico('plus', 'sm')}</button>
+              <span class="toolbar-spacer"></span>
+              ${channelSwitch()}
+              ${running
+                ? html`<button class="btn btn-sm" type="button" data-action="pause">${ico('stop', 'sm')}暂停</button>
+                       <button class="btn btn-primary btn-sm" type="submit">${ico('send', 'sm')}补充</button>`
+                : html`<button class="btn btn-primary btn-sm" type="submit">${ico('send', 'sm')}${task.status === 'paused' ? '继续' : '发送'}</button>`}
+            </div>
+          </form>
+        </div>
+      </div>`;
+  }
+
+  // Messages and cards in order; consecutive commands form one block. A finished block of more
+  // than three steps folds into one line ("6 步 · 全部成功"), the live one stays open.
+  // Each assistant turn (everything after one of your messages) opens with a small name line, so
+  // the stream reads as a conversation between two parties.
+  function streamItems(running) {
+    const out = [];
+    let group = [], head = true;
+    const turn = () => { if (head) { out.push(html`<div class="turn-head" aria-hidden="true"><span class="turn-mark">${ico('assistant', 'sm')}</span>Opsyn</div>`); head = false; } };
+    const flush = live => {
+      if (!group.length) return;
+      turn();
+      const rows = html`<ul class="cmd-list">${group.map(stepRow)}</ul>`;
+      if (live || group.length <= 3) out.push(html`<div class="cmd-block">${rows}</div>`);
+      else {
+        const failed = group.filter(e => (CONSOLE_STATE[e.status] || '') === 'failed').length;
+        out.push(html`<details class="cmd-block cmd-fold"><summary>${ico('terminal', 'sm')}<span>${group.length} 步</span><span class="text-muted">${failed ? `${failed} 步失败` : '全部成功'}</span>${ico('chevron-right', 'sm')}</summary>${rows}</details>`);
+      }
+      group = [];
+    };
+    for (const event of task.events) {
+      if (event.type === 'tool') { if (toolLabel(event)) group.push(event); continue; }
+      flush(false);
+      const item = streamItem(event);
+      if (event.type === 'user' || event.type === 'answer') head = true;
+      else if (item) turn();
+      out.push(item);
+    }
+    flush(running);
+    return out;
+  }
+
+  function streamItem(event) {
+    switch (event.type) {
+      case 'user': return html`<div class="msg msg-user">${prose(event.content)}${event.attachments?.length ? html`<p class="text-xs">${ico('attach', 'sm')}${event.attachments.map(a => a.name).join('、')}</p>` : ''}</div>`;
+      case 'answer': return html`<div class="msg msg-user">${prose(event.content.replace(/^用户回答：\n/, ''))}</div>`;
+      case 'assistant':
+        if (event.superseded || (!event.content && !event.streaming)) return '';
+        return html`<div class="msg msg-assistant" data-event="${event.id}">${prose(event.content)}${event.streaming ? html`<span class="caret" aria-hidden="true"></span>` : ''}</div>`;
+      case 'notice': return html`<p class="msg-step" data-tone="warning">${ico('status-info')}${event.content}</p>`;
+      case 'approval': return event.revision ? '' : html`<p class="msg-step" data-tone="success">${ico('play')}${event.content}</p>`;   // plan approvals show on the plan itself
+      case 'approval-request': return approvalCard(event);
+      case 'question': return questionCard(event);
+      case 'proposal': return planCard(event);
+      case 'result': return resultCard(event);
+      default: return '';
+    }
+  }
+
+  function stepRow(event) {
+    let state = CONSOLE_STATE[event.status] || (event.result?.error ? 'failed' : 'success');
+    if (state === 'waiting' && task.status !== 'awaiting_approval') state = 'skipped';
+    const r = event.result || {};
+    const elapsed = event.finishedAt ? duration(new Date(event.finishedAt) - new Date(event.at)) : '';
+    const command = event.name === 'run' ? event.args?.command
+      : event.name === 'read_file' || event.name === 'write_file' ? event.args?.path
+      : event.name === 'web' ? (event.args?.query || event.args?.url) : event.name === 'inspect' ? `inspect ${event.args?.topic || ''} ${event.args?.target || ''}` : '';
+    const output = state === 'waiting' || state === 'skipped' ? '' : r.error ? r.error : r.output ?? (r.content ? r.content.slice(0, 4000) : r.sha256 ? `sha256 ${r.sha256}` : JSON.stringify(r, null, 2).slice(0, 2000));
+    return html`
+      <li>
+        <details class="console-row" data-state="${state}">
+          <summary>
+            <span class="row-state">${state === 'running' ? html`<span class="glyph-spinner" aria-hidden="true"></span>` : ico({ success: 'check', waiting: 'status-warning', skipped: 'stop' }[state] || 'close', 'sm')}</span>
+            <span class="console-label">${toolLabel(event)}</span>
+            <span class="console-meta">${state === 'running' ? '运行中' : state === 'waiting' ? (task.origin?.kind === 'agent' ? `等 ${task.origin.name} 决定` : '等你确认') : state === 'skipped' ? '未执行' : r.exitCode !== undefined && r.exitCode !== 0 ? `退出码 ${r.exitCode}` : elapsed}</span>
+            ${ico('chevron-right', 'sm')}
+          </summary>
+          <div class="console-detail">
+            ${command ? html`<div class="console-command"><span>$</span><code translate="no">${command}</code><button class="btn btn-icon btn-sm btn-ghost" type="button" data-copy="${command}" aria-label="复制命令" title="复制命令">${ico('copy', 'sm')}</button></div>` : ''}
+            ${output ? html`<pre class="output" translate="no">${output}</pre>` : ''}
+          </div>
+        </details>
+      </li>`;
+  }
+
+  function questionCard(event) {
+    const request = event.request;
+    const live = task.interaction?.id === request.id && task.interaction.status === 'pending' && task.status !== 'running';
+    const concern = request.concern;
+    if (!live) return html`<p class="msg-step">${ico(concern ? 'status-warning' : 'question')}${event.content}：${concern ? concern.about : request.questions.map(q => q.question).join('；')}</p>`;
+    return html`
+      <form class="decision" data-kind="${concern ? 'concern' : 'question'}" data-form="answer" data-request="${request.id}">
+        <header class="decision-header">${ico(concern ? 'status-warning' : 'question', 'sm')}<span class="decision-kind">${concern ? '不同意见' : '提问'}</span><h3 class="decision-title">${concern ? concern.about : request.questions.length === 1 ? request.questions[0].question : '需要你确认几件事'}</h3></header>
+        <div class="decision-body">
+          ${concern ? html`<dl class="concern"><dt>看到的情况</dt><dd>${concern.evidence}</dd><dt>建议</dt><dd>${concern.suggestion}</dd></dl>` : ''}
+          ${request.questions.map((q, qi) => html`
+            <fieldset class="question" data-question="${q.id}">
+              ${request.questions.length > 1 || concern ? html`<legend class="field-label">${q.question}</legend>` : html`<legend class="visually-hidden">${q.question}</legend>`}
+              ${q.options.length ? html`
+                <div class="choices">
+                  ${q.options.map((o, oi) => html`<label class="choice"><input type="radio" name="q-${q.id}" value="${oi}" ${q.recommendedOption === oi ? raw('checked') : ''} required><span class="choice-text"><span>${o.label}${q.recommendedOption === oi ? html` <span class="badge badge-accent">推荐</span>` : ''}</span><span class="choice-detail">${o.description}</span></span></label>`)}
+                </div>
+                <input class="input" name="t-${q.id}" placeholder="补充说明（可选）…" aria-label="补充说明" autocomplete="off">`
+              : html`<textarea class="textarea" name="t-${q.id}" rows="2" required aria-label="${q.question}" placeholder="写下你的回答…"></textarea>`}
+            </fieldset>`)}
+        </div>
+        <footer class="decision-footer"><button class="btn btn-primary" type="submit">提交回答</button></footer>
+      </form>`;
+  }
+
+  function planCard(event) {
+    const p = event.proposal;
+    const latest = task.proposal?.revision === p.revision && task.status === 'plan_ready';
+    const executed = task.events.some(e => e.type === 'approval' && e.revision === p.revision);
+    if (executed) return html`
+      <details class="cmd-block cmd-fold plan-fold">
+        <summary>${ico('plan', 'sm')}<span>方案：${p.title}</span><span class="badge badge-success">已执行</span>${ico('chevron-right', 'sm')}</summary>
+        <div class="plan-fold-body"><ol class="steps">${p.steps.map(s => html`<li><div>${s}</div></li>`)}</ol>
+          ${p.checks.length ? html`<ul class="checks">${p.checks.map(c => html`<li>${ico('check')}<span>${c}</span></li>`)}</ul>` : ''}</div>
+      </details>`;
+    if (!latest) return html`<p class="msg-step">${ico('plan')}方案 v${p.revision}：${p.title}（已被新版本替代）</p>`;
+    return html`
+      <article class="decision" data-kind="plan">
+        <header class="decision-header">${ico('plan', 'sm')}<span class="decision-kind">方案</span><h3 class="decision-title">${p.title}</h3><span class="badge">v${p.revision}</span></header>
+        <div class="decision-body">
+          <p>${p.summary}</p>
+          <ol class="steps">${p.steps.map(s => html`<li><div>${s}</div></li>`)}</ol>
+          ${p.checks.length ? html`<h4 class="section-title">验收标准</h4><ul class="checks">${p.checks.map(c => html`<li>${ico('check')}<span>${c}</span></li>`)}</ul>` : ''}
+          ${p.risks.length ? html`<h4 class="section-title">影响和风险</h4><ul class="checks" data-tone="warning">${p.risks.map(r => html`<li>${ico('status-warning')}<span>${r}</span></li>`)}</ul>` : ''}
+          ${p.questions.length ? html`<p class="field-error">${ico('question', 'sm')}还有 ${p.questions.length} 个问题待明确，回答后助手会更新方案。</p>` : ''}
+        </div>
+        <footer class="decision-footer">
+          <span class="hint" title="改过的文件都可以撤销">确认后助手会自己做完，危险操作仍会先问你</span>
+          <button class="btn btn-ghost" type="button" data-action="revise">修改方案</button>
+          <button class="btn btn-primary" type="button" data-action="execute" data-revision="${p.revision}" ${p.questions.length ? raw('disabled') : ''}>${ico('play', 'sm')}执行方案</button>
+        </footer>
+      </article>`;
+  }
+
+  // Risk gate: the exact command (or file) waits for 允许 / 拒绝. The title is the model's own
+  // description of the step; the risk category beside it comes from the command itself (risk.cjs),
+  // so a description that does not match the command cannot hide what is being allowed.
+  function approvalCard(event) {
+    const r = event.request;
+    const live = task.interaction?.id === r.id && task.interaction.status === 'pending' && task.status === 'awaiting_approval';
+    if (!live) return '';
+    const target = r.command || r.path;
+    const lines = String(target).split('\n').length;
+    const fold = r.purpose && r.command && (lines > 1 || target.length > 100);
+    const code = html`<pre class="code" translate="no"><code>${target}</code></pre>`;
+    return html`
+      <article class="decision" data-kind="approval">
+        <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">${task.origin?.kind === 'agent' ? `等 ${task.origin.name} 决定` : '需要你确认'}</span><h3 class="decision-title">${r.purpose || r.reason}</h3></header>
+        <div class="decision-body">
+          <p class="approval-target">${ico('host', 'sm')}${app.hostLabel(r.hostId)}${r.purpose ? html`<span class="badge badge-warning" title="由命令内容判定">${r.reason}</span>` : ''}<span class="text-muted">${r.command ? '将执行' : '将改写'}</span></p>
+          ${fold ? html`<details class="disclosure approval-command"><summary>查看命令（${lines} 行）</summary>${code}</details>` : code}
+        </div>
+        <footer class="decision-footer">
+          <span class="hint">只允许这一次</span>
+          <button class="btn btn-ghost" type="button" data-action="deny">不执行</button>
+          <button class="btn btn-danger" type="button" data-action="allow" data-request="${r.id}">${ico('play', 'sm')}允许执行</button>
+        </footer>
+      </article>`;
+  }
+
+  function resultCard(event) {
+    const r = event.report;
+    const done = r.outcome === 'completed';
+    return html`
+      <article class="decision" data-kind="result" data-outcome="${done ? 'done' : 'incomplete'}">
+        <header class="decision-header">${ico(done ? 'status-success' : 'status-warning', 'sm')}<span class="decision-kind">结果</span><h3 class="decision-title">${r.headline}</h3><span class="badge ${done ? 'badge-success' : 'badge-warning'}">${done ? '已完成' : '需要补充'}</span></header>
+        <div class="decision-body">
+          ${r.checks.length ? html`<ul class="checks">${r.checks.map(c => html`<li ${c.status !== 'passed' ? raw(`data-state="fail"`) : ''}>${ico(c.status === 'passed' ? 'check' : c.status === 'failed' ? 'close' : 'question')}<span>${c.label}</span></li>`)}</ul>` : ''}
+          ${r.artifacts?.map(a => html`<div class="deliverable">${ico('link', 'sm')}<span class="deliverable-label">${a.label}</span><span class="mono truncate" translate="no">${a.value}</span><button class="btn btn-icon btn-sm btn-ghost" type="button" data-copy="${a.value}" aria-label="复制 ${a.label}" title="复制">${ico('copy', 'sm')}</button></div>`)}
+          <details class="disclosure"><summary>完整报告</summary>${prose(r.summary)}</details>
+        </div>
+      </article>`;
+  }
+
+  // What this conversation left on its servers (src/agent/footprint.cjs): counted by Opsyn before
+  // and after the changes, not reported by the model. A record to read, folded by default.
+  function footprintFold(running) {
+    const records = Object.entries(task.footprint || {}).filter(([hostId]) => task.hostIds.includes(hostId));
+    if (!records.length) return '';
+    const total = { packages: 0, services: 0, cron: 0, ports: 0, docker: 0, users: 0, files: 0, processes: 0 };
+    let work = 0, scanned = false;
+    for (const [, record] of records) {
+      const r = record.result;
+      if (!r) continue;
+      scanned = true;
+      const n = list => list?.added.length || 0;
+      total.packages += n(r.packages) + n(r.pip) + n(r.npm);
+      total.services += n(r.units) + n(r.enabled) + n(r.running);
+      total.cron += n(r.cron); total.ports += n(r.ports); total.users += n(r.users);
+      total.docker += n(r.containers) + n(r.images) + n(r.volumes);
+      total.files += r.files.length + r.dirs.length; total.processes += r.processes.length;
+      work += r.workdir?.kib || 0;
+    }
+    const names = { packages: '软件包', services: '服务', cron: '定时任务', ports: '端口', docker: 'Docker', users: '账户', files: '文件', processes: '后台进程' };
+    const parts = Object.entries(total).filter(([, v]) => v).map(([k, v]) => `${v} 个${names[k]}`);
+    if (work) parts.push(`工作目录 ${bytes(work * 1024)}`);
+    const latest = records.map(([, record]) => record.scannedAt).filter(Boolean).sort().at(-1);
+    const summary = !scanned ? (running ? '执行完会统计' : '还没有统计结果') : parts.length ? parts.join(' · ') : '没有发现改动';
+    return html`
+      <details class="cmd-block cmd-fold footprint" data-key="footprint">
+        <summary>${ico('clipboard', 'sm')}<span>留在服务器上的改动</span><span class="footprint-summary truncate">${summary}</span>${ico('chevron-right', 'sm')}</summary>
+        <div class="footprint-body">
+          ${records.map(([hostId, record]) => footprintHost(hostId, record, records.length > 1))}
+          <p class="footprint-note">${latest ? `统计于 ${when(latest)} · ` : ''}Opsyn 对比第一次改动前后得出，包含这段时间里这台主机上所有人的改动</p>
+          ${scanned && !running && parts.length ? html`<div class="footprint-actions"><button class="btn btn-sm" type="button" data-action="cleanup" title="助手按这份记录删掉临时的东西，保留你要的结果">${ico('trash', 'sm')}让助手清理</button></div>` : ''}
+        </div>
+      </details>`;
+  }
+
+  function footprintHost(hostId, record, named) {
+    const r = record.result;
+    const list = (label, items) => items?.length ? html`<div class="footprint-row"><span class="footprint-label">${label}</span><ul class="footprint-items">${items.slice(0, 30).map(item => html`<li class="mono" translate="no">${item}</li>`)}${items.length > 30 ? html`<li class="footprint-note">另有 ${items.length - 30} 项</li>` : ''}</ul></div>` : '';
+    const both = (label, entry) => html`${list(label, entry?.added)}${list(label + '（已移除）', entry?.removed)}`;
+    const merge = (...entries) => ({ added: entries.flatMap(e => e?.added || []), removed: entries.flatMap(e => e?.removed || []) });
+    const notes = [
+      record.error && html`<p class="msg-step" data-tone="warning">${ico('status-warning')}${record.error}</p>`,
+      record.missing && html`<p class="msg-step" data-tone="warning">${ico('status-warning')}改动前的记录已不在服务器上（可能重启过），这次没法对比。</p>`,
+      record.restarted && html`<p class="footprint-note">改动前的记录丢失过，从 ${when(record.restarted)} 起重新记录。</p>`,
+    ].filter(Boolean);
+    return html`
+      <section class="footprint-host">
+        ${named ? html`<h4 class="section-title">${ico('host', 'sm')}${app.hostLabel(hostId)}</h4>` : ''}
+        ${notes}
+        ${r ? html`
+          ${both('软件包', merge(r.packages, r.pip, r.npm))}
+          ${list('新服务', r.units.added)}${list('开机自启', r.enabled.added)}${list('新运行的服务', r.running.added)}${list('停止的服务', r.running.removed)}
+          ${both('定时任务', r.cron)}
+          ${both('监听端口', r.ports)}
+          ${both('Docker', merge(r.containers, r.images, r.volumes))}
+          ${both('账户', r.users)}
+          ${list('新文件夹', r.dirs.map(d => `${d.path}  ${bytes(d.kib * 1024)}`))}
+          ${r.existing ? html`${list('新建的文件', r.files.filter(f => !r.existing.includes(f) && !r.uncertain?.includes(f)))}${list('改过的已有文件', r.existing)}${list('改过的文件', r.uncertain)}` : list('改过的文件', r.files)}
+          ${r.moreFiles ? html`<p class="footprint-note">文件太多，只列出前 ${r.files.length} 个</p>` : ''}
+          ${list('后台进程', r.processes.map(p => `${p.command}  (pid ${p.pid})`))}
+          ${r.workdir?.files ? list('工作目录', [`${r.workdir.files} 个文件 · ${bytes(r.workdir.kib * 1024)}`]) : ''}` : ''}
+      </section>`;
+  }
+
+  function recoveryCard() {
+    return html`
+      <article class="decision" data-kind="recovery">
+        <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">恢复</span><h3 class="decision-title">${task.status === 'failed' ? '任务出错，已停止' : '任务已停止'}</h3></header>
+        <div class="decision-body"><p class="text-muted">本次任务改过 ${task.recovery.count} 个文件或暂存目录。可以撤销这些改动，回到执行前的状态；通过命令做的其他改动（安装软件、启动服务等）不在撤销范围内。</p></div>
+        <footer class="decision-footer">
+          <button class="btn btn-ghost" type="button" data-action="keep">保持现状</button>
+          <button class="btn" type="button" data-action="undo">${ico('undo', 'sm')}撤销改动</button>
+          <button class="btn btn-primary" type="button" data-action="continue">继续排查</button>
+        </footer>
+      </article>`;
+  }
+
+  // ---- credentials ----------------------------------------------------------------------
+  async function secrets(hostIds) {
+    const result = {};
+    for (const hostId of hostIds) {
+      const entry = await app.credentials(hostId);
+      if (!entry) return null;
+      Object.assign(result, entry);
+    }
+    return result;
+  }
+
+  // ---- actions ------------------------------------------------------------------------------
+  async function start(form) { return begin(form.prompt.value.trim()); }
+  async function begin(prompt) {
+    if (!prompt) return;
+    if (!composing.hostIds.length) { toast('请先选择主机', { tone: 'warning' }); return $('[data-action="pick-hosts"]', root)?.focus(); }
+    const credentials = await secrets(composing.hostIds);
+    if (!credentials) return;
+    try {
+      const { id } = await api.agentStart({ prompt, hostIds: composing.hostIds, attachmentIds: composing.attachments.map(a => a.id), credentials });
+      draft = '';
+      openTask(id);
+    } catch (error) { fail(error); }
+  }
+
+  async function send(form) {
+    const text = form.message.value.trim();
+    try {
+      if (form.dataset.form === 'followup') {
+        if (!text) return;
+        await api.agentFollowup({ id: task.id, message: text });
+      } else {
+        const credentials = await secrets(task.hostIds);
+        if (!credentials) return;
+        await api.agentResume({ id: task.id, message: text, credentials });
+      }
+      draft = '';
+      scheduleRefresh();
+    } catch (error) { fail(error); }
+  }
+
+  async function answer(form) {
+    const request = task.interaction;
+    const answers = request.questions.map(q => {
+      const choice = form.querySelector(`input[name="q-${q.id}"]:checked`);
+      const text = form.querySelector(`[name="t-${q.id}"]`)?.value.trim() || '';
+      return { questionId: q.id, ...(choice ? { optionIndex: Number(choice.value) } : {}), ...(text ? { text } : {}) };
+    });
+    const credentials = await secrets(task.hostIds);
+    if (!credentials) return;
+    try { await api.agentAnswer({ id: task.id, requestId: request.id, answers, credentials }); scheduleRefresh(); }
+    catch (error) { fail(error); }
+  }
+
+  async function pickHosts(button) {
+    const { hosts, preferences } = store.get();
+    const { value, form } = await dialog({
+      title: '选择主机',
+      body: html`<p class="text-muted">助手只能操作这里选中的主机。</p><ul class="list import-list">${sectionRows(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => html`
+        <li class="row"><label class="check import-check"><input type="checkbox" name="host" value="${h.id}" ${composing.hostIds.includes(h.id) ? raw('checked') : ''}><span class="row-main"><span class="row-title">${h.name}</span><span class="row-meta mono">${h.username}@${h.address}</span></span></label></li>`)}</ul>`,
+      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: '确定', value: 'ok', tone: 'primary' }],
+    });
+    if (value !== 'ok') return false;
+    composing.hostIds = [...form.querySelectorAll('input[name="host"]:checked')].map(i => i.value);
+    draw();
+    return composing.hostIds.length > 0;
+  }
+
+  // ---- quick tasks ----------------------------------------------------------------------------
+  async function runQuick(id) {
+    const t = quickList().find(q => q.id === id);
+    const input = $('#assistant-input', root);
+    if (!t || !input) return;
+    if (!t.send) {
+      input.value = draft = t.text;
+      input.focus();
+      input.setSelectionRange(input.value.length, input.value.length);
+      return;
+    }
+    if (!composing.hostIds.length && !(await pickHosts($('[data-action="pick-hosts"]', root)))) return;
+    await begin(t.text);
+  }
+
+  async function saveQuick(list) {
+    try {
+      const preferences = await api.savePreferences({ quickTasks: list });
+      store.set({ preferences });
+      draw();
+    } catch (error) { fail(error); }
+  }
+
+  const ICON_NAMES = { activity: '状况', shield: '安全', link: '网络', 'status-warning': '故障', trash: '清理', search: '查找', eye: '查看', clock: '定时', key: '密钥', file: '文件', terminal: '命令', refresh: '更新', download: '下载', play: '运行' };
+  // Add (no task given) or edit one quick task. Resolves true when something was saved.
+  async function editQuick(task) {
+    const v = task || { icon: 'activity', label: '', text: '', send: true };
+    const { value, form } = await dialog({
+      title: task ? '修改常用任务' : '添加常用任务',
+      body: html`
+        <div class="field">
+          <label class="field-label" for="q-label">名称</label>
+          <input class="input" id="q-label" name="label" value="${v.label}" maxlength="${QUICK_TASK_LIMITS.label}" placeholder="例如 IP 纯净度…" autocomplete="off" required>
+        </div>
+        <div class="field">
+          <label class="field-label" for="q-text">让助手做什么</label>
+          <textarea class="textarea" id="q-text" name="text" rows="4" maxlength="${QUICK_TASK_LIMITS.text}" placeholder="例如：检查这台服务器出口 IP 是否在常见黑名单上，给出结论…" required>${v.text}</textarea>
+        </div>
+        <div class="field">
+          <span class="field-label" id="q-icon-label">图标</span>
+          <div class="chips" role="radiogroup" aria-labelledby="q-icon-label" id="q-icon">${QUICK_TASK_ICONS.map(name => html`
+            <button class="chip chip-icon" type="button" role="radio" data-icon="${name}" aria-checked="${v.icon === name}" aria-label="${ICON_NAMES[name] || name}" title="${ICON_NAMES[name] || name}">${ico(name, 'sm')}</button>`)}</div>
+          <input type="hidden" name="icon" value="${v.icon}">
+        </div>
+        <label class="check"><input type="checkbox" name="send" ${v.send ? raw('checked') : ''}><span>点一下直接开始</span></label>
+        <p class="field-help">不勾则只填入输入框，适合还要补一句的任务。</p>`,
+      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: task ? '保存' : '添加', value: 'ok', tone: 'primary' }],
+      onOpen(element) {
+        selectable($('#q-icon', element), '[role="radio"]', 'aria-checked', chip => { $('input[name="icon"]', element).value = chip.dataset.icon; });
+        $('#q-label', element).focus();
+      },
+    });
+    if (value !== 'ok') return false;
+    const next = { id: task?.id || uid('q'), icon: form.icon.value, label: form.label.value.trim(), text: form.text.value.trim(), send: form.send.checked };
+    if (!next.label || !next.text) return false;
+    const list = quickList();
+    await saveQuick(task ? list.map(q => (q.id === task.id ? next : q)) : [...list, next]);
+    return true;
+  }
+
+  // Removed at once, with a way back (the old list is kept for the undo).
+  async function removeQuick(task) {
+    const before = quickList();
+    await saveQuick(before.filter(q => q.id !== task.id));
+    toast(`已删除“${task.label}”`, { action: '撤销', onAction: () => saveQuick(before), timeout: 6000 });
+  }
+
+  function quickMenu(event, task) {
+    const list = quickList();
+    const index = list.findIndex(q => q.id === task.id);
+    contextMenu(event, [
+      { label: '修改…', icon: 'edit', run: () => editQuick(task) },
+      ...(index > 0 ? [{ label: '往前移', icon: 'chevron-left', run: () => saveQuick(moveQuickTask(list, task.id, -1)) }] : []),
+      ...(index < list.length - 1 ? [{ label: '往后移', icon: 'chevron-right', run: () => saveQuick(moveQuickTask(list, task.id, 1)) }] : []),
+      'separator',
+      { label: '删除', icon: 'trash', danger: true, run: () => removeQuick(task) },
+    ]);
+  }
+
+  // The whole list in one place: edit, reorder, remove, add, back to the defaults. Changes save at once.
+  async function manageQuick() {
+    const body = element => {
+      const list = quickList();
+      render($('#q-list', element), html`${list.length ? html`<ul class="list quick-list">${list.map((t, i) => html`
+        <li class="row" data-id="${t.id}">
+          <span class="quick-icon">${ico(t.icon, 'sm')}</span>
+          <span class="row-main"><span class="row-title">${t.label}</span><span class="row-meta truncate" title="${t.text}">${t.send ? '直接开始' : '填入输入框'} · ${t.text}</span></span>
+          <span class="quick-actions">
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="edit" data-id="${t.id}" aria-label="修改 ${t.label}" title="修改">${ico('edit', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="up" data-id="${t.id}" aria-label="往前移 ${t.label}" title="往前移" ${i === 0 ? raw('disabled') : ''}>${ico('chevron-up', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="down" data-id="${t.id}" aria-label="往后移 ${t.label}" title="往后移" ${i === list.length - 1 ? raw('disabled') : ''}>${ico('chevron-down', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="remove" data-id="${t.id}" aria-label="删除 ${t.label}" title="删除">${ico('trash', 'sm')}</button>
+          </span>
+        </li>`)}</ul>` : html`<p class="text-muted">还没有常用任务。</p>`}
+        <div class="quick-manage-bar">
+          <button class="btn btn-sm" type="button" data-q="add" ${list.length >= QUICK_TASK_LIMITS.count ? raw('disabled') : ''}>${ico('plus', 'sm')}添加</button>
+          <span class="toolbar-spacer"></span>
+          <button class="btn btn-sm btn-ghost" type="button" data-q="reset">恢复默认</button>
+        </div>`);
+    };
+    await dialog({
+      title: '常用任务',
+      wide: true,
+      body: html`<p class="field-help">显示在助手输入框下方。右键某个任务也能修改、移动、删除。</p><div id="q-list"></div>`,
+      actions: [{ label: '完成', value: 'ok', tone: 'primary' }],
+      onOpen(element) {
+        body(element);
+        on(element, 'click', '[data-q]', async (_e, button) => {
+          const list = quickList();
+          const task = list.find(q => q.id === button.dataset.id);
+          const action = button.dataset.q;
+          if (action === 'add') await editQuick();
+          else if (action === 'edit' && task) await editQuick(task);
+          else if (action === 'up' || action === 'down') await saveQuick(moveQuickTask(list, task.id, action === 'up' ? -1 : 1));
+          else if (action === 'remove' && task) await removeQuick(task);
+          else if (action === 'reset') {
+            if (!await confirm({ title: '恢复默认的常用任务？', text: '你添加和修改过的常用任务会被替换成内置的几项。', action: '恢复默认' })) return;
+            await saveQuick(DEFAULT_QUICK_TASKS);
+          }
+          body(element);
+          (element.querySelector(`[data-q="${action}"][data-id="${button.dataset.id}"]:not(:disabled)`) || element.querySelector('[data-q="add"]'))?.focus();
+        });
+      },
+    });
+  }
+
+  // Hosts join a conversation; they are never taken out of it.
+  async function addHosts() {
+    const taken = new Set([...task.hostIds, ...(task.pendingHostIds || [])]);
+    const hosts = store.get().hosts.filter(h => !taken.has(h.id));
+    if (!hosts.length) return toast('所有主机都已在这个对话里');
+    const { value, form } = await dialog({
+      title: '给这个对话加主机',
+      body: html`<p class="text-muted">加入后助手也能操作它们。已在对话里的主机不会被移除。</p><ul class="list import-list">${sectionRows(groupHosts(hosts, store.get().preferences.hostOrder, store.get().preferences.groupOrder), h => html`
+        <li class="row"><label class="check import-check"><input type="checkbox" name="host" value="${h.id}"><span class="row-main"><span class="row-title">${h.name}</span><span class="row-meta mono">${h.username}@${h.address}</span></span></label></li>`)}</ul>`,
+      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: '加入对话', value: 'ok', tone: 'primary' }],
+    });
+    if (value !== 'ok') return;
+    const hostIds = [...form.querySelectorAll('input[name="host"]:checked')].map(i => i.value);
+    if (!hostIds.length) return;
+    try {
+      const result = await api.agentAddHosts({ id: task.id, hostIds });
+      toast(result.pending ? '已加入，下一轮开始时生效' : `已加入 ${result.added.length} 台主机`, { tone: 'success' });
+    } catch (error) { fail(error); }
+    scheduleRefresh();
+  }
+
+  async function archiveTask(id, archived) {
+    try {
+      state = await api.agentArchive({ id, archived });
+      toast(archived ? '已归档，可以在列表底部的"已归档"里找回' : '已移回对话列表', { tone: 'success' });
+      if (archived && id === currentId) newConversation([]);
+      else draw();
+    } catch (error) { fail(error); }
+  }
+
+  // Clean what the conversation left: an ordinary request. The assistant has the record (footprint)
+  // in its state and decides itself; the user is asked only where the risk gate asks anyway.
+  const CLEAN_REQUEST = '清理这个对话在服务器上留下的临时东西，保留我要的结果。';
+  async function cleanupTask() {
+    const credentials = await secrets(task.hostIds);
+    if (!credentials) return;
+    await api.agentResume({ id: task.id, message: CLEAN_REQUEST, credentials });
+    scheduleRefresh();
+  }
+
+  async function removeTask(id) {
+    const summary = state.tasks.find(t => t.id === id);
+    if (!summary) return false;
+    let clean = false;
+    if (summary.recoverable || summary.traces) {
+      const { value } = await dialog({
+        title: `删除「${summary.title}」？`,
+        body: html`
+          <p>这个对话在服务器上还留有${summary.recoverable ? ` ${summary.recoverable} 项撤销备份或附件暂存文件` : ''}${summary.recoverable && summary.traces ? '，以及' : ''}${summary.traces ? ' Opsyn 的工作目录和改动记录' : ''}。</p>
+          <p class="text-muted">清理只删掉这些 Opsyn 自己的文件，任务做过的改动保持不变（之后不能再撤销）；只删除记录则服务器上原样保留。</p>`,
+        actions: [
+          { label: '取消', value: 'cancel', tone: 'ghost' },
+          { label: '只删除记录', value: 'local' },
+          { label: '清理服务器并删除', value: 'clean', tone: 'primary' },
+        ],
+      });
+      if (value !== 'clean' && value !== 'local') return false;
+      clean = value === 'clean';
+    } else if (!(await confirm({ title: `删除「${summary.title}」？`, text: '只删除本机上的对话记录，不影响服务器。', action: '删除对话' }))) return false;
+    const credentials = clean ? await secrets(summary.hostIds) : {};
+    if (!credentials) return false;
+    try {
+      const result = await api.agentRemove({ id, clean, credentials });
+      toast(clean ? `已清理 ${result.cleaned} 项并删除对话` : '已删除对话', { tone: 'success' });
+      if (id === currentId) { currentId = null; task = null; }
+      await refresh();
+      return true;
+    } catch (error) { fail(error); refresh(); return false; }
+  }
+
+  function newConversation(hostIds = task?.hostIds || []) {
+    composing = { hostIds: [...hostIds], attachments: [] };
+    draft = '';
+    draw();
+    $('#assistant-input', root)?.focus();
+  }
+
+  // ---- events ------------------------------------------------------------------------------
+  root.addEventListener('input', event => { if (event.target.id === 'assistant-input') draft = event.target.value; });
+  root.addEventListener('compositionstart', event => { if (event.target.id === 'assistant-input') imeComposing = true; });
+  root.addEventListener('compositionend', event => { if (event.target.id === 'assistant-input') { imeComposing = false; draft = event.target.value; } });
+  root.addEventListener('keydown', event => {
+    // Enter sends, Shift+Enter starts a new line; never while an input method is composing.
+    if (event.target.id === 'assistant-input' && event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      event.target.form.requestSubmit();
+    }
+  });
+  root.addEventListener('submit', event => {
+    event.preventDefault();
+    const form = event.target;
+    if (form.dataset.form === 'start') start(form);
+    else if (form.dataset.form === 'answer') answer(form);
+    else send(form);
+  });
+  on(root, 'click', '[data-task]', (_e, button) => openTask(button.dataset.task));
+  root.addEventListener('contextmenu', event => {
+    const button = event.target.closest('[data-task]');
+    if (!button) return;
+    const id = button.dataset.task;
+    const summary = state.tasks.find(t => t.id === id);
+    contextMenu(event, [
+      { label: '打开', icon: 'assistant', run: () => openTask(id) },
+      { label: '在新对话里继续这台主机', icon: 'plus', run: () => newConversation(summary?.hostIds || []) },
+      'separator',
+      ...(state.runningIds?.includes(id) ? [] : [summary?.archived
+        ? { label: '移回对话列表', icon: 'undo', run: () => archiveTask(id, false) }
+        : { label: '归档', icon: 'folder', run: () => archiveTask(id, true) }]),
+      { label: '删除对话…', icon: 'trash', danger: true, run: () => removeTask(id) },
+    ]);
+  });
+  // Drop files on the new-task composer to attach them.
+  root.addEventListener('dragover', event => {
+    if (!composing || !event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    $('.composer', root)?.setAttribute('data-drop', 'true');
+  });
+  root.addEventListener('dragleave', event => { if (!root.contains(event.relatedTarget)) $('.composer', root)?.removeAttribute('data-drop'); });
+  root.addEventListener('drop', async event => {
+    if (!composing) return;
+    event.preventDefault();
+    $('.composer', root)?.removeAttribute('data-drop');
+    const paths = [...(event.dataTransfer?.files || [])].map(file => api.pathForFile(file)).filter(Boolean);
+    if (!paths.length) return;
+    try { composing.attachments.push(...await api.agentAddAttachments(paths)); draw(); } catch (error) { fail(error); }
+  });
+  on(root, 'click', '[data-drop]', (_e, button) => { api.agentDropAttachment(button.dataset.drop).catch(() => {}); composing.attachments = composing.attachments.filter(a => a.id !== button.dataset.drop); draw(); });
+  on(root, 'click', '[data-quick]', (_e, button) => runQuick(button.dataset.quick));
+  root.addEventListener('contextmenu', event => {
+    const button = event.target.closest('[data-quick]');
+    const task = button && quickList().find(q => q.id === button.dataset.quick);
+    if (task) quickMenu(event, task);
+  });
+  on(root, 'click', '[data-copy]', (_e, button) => api.writeClipboard(button.dataset.copy).then(() => copied(button)).catch(fail));
+  on(root, 'click', '[data-action]', async (event, button) => {
+    const action = button.dataset.action;
+    if (action === 'settings') return app.navigate('settings', { section: 'model' });
+    if (action === 'add-host') { event.preventDefault(); return app.navigate('hosts', { add: true }); }
+    if (action === 'new') return newConversation();
+    if (action === 'pick-hosts') return pickHosts(button);
+    if (action === 'pick-channel') return pickChannel(button);
+    if (action === 'quick-manage') return manageQuick();
+    if (action === 'archived-open') { archivedView = true; return draw(); }
+    if (action === 'archived-close') { archivedView = false; return draw(); }
+    if (action === 'add-hosts' && task) return addHosts();
+    if (action === 'attach') {
+      try { const files = await api.agentPickAttachments(); composing.attachments.push(...files); draw(); } catch (error) { fail(error); }
+      return;
+    }
+    if (!task) return;
+    try {
+      if (action === 'pause') { await api.agentPause(task.id); return scheduleRefresh(); }
+      if (action === 'allow' || action === 'deny') {
+        const request = task.interaction;
+        if (request?.kind !== 'approval') return;
+        const credentials = await secrets(task.hostIds);
+        if (!credentials) return;
+        await api.agentApprove({ id: task.id, requestId: request.id, allow: action === 'allow', credentials });
+        return scheduleRefresh();
+      }
+      if (action === 'execute') {
+        const credentials = await secrets(task.hostIds);
+        if (!credentials) return;
+        await api.agentExecutePlan({ id: task.id, revision: Number(button.dataset.revision), credentials });
+        return scheduleRefresh();
+      }
+      if (action === 'revise') { const input = $('#assistant-input', root); input.focus(); return; }
+      if (action === 'keep') { await api.agentRecover({ id: task.id, action: 'keep' }); return scheduleRefresh(); }
+      if (action === 'continue') {
+        const credentials = await secrets(task.hostIds);
+        if (!credentials) return;
+        await api.agentResume({ id: task.id, message: '', credentials });   // the kernel sends "继续完成原目标。" and looks at the hosts itself
+        return scheduleRefresh();
+      }
+      if (action === 'cleanup') return cleanupTask();
+      if (action === 'undo') {
+        if (!(await confirm({ title: '撤销本任务的文件改动？', text: '被修改过的文件会恢复成任务开始前的内容；如果文件在任务之后又被改过，会跳过它并告诉你。', action: '撤销改动', tone: 'primary' }))) return;
+        const credentials = await secrets(task.hostIds);
+        if (!credentials) return;
+        const result = await api.agentRecover({ id: task.id, action: 'undo', credentials });
+        toast(result.failed ? `已撤销 ${result.restored} 项，${result.failed} 项未能撤销` : `已撤销 ${result.restored} 项`, { tone: result.failed ? 'warning' : 'success' });
+        return scheduleRefresh();
+      }
+      if (action === 'task-more') {
+        return menu(button, [
+          { label: '在新对话里继续这台主机', icon: 'plus', run: () => newConversation() },
+          { label: '复制第一句话', icon: 'copy', run: () => api.writeClipboard(task.prompt).then(() => toast('已复制')) },
+          { label: '加主机…', icon: 'host', run: addHosts },
+          'separator',
+          ...(task.status === 'running' ? [] : [task.archived
+            ? { label: '移回对话列表', icon: 'undo', run: () => archiveTask(task.id, false) }
+            : { label: '归档', icon: 'folder', run: () => archiveTask(task.id, true) }]),
+          { label: '删除对话…', icon: 'trash', danger: true, run: () => removeTask(task.id) },
+        ]);
+      }
+    } catch (error) { fail(error); scheduleRefresh(); }
+  });
+
+  app.on('agent', event => { if (!event.taskId || event.taskId === currentId) scheduleRefresh(); else if (!element.hidden) scheduleRefresh(); });
+  // "思考中… 12 秒" with the latest line of the model's reasoning, updated in place.
+  function thinkingStep() {
+    const since = Date.parse(task.events.at(-1)?.at || '') || Date.now();
+    const preview = thinking?.taskId === task.id && thinking.events === task.events.length ? thinking.text : '';
+    return html`<div class="msg-step thinking-step" data-thinking data-since="${since}">
+      <span class="glyph-spinner" aria-hidden="true"></span><span><span class="shimmer">思考中…</span><span class="text-muted" data-elapsed>${elapsed(since)}</span></span>
+      <span class="thinking-preview text-muted truncate" data-thinking-preview>${preview}</span>
+    </div>`;
+  }
+  const elapsed = since => { const s = Math.floor((Date.now() - since) / 1000); return s >= 3 ? ` ${s} 秒` : ''; };
+  setInterval(() => {
+    const step = $('[data-thinking]', root);
+    if (step) $('[data-elapsed]', step).textContent = elapsed(Number(step.dataset.since));
+  }, 1000);
+  app.on('agent-thinking', event => {
+    if (event.taskId !== currentId || !task) return;
+    thinking = { taskId: task.id, events: task.events.length, text: event.preview };
+    const target = $('[data-thinking-preview]', root);
+    if (target) target.textContent = event.preview;
+  });
+
+  app.on('agent-delta', event => {
+    if (event.taskId !== currentId) return;
+    const target = $(`[data-event="${event.eventId}"]`, root);
+    if (!target) return scheduleRefresh();
+    // Append streamed text to the last paragraph without re-rendering the page.
+    const caret = $('.caret', target);
+    const paragraph = target.querySelector('p:last-of-type') || target.appendChild(document.createElement('p'));
+    paragraph.append(document.createTextNode(event.text));
+    if (caret) paragraph.append(caret);
+    const stream = $('.stream', root);
+    if (stream && stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120) stream.scrollTop = stream.scrollHeight;
+  });
+
+  refresh();
+  return {
+    async show(params) {
+      // Settings (the model) and the conversation list may have changed while away.
+      try { state = await api.agentState(); } catch (error) { fail(error); }
+      if (params?.taskId) { openTask(params.taskId); return; }
+      // From a host: continue that host's latest conversation (a new one if it has none).
+      if (params?.hostIds?.length && !params.prompt && !params.compose) {
+        const ids = params.hostIds;
+        const latest = state.tasks.find(t => !t.archived && t.hostIds.length === ids.length && ids.every(id => t.hostIds.includes(id)));
+        if (latest) { openTask(latest.id); return; }
+      }
+      if (params?.hostIds || params?.prompt || params?.compose) {
+        composing = { hostIds: params.hostIds || [], attachments: [] };
+        draft = params.prompt || '';
+        draw();
+        $('#assistant-input', root)?.focus();
+        return;
+      }
+      if (!currentId && state.activeId) currentId = state.activeId;
+      refresh();
+    },
+  };
+}

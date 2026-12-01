@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="360" height="104" viewBox="0 0 360 104" role="img" aria-label="Opsyn">
+  <svg x="0" y="0" width="104" height="104" viewBox="0 0 256 256">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d3e48"/><stop offset="1" stop-color="#0d1a21"/></linearGradient></defs>
+    <rect x="8" y="8" width="240" height="240" rx="56" fill="url(#g)"/>
+    <rect x="9" y="9" width="238" height="238" rx="55" fill="none" stroke="#9fe7d5" stroke-opacity="0.16" stroke-width="2"/>
+    <path d="M58 76 108 128 58 180" fill="none" stroke="#7fe0c6" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M172 106Q179.04 142.96 216 150Q179.04 157.04 172 194Q164.96 157.04 128 150Q164.96 142.96 172 106Z" fill="#d2f8ee"/>
+  </svg>
+  <svg x="132" y="16" width="227" height="72" viewBox="0 38 296 94">
+    <g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="12"><g stroke="#f5f8fc"><circle cx="30" cy="70" r="24"/><path d="M72 46V124"/><circle cx="96" cy="70" r="24"/><path d="M188 46L209 94M230 46L198 124"/><path d="M246 46V94M246 66C246 54 256 46 268 46C280 46 290 54 290 66V94"/></g><path stroke="#7fe0c6" d="M172 52C168 46.5 161 46 154 46C142 46 136 52 136 58.5C136 66 144 69 154 70C164 71 172 74 172 82C172 89 165 94 154 94C146 94 139 91 136 86"/></g>
+  </svg>
+</svg>

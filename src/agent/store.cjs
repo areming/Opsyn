@@ -1,0 +1,252 @@
+// Settings and task persistence. One file per task; ordinary updates are coalesced,
+// while state that crash recovery depends on is written immediately (save(task, true)).
+const { DEFAULT_LEVELS, EXTRA_RULES } = require('./risk.cjs');
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const atomicFile = require('../atomic-file.cjs');
+
+const MAX_TASKS = 200;
+const COALESCE_MS = 300;
+const now = () => new Date().toISOString();
+
+function writeJson(file, data) {
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, JSON.stringify(data), { mode: 0o600 });
+    atomicFile.renameSync(temporary, file);
+  } finally {
+    if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
+  }
+}
+
+function readJson(file, fallback) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+}
+
+class TaskStore {
+  constructor(directory, vault) {
+    this.vault = vault;
+    this.directory = path.join(directory, 'agent');
+    this.taskDirectory = path.join(this.directory, 'tasks');
+    fs.mkdirSync(this.taskDirectory, { recursive: true });
+    this.settingsFile = path.join(this.directory, 'settings.json');
+    this.config = channelsFrom(readJson(this.settingsFile, {}));
+    this.tasks = [];
+    this.dirty = new Set();
+    this.timer = null;
+    for (const name of fs.readdirSync(this.taskDirectory)) {
+      if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
+      const task = readJson(path.join(this.taskDirectory, name), null);
+      if (task?.id) this.tasks.push(task);
+    }
+    this.tasks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  // ---- settings: saved model channels, one in use ------------------------------
+  // What a new run uses: the active channel, and the fallback channel if one is set.
+  get settings() {
+    const { channels, activeId, fallbackId, maxRounds, securityLevels } = this.config;
+    const active = channels.find(c => c.id === activeId);
+    const fallback = fallbackId !== activeId && channels.find(c => c.id === fallbackId);
+    return {
+      maxRounds, securityLevels: securityLevels || DEFAULT_LEVELS,
+      channelId: active?.id || '', baseUrl: active?.baseUrl || '', model: active?.model || '',
+      ...(fallback ? { fallback: { channelId: fallback.id, baseUrl: fallback.baseUrl, model: fallback.model } } : {}),
+    };
+  }
+
+  publicSettings() {
+    const channels = this.config.channels.map(({ encryptedKey, ...channel }) => {
+      let keyBroken = false;
+      if (encryptedKey) try { this.key(channel.id); } catch { keyBroken = true; }
+      return { ...channel, hasKey: !!encryptedKey && !keyBroken, keyBroken };
+    });
+    const active = channels.find(c => c.id === this.config.activeId);
+    return {
+      maxRounds: this.config.maxRounds, securityLevels: this.config.securityLevels || DEFAULT_LEVELS,
+      securityRules: Object.entries(EXTRA_RULES).map(([id, rule]) => ({ id, label: rule.label })), activeId: active?.id || '', fallbackId: this.config.fallbackId || '', channels,
+      // The channel in use, for pages that only need to know whether the assistant can work.
+      baseUrl: active?.baseUrl || '', model: active?.model || '', hasKey: !!active?.hasKey, keyBroken: !!active?.keyBroken,
+    };
+  }
+
+  // A key saved under another data directory or Windows user cannot be decrypted here.
+  key(channelId = this.config.activeId) {
+    const channel = this.config.channels.find(c => c.id === channelId);
+    if (!channel?.encryptedKey) return '';
+    try { return this.vault.decryptString(Buffer.from(channel.encryptedKey, 'base64')); }
+    catch { throw new Error(`通道「${channel.name}」保存的 API 密钥无法在这台电脑上解密，请在设置里重新填写`); }
+  }
+
+  // op: save (add or edit a channel; a new one is put in use) · use · remove · options (rounds, fallback).
+  // Without op: the 2.x form { baseUrl, model, apiKey, fallbackModel, maxRounds } edits the channel in use.
+  configure(input = {}) {
+    const config = structuredClone(this.config);
+    const find = id => config.channels.find(c => c.id === id) || fail('通道不存在');
+    switch (input.op) {
+      case 'save': {
+        const channel = this.channel(config, input.channel || {});
+        if (!config.activeId || input.channel?.use) config.activeId = channel.id;
+        break;
+      }
+      case 'use': config.activeId = find(input.id).id; break;
+      case 'remove': {
+        find(input.id);
+        config.channels = config.channels.filter(c => c.id !== input.id);
+        if (config.activeId === input.id) config.activeId = config.channels[0]?.id || '';
+        if (config.fallbackId === input.id) config.fallbackId = '';
+        break;
+      }
+      case 'options': {
+        if ('maxRounds' in input) config.maxRounds = rounds(input.maxRounds);
+        if ('fallbackId' in input) config.fallbackId = input.fallbackId ? find(input.fallbackId).id : '';
+        break;
+      }
+      // Which extra confirmations the 谨慎 and 严格 levels add (risk.cjs EXTRA_RULES).
+      case 'levels': {
+        const levels = {};
+        for (const level of ['careful', 'strict']) {
+          const list = input.levels?.[level];
+          if (!Array.isArray(list) || list.some(name => !Object.hasOwn(EXTRA_RULES, name))) fail('安全级别设置无效');
+          levels[level] = [...new Set(list)];
+        }
+        config.securityLevels = levels;
+        break;
+      }
+      case undefined: {
+        const active = config.channels.find(c => c.id === config.activeId);
+        const channel = this.channel(config, { ...input, id: active?.id, name: active?.name });
+        config.activeId = channel.id;
+        if ('maxRounds' in input) config.maxRounds = rounds(input.maxRounds);
+        const fallbackModel = String(input.fallbackModel || '').trim();
+        if (fallbackModel === channel.model) fail('备用模型不能和主模型相同');
+        if ('fallbackModel' in input && !fallbackModel) config.fallbackId = '';
+        if (fallbackModel) {
+          const existing = config.channels.find(c => c.id === config.fallbackId);
+          const fallback = this.channel(config, { id: existing?.id, name: existing?.name || fallbackModel, baseUrl: channel.baseUrl, model: fallbackModel });
+          if (channel.encryptedKey && fallback.baseUrl === channel.baseUrl && !fallback.encryptedKey) fallback.encryptedKey = channel.encryptedKey;
+          config.fallbackId = fallback.id;
+        }
+        break;
+      }
+      default: fail('未知的设置操作');
+    }
+    writeJson(this.settingsFile, config);
+    this.config = config;
+    return this.publicSettings();
+  }
+
+  // Validate and add or update one channel in config. A stored key is never forwarded to a different endpoint.
+  channel(config, input) {
+    const baseUrl = String(input.baseUrl || '').trim().replace(/\/+$/, '');
+    let url;
+    try { url = new URL(baseUrl); } catch { fail('API 地址格式无效'); }
+    if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol)) fail('API 地址格式无效');
+    if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) fail('远程模型接口请使用 HTTPS，本机接口可使用 HTTP');
+    const model = String(input.model || '').trim();
+    if (!model || model.length > 200) fail('请填写模型名称');
+    const name = String(input.name || '').trim().slice(0, 40) || defaultName(url, model);
+    let channel = input.id ? config.channels.find(c => c.id === input.id) : null;
+    if (input.id && !channel) fail('通道不存在');
+    if (!channel) {
+      if (config.channels.length >= 20) fail('最多保存 20 个通道');
+      channel = { id: randomUUID() };
+      config.channels.push(channel);
+    }
+    const keep = channel.baseUrl === baseUrl && !input.clearKey ? channel.encryptedKey : undefined;
+    Object.assign(channel, { name, baseUrl, model });
+    delete channel.encryptedKey;
+    if (keep) channel.encryptedKey = keep;
+    if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
+      if (!this.vault.isEncryptionAvailable()) fail('系统加密不可用，无法保存 API 密钥');
+      if (input.apiKey.length > 8192) fail('API 密钥无效');
+      channel.encryptedKey = this.vault.encryptString(input.apiKey.trim()).toString('base64');
+    }
+    return channel;
+  }
+
+  // ---- tasks ----------------------------------------------------------------
+  get(id) {
+    const task = this.tasks.find(t => t.id === id);
+    if (!task) throw new Error('任务不存在');
+    return task;
+  }
+
+  create({ prompt, hostIds, mode }) {
+    if (this.tasks.length >= MAX_TASKS) throw new Error(`任务已达 ${MAX_TASKS} 个，请删除不需要的历史任务`);
+    const task = {
+      id: randomUUID(), title: prompt.replace(/\s+/g, ' ').slice(0, 40), prompt, hostIds, mode,
+      status: 'idle', notice: '', createdAt: now(), updatedAt: now(),
+      rounds: 0, tokens: 0, model: '',
+      messages: [{ role: 'user', content: prompt }],
+      events: [], followups: [], operations: [], fileChanges: [], stagingChanges: [], attachments: [],
+      proposal: null, approvedPlan: null, interaction: null, report: null,
+    };
+    this.tasks.unshift(task);
+    this.save(task, true);
+    return task;
+  }
+
+  save(task, immediate = false) {
+    task.updatedAt = now();
+    this.dirty.add(task.id);
+    if (immediate) return this.flush();
+    if (!this.timer) this.timer = setTimeout(() => this.flush(), COALESCE_MS);
+  }
+
+  flush() {
+    clearTimeout(this.timer);
+    this.timer = null;
+    for (const id of this.dirty) {
+      const task = this.tasks.find(t => t.id === id);
+      if (task) writeJson(path.join(this.taskDirectory, `${id}.json`), task);
+    }
+    this.dirty.clear();
+  }
+
+  remove(id) {
+    this.get(id);
+    this.tasks = this.tasks.filter(t => t.id !== id);
+    this.dirty.delete(id);
+    fs.rmSync(path.join(this.taskDirectory, `${id}.json`), { force: true });
+  }
+
+  // AgentAttachments compatibility: it stores its index next to the tasks.
+  read(file, fallback) { return readJson(path.join(this.directory, file), fallback); }
+  write(file, data) { writeJson(path.join(this.directory, file), data); }
+}
+
+function fail(message) { throw new Error(message); }
+
+function rounds(value) {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 5 || n > 300) fail('连续模型调用上限应为 5–300');
+  return n;
+}
+
+function defaultName(url, model) {
+  const known = { 'openrouter.ai': 'OpenRouter', 'api.deepseek.com': 'DeepSeek', 'api.openai.com': 'OpenAI', '127.0.0.1': '本机', localhost: '本机' };
+  return `${known[url.hostname] || url.hostname} · ${model.split('/').at(-1)}`.slice(0, 40);
+}
+
+// Settings saved before 3.1 held one endpoint (and a fallback model on the same endpoint and key):
+// they become one channel, plus a second one for the fallback model.
+function channelsFrom(saved) {
+  if (Array.isArray(saved.channels)) return { maxRounds: 60, activeId: '', fallbackId: '', ...saved };
+  const config = { maxRounds: Number(saved.maxRounds) || 60, activeId: '', fallbackId: '', channels: [] };
+  if (!saved.baseUrl || !saved.model) return config;
+  let url;
+  try { url = new URL(saved.baseUrl); } catch { return config; }
+  const main = { id: randomUUID(), name: defaultName(url, saved.model), baseUrl: saved.baseUrl, model: saved.model, ...(saved.encryptedKey ? { encryptedKey: saved.encryptedKey } : {}) };
+  config.channels.push(main);
+  config.activeId = main.id;
+  if (saved.fallbackModel) {
+    const fallback = { ...main, id: randomUUID(), name: defaultName(url, saved.fallbackModel), model: saved.fallbackModel };
+    config.channels.push(fallback);
+    config.fallbackId = fallback.id;
+  }
+  return config;
+}
+
+module.exports = { TaskStore, now, channelsFrom };

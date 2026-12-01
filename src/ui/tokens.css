@@ -1,0 +1,255 @@
+/*
+ * Opsyn 2.0 design tokens.
+ *
+ * This is the ONLY file allowed to contain raw colors, sizes and durations.
+ * Everything else references these custom properties.
+ *
+ * Themes switch by redefining tokens on :root[data-theme="…"]. Dark is the
+ * default; the app always stamps data-theme on <html>.
+ */
+
+:root {
+  color-scheme: dark;
+
+  /* ── Surfaces ─────────────────────────────────────────── */
+  --bg: #0f131a;               /* app background */
+  --sidebar-bg: #0b0e14;       /* nav rail */
+  --panel: #161c25;            /* cards, panels */
+  --surface-raised: #1e2531;   /* buttons, popovers */
+  --surface-inset: #0c1016;    /* input interiors, code blocks */
+  --hover: #263040;            /* hover fill */
+  --scrim: #05070aa8;          /* dialog backdrop */
+
+  /* ── Lines ────────────────────────────────────────────── */
+  --line: #242c39;
+  --line-strong: #3d4a5d;
+
+  /* ── Text ─────────────────────────────────────────────── */
+  --text: #e6ebf3;
+  --text-strong: #f5f8fc;      /* titles: one step brighter than body text */
+  --muted: #929eb0;            /* ≥ 4.5:1 on bg, panel and surface-raised */
+  --hint: #808b9c;             /* helper text: greyer than --muted, ≥ 4.5:1 except on --hover (rows lift it back to --muted) */
+
+  /* ── Accent (mint) ────────────────────────────────────── */
+  --accent: #7fe0c6;
+  --accent-hover: #a0ecd8;
+  --accent-ink: #0b3a2f;       /* text on solid accent */
+  --accent-soft: #7fe0c61f;    /* selected backgrounds */
+  --accent-text: #7fe0c6;      /* accent used as text, incl. on accent-soft */
+
+  /* ── Semantic status ──────────────────────────────────── */
+  --success: #8ad9a0;
+  --success-soft: #8fd19e1f;
+  --warning: #f2c46d;
+  --warning-soft: #f2c46d1f;
+  --danger: #f0a0a3;
+  --danger-hover: #f0b6b6;
+  --danger-ink: #3d1519;       /* text on solid danger */
+  --danger-soft: #eaa1a11f;
+  --info: #6cc7f0;
+  --info-soft: #6cc7f01f;
+
+  /* ── Data (live metrics only, never decoration) ────────── */
+  --data-cpu: #7fe0c6;
+  --data-mem: #a3afff;
+  --data-disk: #f2c46d;
+  --data-net: #6cc7f0;
+  --data-track: #ffffff12;     /* empty part of rings and bars */
+
+  /* ── Depth: a faint top highlight instead of shadows ───── */
+  --edge-highlight: inset 0 1px 0 #ffffff0d;
+  --glow-live: 0 0 0 1px #7fe0c62e, 0 12px 32px -16px #7fe0c659;
+  --panel-gradient: linear-gradient(180deg, #1a212c 0%, #161c25 64%);
+
+  /* ── Terminal ─────────────────────────────────────────── */
+  --terminal-bg: #0a0e14;
+  --terminal-text: #d9e0ea;
+  --terminal-muted: #7f8b9c;
+  --terminal-selection: #2c4a5a;
+  --ansi-black: #1b2230;   --ansi-bright-black: #5f6c80;
+  --ansi-red: #f2878f;     --ansi-bright-red: #ffa8ad;
+  --ansi-green: #8fe0a8;   --ansi-bright-green: #b5f0c6;
+  --ansi-yellow: #f2c46d;  --ansi-bright-yellow: #ffd98f;
+  --ansi-blue: #7fb4ff;    --ansi-bright-blue: #a8cbff;
+  --ansi-magenta: #c8a2ff; --ansi-bright-magenta: #dcc2ff;
+  --ansi-cyan: #6fd8d0;    --ansi-bright-cyan: #9eeae3;
+  --ansi-white: #d9e0ea;   --ansi-bright-white: #f5f8fc;
+  /* Semantic highlights drawn over plain terminal text */
+  --hl-prompt: #7fe0c6;
+  --hl-cwd: #7fb4ff;
+  --hl-network: #7fb4ff;
+  --hl-path: #6fd8d0;
+  --hl-command: #8fe0a8;
+  --hl-option: #c8a2ff;
+  --hl-error: #ff8d94;
+  --hl-warning: #f2c46d;
+  --hl-success: #8fe0a8;
+
+  /* ── Elevation (floating layers only; cards never get shadows) ── */
+  --shadow-popover: 0 8px 24px #00000066, 0 0 0 1px #00000033;
+  --shadow-dialog: 0 24px 64px #0000008c, 0 0 0 1px #00000040;
+
+  /* ── Typography ───────────────────────────────────────── */
+  --font-ui: "Segoe UI", -apple-system, "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  /* Mono is the bundled JetBrains Mono (same as the terminal); Chinese inside code falls back to
+     the UI's Chinese face instead of the browser default (SimSun), which is what made it look off. */
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "SF Mono", "Microsoft YaHei UI", "PingFang SC", monospace;
+
+  --fs-xs: 12px;               /* labels, time, badges — the minimum */
+  --fs-sm: 13px;               /* body, buttons, inputs (default) */
+  --fs-prose: 14px;            /* the assistant's replies: read as prose, a step above UI text */
+  --fs-md: 15px;               /* card titles */
+  --fs-lg: 18px;               /* section titles */
+  --fs-xl: 24px;               /* page titles */
+
+  --fw-regular: 400;
+  --fw-strong: 600;
+
+  --lh-tight: 1.35;            /* titles, single-line controls */
+  --lh-body: 1.6;              /* running text */
+
+  /* ── Spacing (multiples of 4 only) ────────────────────── */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* ── Radius (three levels; --r-round is for true circles only) ── */
+  --r-sm: 6px;                 /* buttons, inputs, badges */
+  --r-md: 10px;                /* cards, panels, menus */
+  --r-lg: 14px;               /* dialogs, large panels */
+  --r-round: 50%;              /* status dots, spinners, switch thumb */
+
+  /* ── Control sizes ────────────────────────────────────── */
+  --control-sm: 28px;
+  --control-md: 32px;
+  --control-lg: 36px;
+  --icon-sm: 16px;
+  --icon-md: 18px;
+  --icon-lg: 24px;
+  --border: 1px;
+  --stroke-thin: 1.5px;        /* small spinners */
+  --stroke-bold: 2px;          /* spinners, tab indicator, inset focus */
+  --underline-offset: 3px;
+
+  /* ── Layout ───────────────────────────────────────────── */
+  --rail-width: 72px;
+  --topbar-height: 48px;
+  --content-max: 1200px;
+  --dialog-width: 440px;
+  --menu-width: 220px;
+  --tooltip-width: 240px;
+  --toast-width: 560px;           /* longest notice line */
+  --readable-width: 640px;     /* max line length for running text */
+
+  /* ── Motion ───────────────────────────────────────────── */
+  --dur-fast: 120ms;
+  --dur-base: 150ms;
+  --dur-slow: 180ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --dur-spin: 800ms;           /* spinner rotation */
+  --dur-pulse: 1400ms;         /* skeleton, connecting dot */
+  --dur-blink: 1000ms;         /* streaming caret */
+
+  /* ── Focus ────────────────────────────────────────────── */
+  --focus-ring: var(--stroke-bold) solid var(--accent);
+  --focus-offset: 2px;
+  --focus-offset-inset: -2px;  /* for items flush inside a scroll container */
+
+  /* ── Stacking ─────────────────────────────────────────── */
+  --z-base: 0;
+  --z-raised: 1;
+  --z-sticky: 10;
+  --z-menu: 100;
+  --z-overlay: 200;
+  --z-dialog: 210;
+  --z-toast: 300;
+  --z-tooltip: 400;
+
+  /* ── Opacity ──────────────────────────────────────────── */
+  --opacity-disabled: 0.45;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --bg: #eef2f6;
+  --sidebar-bg: #e3e9f0;
+  --panel: #ffffff;
+  --surface-raised: #f0f4f7;
+  --surface-inset: #f7f9fb;
+  --hover: #e3eaf0;
+  --scrim: #1a2a3a52;
+
+  --line: #d3dbe4;
+  --line-strong: #adbccb;
+
+  --text: #1c2b3a;
+  --text-strong: #0e1a26;
+  --muted: #566779;
+  --hint: #58697b;             /* ≥ 4.6:1 on every light surface */
+
+  --accent: #0f7f69;
+  --accent-hover: #0b6956;
+  --accent-ink: #ffffff;
+  --accent-soft: #d6efe8;
+  --accent-text: #0b6352;
+
+  --success: #276d45;
+  --success-soft: #dff0e5;
+  --warning: #8f5b00;
+  --warning-soft: #f6ecd6;
+  --danger: #b63341;
+  --danger-hover: #9e2a37;
+  --danger-ink: #ffffff;
+  --danger-soft: #f7e1e3;
+  --info: #1f65a8;
+  --info-soft: #e0ebf7;
+
+  --terminal-bg: #fbfcfd;
+  --terminal-text: #1f2d3b;
+  --terminal-muted: #5c6d7c;
+  --terminal-selection: #cfe5f0;
+  --ansi-black: #2b3644;   --ansi-bright-black: #6b7a8b;
+  --ansi-red: #c22f3e;     --ansi-bright-red: #d9424f;
+  --ansi-green: #1d7a3e;   --ansi-bright-green: #278a4b;
+  --ansi-yellow: #8a5a00;  --ansi-bright-yellow: #9c6800;
+  --ansi-blue: #1f5fbf;    --ansi-bright-blue: #2f72d4;
+  --ansi-magenta: #7a3fb5; --ansi-bright-magenta: #8d52c8;
+  --ansi-cyan: #0c7a78;    --ansi-bright-cyan: #138c89;
+  --ansi-white: #5a6878;   --ansi-bright-white: #1c2b3a;
+  --hl-prompt: #0f7f69;
+  --hl-cwd: #1f5fbf;
+  --hl-network: #1f5fbf;
+  --hl-path: #0c7a78;
+  --hl-command: #1d7a3e;
+  --hl-option: #7a3fb5;
+  --hl-error: #c22f3e;
+  --hl-warning: #8a5a00;
+  --hl-success: #1d7a3e;
+
+  --data-cpu: #0f8f75;
+  --data-mem: #5a63d6;
+  --data-disk: #b07a10;
+  --data-net: #1f7fb8;
+  --data-track: #1c2b3a14;
+
+  --edge-highlight: inset 0 1px 0 #ffffff;
+  --glow-live: 0 0 0 1px #0f7f6933, 0 12px 28px -18px #0f7f6966;
+  --panel-gradient: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
+
+  --shadow-popover: 0 8px 24px #1a2a3a24, 0 0 0 1px #1a2a3a14;
+  --shadow-dialog: 0 24px 64px #1a2a3a33, 0 0 0 1px #1a2a3a14;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+    --dur-base: 0ms;
+    --dur-slow: 0ms;
+  }
+}

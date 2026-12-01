@@ -1,0 +1,66 @@
+{
+  "name": "opsyn",
+  "version": "3.2.0",
+  "description": "Local-first SSH, SFTP and server agent desktop client",
+  "private": true,
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "node scripts/start.cjs",
+    "build": "node scripts/build.cjs",
+    "test": "node --test test/*.test.cjs",
+    "test:ui": "node scripts/shell-smoke.cjs",
+    "pack": "npm run build && node scripts/pack.cjs",
+    "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
+    "dist:mac": "npm run build && electron-builder --mac dmg --publish never"
+  },
+  "build": {
+    "appId": "local.opsyn.desktop",
+    "productName": "Opsyn",
+    "electronDist": "node_modules/electron/dist",
+    "directories": {
+      "output": "release/3.2.0"
+    },
+    "files": [
+      "src/**/*",
+      "dist/**/*",
+      "package.json",
+      "assets/**/*"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "assets/opsyn.ico"
+    },
+    "nsis": {
+      "guid": "8347df59-12c1-53a3-a51a-c0ed70289b78",
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "Opsyn-Setup-${version}-${arch}.${ext}"
+    },
+    "mac": {
+      "target": "dmg",
+      "icon": "assets/opsyn.icns",
+      "category": "public.app-category.developer-tools",
+      "artifactName": "Opsyn-${version}-${arch}.${ext}"
+    },
+    "asar": true,
+    "npmRebuild": false
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/addon-search": "0.16.0",
+    "@xterm/xterm": "6.0.0",
+    "ssh2": "1.17.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "electron": "44.9.2",
+    "electron-builder": "26.15.3",
+    "esbuild": "0.28.2",
+    "playwright-core": "1.64.1"
+  }
+}

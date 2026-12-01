@@ -1,0 +1,26 @@
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+const methods = [
+  'init', 'savePreferences', 'answerPrompt', 'checkUpdate', 'openRelease',
+  'saveHost', 'setHostGroup', 'deleteHost', 'pickKey', 'previewSshConfig', 'importSshConfig', 'exportConfig', 'openConfigFile', 'importConfigFile',
+  'connect', 'connectFiles', 'disconnect', 'resize',
+  'listRemote', 'mkdirRemote', 'createRemote', 'renameRemote', 'removeRemote',
+  'upload', 'uploadFolder', 'download', 'cancelTransfer', 'answerConflict', 'showInFolder', 'listLocal', 'openText', 'saveText', 'closeText',
+  'knownHosts', 'forgetHostKey',
+  'readClipboard', 'writeClipboard', 'editMenu',
+  'delegateInfo', 'delegateEnable', 'delegateRotate', 'delegateInstall', 'delegateCancelTransfer',
+  'agentState', 'agentTask', 'agentConfigure', 'agentTest', 'agentStart', 'agentFollowup',
+  'agentResume', 'agentAnswer', 'agentExecutePlan', 'agentApprove', 'agentPause', 'agentRemove', 'agentRecover', 'agentArchive', 'agentAddHosts',
+  'agentPickAttachments', 'agentAddAttachments', 'agentDropAttachment',
+];
+
+const api = Object.fromEntries(methods.map(name => [name, (...args) => ipcRenderer.invoke('opsyn:' + name, ...args)]));
+api.write = (id, data) => ipcRenderer.send('opsyn:write', id, data);
+api.pathForFile = file => webUtils.getPathForFile(file);
+api.onEvent = callback => {
+  const handler = (_event, message) => callback(message);
+  ipcRenderer.on('opsyn:event', handler);
+  return () => ipcRenderer.removeListener('opsyn:event', handler);
+};
+
+contextBridge.exposeInMainWorld('opsyn', api);
