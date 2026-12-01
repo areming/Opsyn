@@ -2,6 +2,11 @@ name: Build installers
 
 on:
   workflow_dispatch:
+    inputs:
+      mac:
+        description: 构建 macOS（从标签运行时附加到该版本的发布页）
+        type: boolean
+        default: false
   push:
     tags:
       - 'v*'
@@ -21,6 +26,8 @@ jobs:
           node-version: 24.13.0
           cache: npm
       - run: npm ci
+      # Electron 44 downloads its binary on first use, not at install time; packaging needs it present.
+      - run: node node_modules/electron/install.js
       - run: npm run dist:win
       - uses: actions/upload-artifact@v4
         with:
@@ -28,7 +35,9 @@ jobs:
           path: release/*/Opsyn-Setup-*.exe
           if-no-files-found: error
 
+  # macOS is built on request only (2026-12-01): run the workflow by hand from a tag with "mac" ticked.
   macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.mac
     strategy:
       fail-fast: false
       matrix:
@@ -45,6 +54,8 @@ jobs:
           node-version: 24.13.0
           cache: npm
       - run: npm ci
+      # Electron 44 downloads its binary on first use, not at install time; packaging needs it present.
+      - run: node node_modules/electron/install.js
       - run: npm run dist:mac
       - uses: actions/upload-artifact@v4
         with:
@@ -53,7 +64,7 @@ jobs:
           if-no-files-found: error
 
   # Windows first (2026-11-28): a release needs the Windows installer; macOS installers are
-  # attached when their builds pass and never hold the release back.
+  # attached when their builds pass and never hold the release back (or are skipped).
   release:
     if: always() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success'
     needs: [windows, macos]
