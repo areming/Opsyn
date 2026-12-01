@@ -3,6 +3,7 @@
   "version": "3.2.0",
   "description": "Local-first SSH, SFTP and server agent desktop client",
   "private": true,
+  "license": "MIT",
   "main": "src/main.cjs",
   "scripts": {
     "start": "node scripts/start.cjs",

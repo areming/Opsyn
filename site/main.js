@@ -76,6 +76,7 @@
     'foot.releases': 'All releases',
     'foot.changelog': 'Changelog',
     'foot.issues': 'Report an issue',
+    'foot.license': 'MIT License',
     'alt.hosts': 'Hosts page: grouped host cards, online hosts showing live CPU, memory, disk and network',
     'alt.ask': 'Typing “# the disk is almost full” in the terminal; the assistant finds the logs taking the space and offers a fix',
     'alt.approval': 'The assistant found an old process holding the port and asks before stopping it and restarting the service',

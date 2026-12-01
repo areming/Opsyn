@@ -105,4 +105,4 @@ npm run dist:win   # 打包 Windows 安装包（macOS 用 dist:mac）
 
 推送 `v*` 标签后，GitHub Actions 构建三个平台的安装包并发布。
 
-本仓库尚未选择开源许可证。
+[MIT](LICENSE) 许可。

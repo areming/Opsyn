@@ -107,4 +107,4 @@ npm run dist:win   # Windows installer (dist:mac on macOS)
 
 Pushing a `v*` tag makes GitHub Actions build installers for all three platforms and publish them.
 
-No open-source license has been chosen for this repository yet.
+Licensed under [MIT](LICENSE).
