@@ -1,0 +1,83 @@
+# 接入 Claude Code、Codex 等智能体（MCP）
+
+[← 返回 README](../README.md)
+
+Opsyn 提供 Streamable HTTP 方式的 MCP 服务。设置 → MCP 里的**链接**（`http://127.0.0.1:47321/mcp/<令牌>`）自带令牌，任何能填 MCP 地址的智能体，填这一个链接就能用。Opsyn 需要开着（关闭窗口后留在托盘也可以）。点"更换令牌"后旧链接立即失效，各处都要换成新的。
+
+## 一条命令
+
+设置 → MCP →"安装到…"可以直接复制，在终端里运行：
+
+| 智能体 | 命令 |
+| --- | --- |
+| Claude Code | `claude mcp add --transport http opsyn <链接>` |
+| Codex（CLI 和 IDE 插件） | `codex mcp add opsyn --url <链接>` |
+| Gemini CLI | `gemini mcp add --transport http opsyn <链接>` |
+
+Claude Code 里输入 `/mcp`，看到 `opsyn` 已连接就可以用了。
+
+## 一键添加
+
+"安装到…"里的"在 VS Code 里添加"（GitHub Copilot 智能体模式）、"在 Cursor 里添加"会打开对应的编辑器，确认一下即可。
+
+## 手动配置
+
+其他客户端把链接填进各自的 MCP 设置。
+
+| 智能体 | 配置文件 | 写法 |
+| --- | --- | --- |
+| Cursor | `~/.cursor/mcp.json` | `{ "mcpServers": { "opsyn": { "url": "<链接>" } } }` |
+| VS Code | `.vscode/mcp.json` | `{ "servers": { "opsyn": { "type": "http", "url": "<链接>" } } }` |
+| Gemini CLI | `~/.gemini/settings.json` | `{ "mcpServers": { "opsyn": { "httpUrl": "<链接>" } } }` |
+| Windsurf | `~/.codeium/windsurf/mcp_config.json` | `{ "mcpServers": { "opsyn": { "serverUrl": "<链接>" } } }` |
+| Codex | `~/.codex/config.toml` | `[mcp_servers.opsyn]` 下写 `url = "<链接>"` |
+
+Cline、Roo Code、Kiro、OpenCode、Trae 等，同样填链接即可。各家的配置写法偶尔会变，以它们自己的文档为准。
+
+## Claude 桌面版和只支持本地命令（stdio）的客户端
+
+用 [mcp-remote](https://www.npmjs.com/package/mcp-remote) 转接（需要 Node.js），例如写进 `claude_desktop_config.json`：
+
+```json
+{ "mcpServers": { "opsyn": { "command": "npx", "args": ["-y", "mcp-remote", "<链接>"] } } }
+```
+
+不想把令牌写进链接时，也可以用地址 `http://127.0.0.1:47321/mcp` 加请求头 `Authorization: Bearer <令牌>`，两种方式等效。
+
+## 准备主机
+
+主机可以你自己在 Opsyn 里加，也可以让智能体加（例如"把 10.0.1.11 加到 Opsyn，叫 web-01，分组线上"）。智能体加的主机，Opsyn 会提示"去连接"：填一次密码、确认服务器指纹，之后就能用。密码不经过智能体，用私钥登录时只需给它私钥文件的路径。
+
+## 怎么说
+
+直接用自然语言，智能体会自己决定调用哪些工具：
+
+- "用 Opsyn 看一下 web-01 的负载和磁盘"
+- "按 deploy.md 把这个项目部署到测试机，跑通后再上线 web-01、web-02"
+- "web-02 上 nginx 报 502，交给 Opsyn 查，修之前告诉我要动什么"
+- "把 dist 目录传到 web-01 的 /srv/app，再把 web-01 上今天的 nginx 日志拉回来"
+- "刚才 web-01 那件事，让 Opsyn 接着把日志轮转也配上"（同一段对话里接着说）
+- "Opsyn 那边有哪些对话还没完成？"
+
+遇到重启服务、删除文件这类操作，Opsyn 会把命令、风险和能否撤销交给和它协作的智能体决定。它拿不准时会来问你；你也可以在 Opsyn 的助手页直接接管。
+
+## 它能用的工具
+
+| 工具 | 作用 |
+| --- | --- |
+| `list_hosts`、`describe_environment` | 主机列表；环境全貌（分组、谁经过谁连接、每台最近做过什么、留下了什么） |
+| `add_host`、`update_host`、`remove_host` | 管理主机（不收发密码） |
+| `start_conversation`、`send_message` | 开始一段工作对话（可以带上本机文件 `files`）；在对话里追加、回答、讨论、回应不同意见、接着做后续的事 |
+| `conversation_status`、`conversation_report`、`list_conversations` | 进展（可等待；`pending` 里是要你回应的批准、问题、方案或不同意见）、最近一次报告（含值得取回的文件 `files`）、对话列表 |
+| `decide` | 对一步操作或方案做决定：`allow` 或 `deny`，附理由 |
+| `add_hosts_to_conversation`、`clean_up_leftovers`、`pause_conversation` | 做到一半把更多主机拉进来；让 Opsyn 清理留下的临时东西；暂停或取消 |
+| `upload_files`、`download_files` | 直接传文件或目录（不经过助手；上传带 `conversation_id` 就算这段对话的，传完告诉 Opsyn）；覆盖文件、写敏感位置、取凭据类文件前先返回 `needs_approval` 由它决定 |
+| `sync_files`、`copy_between_hosts` | 同步目录，只传有变化的（可选删掉多出的，先批准）；主机之间复制，经 Opsyn 中转 |
+| `transfer_status`、`cancel_transfer`、`resume_transfer`、`undo_transfer` | 传输进度和校验（sha256）；取消；从断开处接着传；撤销写到服务器的传输（恢复被覆盖或删掉的原文件，删掉新放的） |
+
+## 常见情况
+
+- 提示主机"还没保存密码"或"还没确认过服务器指纹"：到 Opsyn 里在这台主机上连接一次。
+- 同一台主机上可以同时有几个对话；Opsyn 会告诉每个对话别人在这台主机上改了什么，同一个文件被别人改过就不会按旧内容覆盖。同时执行的对话超过 16 个时，新的排队。
+- 设置里显示端口被占用：说明 47321 端口已被别的程序使用，关掉那个程序后重新打开开关。
+

@@ -10,6 +10,8 @@ permissions:
   contents: read
 
 jobs:
+  # Tests and smoke runs are local-only (not in this repository); they pass on the release machine
+  # before a tag is pushed. CI only builds and publishes the installers.
   windows:
     runs-on: windows-2025
     steps:
@@ -19,8 +21,6 @@ jobs:
           node-version: 24.13.0
           cache: npm
       - run: npm ci
-      - run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/gh-test-reporter.mjs --test-reporter-destination=stdout "test/*.test.cjs"
-      - run: npm run test:ui
       - run: npm run dist:win
       - uses: actions/upload-artifact@v4
         with:
@@ -45,8 +45,6 @@ jobs:
           node-version: 24.13.0
           cache: npm
       - run: npm ci
-      - run: node --test --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/gh-test-reporter.mjs --test-reporter-destination=stdout "test/*.test.cjs"
-      - run: npm run test:ui
       - run: npm run dist:mac
       - uses: actions/upload-artifact@v4
         with:

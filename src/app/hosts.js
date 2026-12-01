@@ -497,7 +497,7 @@ export function createHostsPage(element, app) {
     if (action === 'delete') return remove(host);
   });
 
-  const copyAddress = host => api.writeClipboard(`${host.username}@${host.address}`).then(() => toast('已复制地址'));
+  const copyAddress = host => api.writeClipboard(`${host.username}@${host.address}`).then(() => toast('已复制地址')).catch(fail);
   async function moveTo(host) {
     const next = await askGroup({ title: `把 ${host.name} 移到分组`, value: host.group === '未分组' ? '' : host.group, action: '移动', help: '输入新名称会新建分组；留空则移到“未分组”。', allowEmpty: true });
     if (next !== null) await moveHosts([host.id], next, `已移到“${next || '未分组'}”`);

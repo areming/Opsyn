@@ -11,7 +11,7 @@ const { AgentService } = require('./agent/service.cjs');
 const { PromptBroker } = require('./prompt-broker.cjs');
 const { groupHosts } = require('./app/host-order.mjs');   // ESM, loaded synchronously (no top-level await)
 const { cleanQuickTasks, quickTasks, QUICK_TASK_LIMITS } = require('./app/quick-tasks.mjs');
-const { validateText } = require('./clipboard.cjs');
+const { writeVerified, readRetrying } = require('./clipboard.cjs');
 const localFiles = require('./local-files.cjs');
 const { MAX_EDIT_BYTES, digest, decodeText, encodeText, EditSessions } = require('./text-edit.cjs');
 const edits = new EditSessions();   // files open in the editor dialog
@@ -563,8 +563,9 @@ function installHandlers() {
 
   // clipboard
   // Electron 44 made the clipboard asynchronous (it returns promises); await keeps both kinds working.
-  handle('readClipboard', async () => validateText(await clipboard.readText()));
-  handle('writeClipboard', async text => { await clipboard.writeText(validateText(text)); });
+  // Writes are read back and retried: another program holding the clipboard drops them silently.
+  handle('readClipboard', () => readRetrying(clipboard));
+  handle('writeClipboard', text => writeVerified(clipboard, text));
   handle('editMenu', readOnly => {
     Menu.buildFromTemplate([
       { role: 'cut', label: '剪切', enabled: !readOnly },

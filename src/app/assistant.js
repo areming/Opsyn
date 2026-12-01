@@ -977,7 +977,7 @@ export function createAssistantPage(element, app) {
       if (action === 'task-more') {
         return menu(button, [
           { label: '在新对话里继续这台主机', icon: 'plus', run: () => newConversation() },
-          { label: '复制第一句话', icon: 'copy', run: () => api.writeClipboard(task.prompt).then(() => toast('已复制')) },
+          { label: '复制第一句话', icon: 'copy', run: () => api.writeClipboard(task.prompt).then(() => toast('已复制')).catch(fail) },
           { label: '加主机…', icon: 'host', run: addHosts },
           'separator',
           ...(task.status === 'running' ? [] : [task.archived

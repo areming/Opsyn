@@ -13,4 +13,28 @@ function preparePaste(value, trimFinalNewline = false) {
   if (trimFinalNewline) text = text.replace(/\n+$/, '');
   return { text, removed, review };
 }
-module.exports = { MAX_CLIPBOARD_TEXT, validateText, preparePaste };
+// Another program (a clipboard manager, a remote-desktop session) can hold the system clipboard
+// open; a write then fails silently and the user pastes something old. Read it back, retry a few
+// times, and say so if it still did not take.
+const BUSY = '剪贴板正被其他程序占用，没有复制成功，请稍后再试';
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function writeVerified(clipboard, value, { tries = 5, wait = 60 } = {}) {
+  const text = validateText(value);
+  for (let i = 0; i < tries; i++) {
+    try {
+      await clipboard.writeText(text);
+      if ((await clipboard.readText()) === text) return;
+    } catch {}
+    if (i < tries - 1) await pause(wait);
+  }
+  throw new Error(BUSY);
+}
+async function readRetrying(clipboard, { tries = 3, wait = 60 } = {}) {
+  let error;
+  for (let i = 0; i < tries; i++) {
+    try { return validateText(await clipboard.readText()); } catch (e) { error = e; }
+    if (i < tries - 1) await pause(wait);
+  }
+  throw error;
+}
+module.exports = { MAX_CLIPBOARD_TEXT, validateText, preparePaste, writeVerified, readRetrying };

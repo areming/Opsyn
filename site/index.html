@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Opsyn · 你和你的智能体的运维协作者</title>
+<meta name="description" content="Opsyn：SSH 终端、文件，加一个守规矩的服务器助手。它在服务器上查清楚、动手、验证；危险操作先问，密钥只留在本机。也能作为 Claude Code、Codex 等智能体的运维协作者（MCP）。">
+<meta name="theme-color" content="#0f131a" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#eef2f6" media="(prefers-color-scheme: light)">
+<meta property="og:title" content="Opsyn · 你和你的智能体的运维协作者">
+<meta property="og:description" content="SSH 终端、文件，加一个守规矩的服务器助手。Windows 与 macOS，免费下载。">
+<meta property="og:image" content="images/hosts.png">
+<meta property="og:type" content="website">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="images/icon.png">
+<link rel="preload" href="fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main" data-i18n="skip">跳到正文</a>
+
+<header class="top">
+  <div class="wrap top-row">
+    <a class="brand" href="#" aria-label="Opsyn">
+      <svg class="brand-icon" viewBox="0 0 256 256" aria-hidden="true"><defs><linearGradient id="ig" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d3e48"/><stop offset="1" stop-color="#0d1a21"/></linearGradient></defs><rect x="8" y="8" width="240" height="240" rx="56" fill="url(#ig)"/><path d="M58 76 108 128 58 180" fill="none" stroke="#7fe0c6" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/><path d="M172 106Q179.04 142.96 216 150Q179.04 157.04 172 194Q164.96 157.04 128 150Q164.96 142.96 172 106Z" fill="#d2f8ee"/></svg>
+      <svg class="brand-word" viewBox="0 38 296 94" aria-hidden="true"><g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="12"><g stroke="currentColor"><circle cx="30" cy="70" r="24"/><path d="M72 46V124"/><circle cx="96" cy="70" r="24"/><path d="M188 46L209 94M230 46L198 124"/><path d="M246 46V94M246 66C246 54 256 46 268 46C280 46 290 54 290 66V94"/></g><path class="brand-s" d="M172 52C168 46.5 161 46 154 46C142 46 136 52 136 58.5C136 66 144 69 154 70C164 71 172 74 172 82C172 89 165 94 154 94C146 94 139 91 136 86"/></g></svg>
+    </a>
+    <nav class="top-nav" aria-label="页面" data-i18n-aria="nav">
+      <a href="#agents" data-i18n="nav.agents">智能体</a>
+      <a href="#safety" data-i18n="nav.safety">安全边界</a>
+      <a href="#download" data-i18n="nav.download">下载</a>
+      <a class="icon-link" href="https://github.com/areming/Opsyn" aria-label="GitHub 仓库" title="GitHub 仓库" data-i18n-aria="repo" data-i18n-title="repo">
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+      </a>
+      <button class="lang" type="button" data-lang-toggle aria-label="Switch to English" title="Switch to English">EN</button>
+    </nav>
+  </div>
+</header>
+
+<main id="main">
+  <section class="hero wrap">
+    <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span><span data-i18n="hero.eyebrow">SSH 客户端 · 服务器助手 · MCP</span></p>
+    <h1 data-i18n="hero.title">你和你的智能体的<br>运维协作者。</h1>
+    <p class="lede" data-i18n="hero.lede">SSH 终端、文件，加一个守规矩的服务器助手。你说要做什么，它在服务器上查清楚、动手、验证；有不同意见会先说，危险操作先问你，密钥只留在本机。</p>
+    <div class="actions">
+      <a class="btn primary" href="https://github.com/areming/Opsyn/releases/latest" data-download="auto">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>
+        <span data-download-label data-i18n="hero.download">下载</span>
+      </a>
+      <a class="btn" href="https://github.com/areming/Opsyn">
+        <span data-i18n="hero.source">查看源码</span>
+      </a>
+    </div>
+    <p class="meta" data-release-meta data-i18n="hero.meta">Windows · macOS（Apple Silicon / Intel）· 免费</p>
+    <figure class="shot shot-hero">
+      <img src="images/hosts.png" width="1280" height="800" alt="主机页：分组的主机卡片，在线主机显示实时 CPU、内存、磁盘和网速" data-i18n-alt="alt.hosts" fetchpriority="high">
+    </figure>
+  </section>
+
+  <section class="wrap feature" aria-labelledby="f-terminal">
+    <div class="feature-text">
+      <p class="kicker">01</p>
+      <h2 id="f-terminal" data-i18n="f1.title">在终端里直接问</h2>
+      <p data-i18n="f1.body">命令行里输入 <code># 一句话</code> 回车，助手就在这个终端里查看、动手，答案也写在终端里。Esc 把命令行还给你。</p>
+      <ul class="points">
+        <li data-i18n="f1.p1">多标签，整屏、两屏或四屏</li>
+        <li data-i18n="f1.p2">提示符、路径、IP、错误被点亮</li>
+        <li data-i18n="f1.p3">底部是这台主机的实时负载</li>
+      </ul>
+    </div>
+    <figure class="shot"><img src="images/terminal-ask.png" width="1280" height="800" loading="lazy" alt="在终端里输入 # 磁盘快满了，助手查出是日志占的空间并给出清理办法" data-i18n-alt="alt.ask"></figure>
+  </section>
+
+  <section class="wrap feature flip" aria-labelledby="f-assistant">
+    <div class="feature-text">
+      <p class="kicker">02</p>
+      <h2 id="f-assistant" data-i18n="f2.title">查清楚、动手、验证</h2>
+      <p data-i18n="f2.body">说出要做的事，它自己检查服务器、动手，最后逐项验证给你看。删数据、重启服务、改防火墙这类操作会停下来，给出确切的命令，你允许了才执行。</p>
+      <ul class="points">
+        <li data-i18n="f2.p1">改过的文件自动备份，可以撤销</li>
+        <li data-i18n="f2.p2">说一句“清理”，删掉过程中留下的临时东西</li>
+        <li data-i18n="f2.p3">接任何兼容 OpenAI 的接口，限流时自动换备用通道</li>
+      </ul>
+    </div>
+    <div class="shot-pair">
+      <figure class="shot"><img src="images/assistant-approval.png" width="1280" height="800" loading="lazy" alt="助手找到占用端口的旧进程，结束进程并重启服务前请你确认" data-i18n-alt="alt.approval"></figure>
+      <figure class="shot"><img src="images/assistant-result.png" width="1280" height="800" loading="lazy" alt="确认后助手完成修复，两项检查都通过" data-i18n-alt="alt.result"></figure>
+    </div>
+  </section>
+
+  <section class="agents" id="agents" aria-labelledby="f-agents">
+    <div class="wrap">
+      <div class="agents-head">
+        <p class="kicker">03</p>
+        <h2 id="f-agents" data-i18n="f3.title">交给 Claude Code、Codex 等智能体</h2>
+        <p data-i18n="f3.body">你的智能体熟悉项目，Opsyn 熟悉服务器。通过 MCP 接上之后，一组相关的工作就是一段对话：Opsyn 自己查看、执行、核实；现场和说法对不上、要求有风险时，它会先提出来。</p>
+      </div>
+
+      <div class="dialog-demo" role="group" aria-label="示例对话" data-i18n-aria="demo.label">
+        <p class="demo-note" data-i18n="demo.note">示例：Claude Code 通过 MCP 把一次升级交给 Opsyn</p>
+        <div class="msg from-agent">
+          <p class="who">Claude Code <code>start_conversation</code></p>
+          <p data-i18n="demo.1">把 web-02 上的 app 升级到 1.8.3，升级后确认服务正常。</p>
+        </div>
+        <div class="msg from-opsyn concern">
+          <p class="who">Opsyn <span class="tag warn" data-i18n="demo.concern">不同意见</span></p>
+          <p data-i18n="demo.2">先看了 web-02：磁盘只剩 6%，新版本解压要 400 MB，可能把磁盘写满。建议先把 <code>/var/log/journal</code> 清到 500 MB，能腾出 5 GB。</p>
+        </div>
+        <div class="msg from-agent">
+          <p class="who">Claude Code <code>send_message</code></p>
+          <p data-i18n="demo.3">同意，先清日志再升级。</p>
+        </div>
+        <div class="msg from-opsyn">
+          <p class="who">Opsyn <span class="tag warn" data-i18n="demo.wait">等 Claude Code 决定</span></p>
+          <p data-i18n="demo.4">要重启 app 加载新版本（停止、重启服务）：</p>
+          <pre><code>systemctl restart app</code></pre>
+        </div>
+        <div class="msg from-agent">
+          <p class="who">Claude Code <code>decide · allow</code></p>
+          <p data-i18n="demo.5">在维护窗口内，允许。</p>
+        </div>
+        <div class="msg from-opsyn done">
+          <p class="who">Opsyn <span class="tag ok" data-i18n="demo.done">已完成</span></p>
+          <p data-i18n="demo.6">app 1.8.3 正在运行，<code>/health</code> 返回 200；磁盘用量 61%。</p>
+        </div>
+      </div>
+
+      <div class="agent-grid">
+        <div>
+          <h3 data-i18n="f3.a.t">一条命令接入</h3>
+          <p data-i18n="f3.a.b">设置 → MCP，打开开关，复制链接或安装命令。只在本机监听，需要令牌。</p>
+          <div class="cmd">
+            <code>claude mcp add --transport http opsyn &lt;链接&gt;</code>
+            <button type="button" class="copy" data-copy="claude mcp add --transport http opsyn " aria-label="复制命令" title="复制命令" data-i18n-aria="copy" data-i18n-title="copy"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
+          </div>
+          <p class="hint" data-i18n="f3.a.h">Codex、Gemini CLI、Cursor、VS Code、Windsurf 也能接：<a href="https://github.com/areming/Opsyn/blob/main/docs/mcp.md">各家写法</a></p>
+        </div>
+        <div>
+          <h3 data-i18n="f3.b.t">谁发起，谁批准</h3>
+          <p data-i18n="f3.b.b">风险操作交给和它协作的智能体决定：要做什么、原始命令、风险类别、能否撤销都写清楚。批准只对这一条命令有效，理由记在对话里，你随时可以接管。</p>
+        </div>
+        <div>
+          <h3 data-i18n="f3.c.t">密码不经过它</h3>
+          <p data-i18n="f3.c.b">智能体可以添加主机、拉更多机器进来、传文件；但填密码、第一次确认服务器指纹，只能由你在 Opsyn 里做。</p>
+        </div>
+      </div>
+      <figure class="shot shot-wide"><img src="images/assistant-delegated.png" width="1280" height="800" loading="lazy" alt="Claude Code 发起的升级对话：重启服务前等 Claude Code 决定" data-i18n-alt="alt.delegated"></figure>
+    </div>
+  </section>
+
+  <section class="wrap more" aria-labelledby="f-more">
+    <h2 id="f-more" data-i18n="more.title">也很顺手</h2>
+    <div class="more-grid">
+      <div><h3 data-i18n="more.1.t">主机</h3><p data-i18n="more.1.b">按分组整理，在线主机直接显示 CPU、内存、磁盘和网速走势。密码、私钥、多级跳板机，可从 <code>~/.ssh/config</code> 导入。</p></div>
+      <div><h3 data-i18n="more.2.t">文件</h3><p data-i18n="more.2.b">本机和服务器两栏，互相拖拽就是上传、下载；冲突时选覆盖、跳过或保留两者。</p></div>
+      <div><h3 data-i18n="more.3.t">换电脑</h3><p data-i18n="more.3.b">主机、模型通道、常用任务、安全规则、软件设置，选好要带的，导出成一个文件。</p></div>
+      <div><h3 data-i18n="more.4.t">外观</h3><p data-i18n="more.4.b">四套配色，每套都有暗色和亮色；关闭窗口后留在托盘，终端不断。</p></div>
+    </div>
+    <figure class="shot shot-wide"><img src="images/terminal-split.png" width="1280" height="800" loading="lazy" alt="终端四屏：四台主机各占一格" data-i18n-alt="alt.split"></figure>
+  </section>
+
+  <section class="safety" id="safety" aria-labelledby="f-safety">
+    <div class="wrap">
+      <h2 id="f-safety" data-i18n="safety.title">安全边界</h2>
+      <ul class="safety-list">
+        <li data-i18n="safety.1">助手只能操作这次对话选中的主机，用的是你所选 SSH 账户的权限；它用自己的连接执行命令，不会往你的终端里敲字。</li>
+        <li data-i18n="safety.2">命令输出会发给你配置的模型服务；密码、私钥和常见令牌在发送前被隐藏。</li>
+        <li data-i18n="safety.3">删数据、重启服务、改防火墙等操作，任何模式下都要确认；生产机可以标成“谨慎”或“严格”，多问一步。</li>
+        <li data-i18n="safety.4">SSH 密码、私钥口令和模型密钥用系统加密保存在本机，不上传。没有账户，没有云端。</li>
+        <li data-i18n="safety.6">撤销只覆盖助手修改文件的改动；装软件、启动服务这类用“清理”或自己检查。</li>
+        <li data-i18n="safety.5">接入的智能体拿不到任何密码；第一次连接、确认服务器指纹只能由你来做。</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="wrap download" id="download" aria-labelledby="f-download">
+    <h2 id="f-download" data-i18n="dl.title">下载</h2>
+    <p class="meta" data-release-meta data-i18n="dl.meta">免费 · 当前版本见 GitHub Releases</p>
+    <div class="dl-grid">
+      <a class="dl" href="https://github.com/areming/Opsyn/releases/latest" data-download="win">
+        <span class="dl-os">Windows</span><span class="dl-sub" data-i18n="dl.win">Windows 10 / 11 · x64</span>
+      </a>
+      <a class="dl" href="https://github.com/areming/Opsyn/releases/latest" data-download="mac-arm">
+        <span class="dl-os">macOS</span><span class="dl-sub" data-i18n="dl.arm">Apple Silicon（M1 及以后）</span>
+      </a>
+      <a class="dl" href="https://github.com/areming/Opsyn/releases/latest" data-download="mac-x64">
+        <span class="dl-os">macOS</span><span class="dl-sub">Intel</span>
+      </a>
+    </div>
+    <details class="unsigned">
+      <summary data-i18n="dl.unsigned">安装包暂未签名，第一次打开会被系统拦一下</summary>
+      <ul>
+        <li data-i18n="dl.u1"><b>Windows</b> 提示“已保护你的电脑”：点“更多信息” → “仍要运行”。</li>
+        <li data-i18n="dl.u2"><b>macOS 15 及以后</b>：先打开一次，再到“系统设置 → 隐私与安全性”，在页面下方点“仍要打开”。</li>
+        <li data-i18n="dl.u3"><b>macOS 14 及更早</b>：在“访达”里右键 Opsyn →“打开”。</li>
+        <li data-i18n="dl.u4"><b>提示“已损坏”</b>：拖进“应用程序”后，在终端执行 <code>xattr -cr /Applications/Opsyn.app</code> 再打开。</li>
+      </ul>
+    </details>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-row">
+    <span>Opsyn</span>
+    <a href="https://github.com/areming/Opsyn" data-i18n="foot.repo">源码</a>
+    <a href="https://github.com/areming/Opsyn/releases" data-i18n="foot.releases">所有版本</a>
+    <a href="https://github.com/areming/Opsyn/blob/main/CHANGELOG.md" data-i18n="foot.changelog">更新记录</a>
+    <a href="https://github.com/areming/Opsyn/issues" data-i18n="foot.issues">反馈问题</a>
+  </div>
+</footer>
+<script src="main.js" defer></script>
+</body>
+</html>

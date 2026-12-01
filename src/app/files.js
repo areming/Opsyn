@@ -472,7 +472,7 @@ export function createFilesPage(element, app) {
   });
 
   // Right-click: everything you can do with a file, or with the folder you are in.
-  const copy = (text, note) => api.writeClipboard(text).then(() => toast(note));
+  const copy = (text, note) => api.writeClipboard(text).then(() => toast(note)).catch(fail);
   element.addEventListener('contextmenu', event => {
     if (event.target.closest('[data-side="local"] .files-body')) return localMenu(event);
     if (!current || current.status !== 'ready' || current.busy || !event.target.closest('.files-body')) return;
