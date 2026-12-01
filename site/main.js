@@ -15,7 +15,8 @@
     'hero.lede': 'An SSH terminal and file manager with a server assistant that plays by the rules. Say what you need: it checks the server, does the work and verifies it. It speaks up when it disagrees, asks before anything risky, and keeps your keys on your machine.',
     'hero.download': 'Download',
     'hero.source': 'View source',
-    'hero.meta': 'Windows · macOS (Apple Silicon / Intel) · Free · Chinese interface',
+    'hero.meta': 'Windows · macOS coming soon · Free · Chinese interface',
+    'dl.soon': 'Coming soon',
     'f1.title': 'Ask right in the terminal',
     'f1.body': 'Type <code># a question</code> at the prompt and press Enter. The assistant looks around and acts in that same terminal, and writes its answer there. Esc hands the prompt back.',
     'f1.p1': 'Tabs; one, two or four panes',
@@ -144,7 +145,8 @@
     const en = lang === 'en';
     const hero = document.querySelector('[data-download="auto"]');
     const label = hero.querySelector('[data-download-label]');
-    const names = { win: en ? 'Download for Windows' : '下载 Windows 版', mac: en ? 'Download for macOS' : '下载 macOS 版' };
+    const hasMac = !!document.querySelector('[data-download^="mac"]:not(.soon)');
+    const names = { win: en ? 'Download for Windows' : '下载 Windows 版', mac: hasMac ? (en ? 'Download for macOS' : '下载 macOS 版') : (en ? 'macOS coming soon' : 'macOS 版即将提供') };
     if (platform) label.textContent = names[platform];
     if (platform === 'win') document.querySelector('[data-download="win"]').classList.add('suggested');
     if (!release) return;
@@ -152,14 +154,18 @@
     const date = release.published_at ? new Date(release.published_at) : null;
     const when = date ? date.toLocaleDateString(en ? 'en' : 'zh-CN', { year: 'numeric', month: 'short', day: 'numeric' }) : '';
     for (const el of document.querySelectorAll('[data-release-meta]')) {
-      el.textContent = en ? `Version ${version}${when ? ` · ${when}` : ''} · Windows · macOS · Free`
-                          : `版本 ${version}${when ? ` · ${when}` : ''} · Windows · macOS · 免费`;
+      const mac = hasMac ? 'macOS' : (en ? 'macOS coming soon' : 'macOS 即将提供');
+      el.textContent = en ? `Version ${version}${when ? ` · ${when}` : ''} · Windows · ${mac} · Free`
+                          : `版本 ${version}${when ? ` · ${when}` : ''} · Windows · ${mac} · 免费`;
     }
   }
 
   function link(el, asset) {
     if (!asset) return;
     el.href = asset.browser_download_url;
+    el.classList.remove('soon');
+    el.removeAttribute('aria-disabled');
+    el.querySelector('.dl-soon')?.remove();
     el.dataset.size = `${Math.round(asset.size / 1048576)} MB`;
   }
 

@@ -246,6 +246,9 @@ p { margin: 0; }
   transition: border-color var(--fast), background-color var(--fast);
 }
 .dl:hover { border-color: var(--line-strong); }
+.dl.soon { cursor: default; opacity: 0.72; }
+.dl.soon:hover { border-color: var(--line); }
+.dl-soon { margin-top: 4px; padding: 0 8px; border-radius: var(--r-sm); background: var(--surface-raised); color: var(--muted); font-size: 12px; line-height: 20px; }
 .dl.suggested { border-color: var(--accent); box-shadow: var(--edge-highlight), 0 0 0 1px var(--accent); }
 .dl-os { color: var(--text-strong); font-size: 18px; font-weight: 600; }
 .dl-sub { color: var(--hint); font-size: 13px; }

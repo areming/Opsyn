@@ -81,7 +81,7 @@ Codex、Gemini CLI、Cursor、VS Code、Windsurf、Claude 桌面版的接入写�
 
 ## 下载
 
-[Releases](https://github.com/areming/Opsyn/releases/latest)：Windows（`Opsyn-Setup-*.exe`）、Mac Apple Silicon（`*-arm64.dmg`）、Mac Intel（`*-x64.dmg`）。界面为中文。
+[Releases](https://github.com/areming/Opsyn/releases/latest)：Windows（`Opsyn-Setup-*.exe`）。macOS 版即将提供。界面为中文。
 
 <details>
 <summary>安装包暂未签名，第一次打开会被系统拦一下</summary>

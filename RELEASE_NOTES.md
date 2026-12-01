@@ -26,7 +26,7 @@
 ## 下载
 
 - Windows：`Opsyn-Setup-3.2.0-x64.exe`
-- Mac Apple Silicon：`Opsyn-3.2.0-arm64.dmg`；Mac Intel：`Opsyn-3.2.0-x64.dmg`（如果本页没有附上，会在之后的版本提供）
+- macOS：即将提供
 
 安装包暂未签名，第一次打开时系统会拦一下：
 

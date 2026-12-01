@@ -83,7 +83,7 @@ Setup for Codex, Gemini CLI, Cursor, VS Code, Windsurf and Claude Desktop, the f
 
 ## Download
 
-[Releases](https://github.com/areming/Opsyn/releases/latest): Windows (`Opsyn-Setup-*.exe`), Mac Apple Silicon (`*-arm64.dmg`), Mac Intel (`*-x64.dmg`).
+[Releases](https://github.com/areming/Opsyn/releases/latest): Windows (`Opsyn-Setup-*.exe`). macOS is coming soon.
 
 <details>
 <summary>Installers are not signed yet, so the system stops the first launch</summary>
