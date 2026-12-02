@@ -184,7 +184,7 @@ export function createFilesPage(element, app) {
     try { opened = await api.openText(side, side === 'remote' ? current.id : null, file.path); }
     catch (error) {
       const text = message(error);
-      return toast(text, side === 'remote' && !/已失效/.test(text) ? { tone: 'warning', action: tr('下载'), onAction: () => download(file) } : { tone: 'warning' });
+      return toast(text, side === 'remote' && !/已失效|no longer valid/.test(text) ? { tone: 'warning', action: tr('下载'), onAction: () => download(file) } : { tone: 'warning' });
     }
     let saved = opened.text, saving = false;
     const where = side === 'remote' ? `${app.hostLabel(current.hostId)}:${file.path}` : file.path;
@@ -224,7 +224,7 @@ export function createFilesPage(element, app) {
           } catch (error) {
             const text = message(error);
             saving = false;
-            if (/编辑期间被修改过/.test(text)) {
+            if (/编辑期间被修改过|changed while you were editing/.test(text)) {
               show(tr('文件已被别处修改'));
               const overwrite = await confirm({ title: tr('{0} 在你编辑期间被修改过', file.name), text: tr('覆盖会丢掉别处做的修改。不覆盖的话，可以先复制你的内容，关闭后重新打开文件。'), action: tr('仍然覆盖') });
               return overwrite ? save(true) : false;

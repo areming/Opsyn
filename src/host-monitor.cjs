@@ -1,6 +1,7 @@
 // Live host metrics for hosts the user already has open (a terminal or a files tab).
 // Sampling reuses that SSH connection: one read-only exec of /proc and df every few seconds.
 // No connection is ever opened just for monitoring, and nothing is written to disk.
+const { tr } = require('./i18n.cjs');
 const MONITOR_COMMAND = [
   '# OPSYN_METRICS_V1',
   "if [ ! -r /proc/stat ] || [ ! -r /proc/meminfo ]; then printf 'UNSUPPORTED\\n'; exit 0; fi",
@@ -25,9 +26,9 @@ function parseSample(raw) {
     return after.split(new RegExp(`\\n(?:${SECTIONS.join('|')})\\n`))[0];
   };
   const cpu = section('STAT').trim().split(/\s+/);
-  if (cpu.shift() !== 'cpu' || cpu.length < 4) throw new Error('此主机暂不支持 Linux 监控');
+  if (cpu.shift() !== 'cpu' || cpu.length < 4) throw new Error(tr('此主机暂不支持 Linux 监控'));
   const counters = cpu.slice(0, 8).map(number);
-  if (counters.some(n => n === null)) throw new Error('CPU 采样无效');
+  if (counters.some(n => n === null)) throw new Error(tr('CPU 采样无效'));
 
   const uptime = number(section('UPTIME').trim().split(/\s+/)[0]);
   const load = number(section('LOAD').trim().split(/\s+/)[0]);
@@ -87,19 +88,19 @@ function readSample(ssh, timeout = 4000) {
       try { stream?.close(); } catch {}
       error ? reject(error) : resolve(text);
     };
-    const closed = () => done(new Error('连接已断开'));
-    const timer = setTimeout(() => done(new Error('监控采样超时')), timeout);
+    const closed = () => done(new Error(tr('连接已断开')));
+    const timer = setTimeout(() => done(new Error(tr('监控采样超时'))), timeout);
     ssh.client.once('close', closed);
     try {
       ssh.client.exec(MONITOR_COMMAND, (error, channel) => {
         if (error) return done(error);
         if (finished) return channel.close();
         stream = channel;
-        channel.on('data', chunk => { text += chunk; if (text.length > 65536) done(new Error('采样输出过长')); });
+        channel.on('data', chunk => { text += chunk; if (text.length > 65536) done(new Error(tr('采样输出过长'))); });
         channel.stderr.on('data', () => {});
         channel.on('exit', code => { exit = code; });
         channel.on('error', done);
-        channel.on('close', () => done(exit === 0 || exit === null ? null : new Error('主机拒绝监控采样')));
+        channel.on('close', () => done(exit === 0 || exit === null ? null : new Error(tr('主机拒绝监控采样'))));
       });
     } catch (error) { done(error); }
   });
@@ -153,7 +154,7 @@ class HostMonitor {
     host.busy = true;
     const ssh = [...host.sessions].find(s => s.connected && !s.closed);
     try {
-      if (!ssh) throw new Error('连接已断开');
+      if (!ssh) throw new Error(tr('连接已断开'));
       const raw = parseSample(await this.read(ssh));
       if (!host.sessions.has(ssh)) return;
       host.value = { hostId: host.id, status: 'live', updatedAt: Date.now(), ...deriveSample(raw, host.previous) };

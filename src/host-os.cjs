@@ -1,3 +1,4 @@
+const { tr } = require('./i18n.cjs');
 const OS_NAMES={ubuntu:'Ubuntu',debian:'Debian',fedora:'Fedora',rhel:'Red Hat',centos:'CentOS',rocky:'Rocky Linux',almalinux:'AlmaLinux',alpine:'Alpine Linux',arch:'Arch Linux',opensuse:'openSUSE',alinux:'Alibaba Cloud Linux',amzn:'Amazon Linux',ol:'Oracle Linux',linux:'Linux',macos:'macOS',freebsd:'FreeBSD',windows:'Windows'};
 const OS_COMMAND="# OPSYN_OS_V1\nuname -s 2>/dev/null; if [ -r /etc/os-release ]; then cat /etc/os-release; elif [ -r /usr/lib/os-release ]; then cat /usr/lib/os-release; fi; printf '\\nOPSYN_ARCH='; uname -m 2>/dev/null; printf 'OPSYN_CPUS='; getconf _NPROCESSORS_ONLN 2>/dev/null; printf 'OPSYN_MEMORY='; awk '/^MemTotal:/ {printf \"%.0f\\n\",$2*1024}' /proc/meminfo 2>/dev/null; printf 'OPSYN_ROOT='; LC_ALL=C df -Pk / 2>/dev/null | awk 'NR==2 {printf \"%.0f\\n\",$2*1024}'; printf 'OPSYN_VENDOR='; cat /sys/class/dmi/id/sys_vendor 2>/dev/null";
 function fields(text){return Object.fromEntries([...String(text).replace(/\r/g,'').matchAll(/^([A-Z_]+)=(.*)$/gm)].map(m=>[m[1],m[2].trim().replace(/^(["'])(.*)\1$/,'$2')]));}
@@ -14,12 +15,12 @@ function readSample(ssh,timeout,command){
     let stream,finished=false,text='',exit=null;
     const done=(error)=>{if(finished)return;finished=true;clearTimeout(timer);ssh.client.off('close',closed);stream?.close();error?reject(error):resolve(parseSafe());};
     const parseSafe=()=>text;
-    const closed=()=>done(new Error('连接已断开'));ssh.client.once('close',closed);
-    const timer=setTimeout(()=>done(new Error('读取主机信息超时')),timeout);
+    const closed=()=>done(new Error(tr('连接已断开')));ssh.client.once('close',closed);
+    const timer=setTimeout(()=>done(new Error(tr('读取主机信息超时'))),timeout);
     try{ssh.client.exec(command,(error,channel)=>{
       if(error){done(error);return;}if(finished){channel.close();return;}stream=channel;
-      channel.on('data',chunk=>{text+=chunk.toString();if(text.length>65536)done(new Error('主机信息输出超限'));});
-      channel.stderr.on('data',()=>{});channel.on('exit',code=>{exit=code;});channel.on('error',done);channel.on('close',()=>done(exit===0?null:new Error('主机拒绝读取系统信息')));
+      channel.on('data',chunk=>{text+=chunk.toString();if(text.length>65536)done(new Error(tr('主机信息输出超限')));});
+      channel.stderr.on('data',()=>{});channel.on('exit',code=>{exit=code;});channel.on('error',done);channel.on('close',()=>done(exit===0?null:new Error(tr('主机拒绝读取系统信息'))));
     });}catch(error){done(error);}
   });
 }

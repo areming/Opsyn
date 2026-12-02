@@ -1,3 +1,4 @@
+const { tr } = require('./i18n.cjs');
 const { Client } = require('ssh2');
 const { EventEmitter } = require('node:events');
 const { createHash, randomUUID } = require('node:crypto');
@@ -9,7 +10,7 @@ const sftpOps = require('./sftp-ops.cjs');
 
 const call = (object, method, ...args) => new Promise((resolve, reject) => object[method](...args, (error, value) => error ? reject(error) : resolve(value)));
 function remotePath(value) {
-  if (typeof value !== 'string' || !value || value.includes('\0') || value.length > 8192) throw new Error('远程路径无效');
+  if (typeof value !== 'string' || !value || value.includes('\0') || value.length > 8192) throw new Error(tr('远程路径无效'));
   return value;
 }
 class SSHSession extends EventEmitter {
@@ -20,23 +21,23 @@ class SSHSession extends EventEmitter {
   }
   async connectRoute(route, credentials, verifyHost) {
     try {
-      if (!Array.isArray(route) || !route.length || route.length > 5) throw new Error('连接路径无效');
+      if (!Array.isArray(route) || !route.length || route.length > 5) throw new Error(tr('连接路径无效'));
       let previous;
       for (let i = 0; i < route.length; i++) {
         const host = route[i], target = i === route.length - 1;
-        if (this.closed) throw new Error('连接已取消');
-        this.emit('stage', `${target ? '目标主机' : '跳板机 ' + (i + 1)}：${host.name}`);
+        if (this.closed) throw new Error(tr('连接已取消'));
+        this.emit('stage', tr('{0}：{1}', target ? tr('目标主机') : tr('跳板机 ') + (i + 1), host.name));
         const peer = target ? this : new SSHSession();
         if (!target) {
           this.hops.push(peer);
-          peer.on('fault', error => this.emit('fault', `${host.name}：${error}`));
-          peer.on('status', status => { if (status === 'closed' && !this.closed) { this.emit('fault', `跳板机 ${host.name} 已断开`); this.close(); } });
+          peer.on('fault', error => this.emit('fault', tr('{0}：{1}', host.name, error)));
+          peer.on('status', status => { if (status === 'closed' && !this.closed) { this.emit('fault', tr('跳板机 {0} 已断开', host.name)); this.close(); } });
         }
         // Remote name resolution happens on the preceding SSH server, never locally.
         const socket = previous ? await previous.forward(host) : undefined;
-        if (this.closed) { socket?.destroy(); throw new Error('连接已取消'); }
+        if (this.closed) { socket?.destroy(); throw new Error(tr('连接已取消')); }
         try { await peer.connect(host, credentials[host.id] || {}, fingerprint => verifyHost(host, fingerprint), socket); }
-        catch (error) { socket?.destroy(); throw new Error(`${host.name}：${error.message}`); }
+        catch (error) { socket?.destroy(); throw new Error(tr('{0}：{1}', host.name, error.message)); }
         previous = peer;
       }
       SSHSession.observe?.(route.at(-1).id, this);
@@ -50,14 +51,14 @@ class SSHSession extends EventEmitter {
         settled = true; clearTimeout(timer); this.client.off('close', closed);
         if (error) reject(error); else resolve(socket);
       };
-      const closed = () => done(new Error('跳板机在转发期间断开'));
-      const timer = setTimeout(() => done(new Error(`跳板机无法连接 ${host.address}:${host.port}，转发超时`)), 30000);
+      const closed = () => done(new Error(tr('跳板机在转发期间断开')));
+      const timer = setTimeout(() => done(new Error(tr('跳板机无法连接 {0}:{1}，转发超时', host.address, host.port))), 30000);
       this.client.once('close', closed);
       try { this.client.forwardOut('127.0.0.1', 0, host.address, host.port, done); } catch (error) { done(error); }
     });
   }
   async connect(host, credentials, verifyHost, socket) {
-    if (this.closed) throw new Error('连接已取消');
+    if (this.closed) throw new Error(tr('连接已取消'));
     const client = this.client;
     const options = {
       host: host.address, port: host.port, username: host.username,
@@ -69,15 +70,15 @@ class SSHSession extends EventEmitter {
       },
     };
     if (host.auth === 'key') {
-      if (host.needsKeyFile || !host.keyPath || host.keyPath === '__OPSYN_KEY_REQUIRED__') throw new Error('这台主机的私钥需在本机重新选择');
+      if (host.needsKeyFile || !host.keyPath || host.keyPath === '__OPSYN_KEY_REQUIRED__') throw new Error(tr('这台主机的私钥需在本机重新选择'));
       const stat = fs.statSync(host.keyPath);
-      if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error('私钥文件无效或大于 1 MB');
+      if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error(tr('私钥文件无效或大于 1 MB'));
       options.privateKey = fs.readFileSync(host.keyPath);
       options.passphrase = credentials.passphrase || undefined;
     } else { options.password = credentials.password; }
     await new Promise((resolve, reject) => {
       const fail = error => { cleanup(); reject(error); };
-      const close = () => fail(new Error('连接在认证完成前已关闭'));
+      const close = () => fail(new Error(tr('连接在认证完成前已关闭')));
       const ready = () => { cleanup(); this.connected = true; resolve(); };
       const cleanup = () => { client.off('error', fail); client.off('close', close); client.off('ready', ready); };
       client.once('error', fail); client.once('close', close); client.once('ready', ready);
@@ -93,16 +94,16 @@ class SSHSession extends EventEmitter {
     this.emit('status', 'ready');
   }
   write(data) {
-    if (typeof data !== 'string' || data.length > 1024 * 1024) throw new Error('终端输入过长');
-    if (!this.connected || !this.stream) throw new Error('终端尚未连接');
+    if (typeof data !== 'string' || data.length > 1024 * 1024) throw new Error(tr('终端输入过长'));
+    if (!this.connected || !this.stream) throw new Error(tr('终端尚未连接'));
     this.stream.write(data);
   }
   resize(cols, rows) {
-    if (![cols, rows].every(x => Number.isInteger(x) && x >= 1 && x <= 1000)) throw new Error('终端尺寸无效');
+    if (![cols, rows].every(x => Number.isInteger(x) && x >= 1 && x <= 1000)) throw new Error(tr('终端尺寸无效'));
     if (this.stream && this.connected) this.stream.setWindow(rows, cols, 0, 0);
   }
   async sftp() {
-    if (!this.connected) throw new Error('SSH 已断开');
+    if (!this.connected) throw new Error(tr('SSH 已断开'));
     if (!this.sftpPromise) this.sftpPromise = call(this.client, 'sftp').catch(error => { this.sftpPromise = null; throw error; });
     return this.sftpPromise;
   }
@@ -125,7 +126,7 @@ class SSHSession extends EventEmitter {
     const sftp = await this.sftp();
     let handle;
     try { handle = await call(sftp, 'open', remotePath(target), 'wx', { mode: 0o644 }); }
-    catch (error) { throw error.code === 4 || /exist/i.test(error.message) ? new Error(`已存在同名文件或文件夹：${path.posix.basename(target)}`) : error; }
+    catch (error) { throw error.code === 4 || /exist/i.test(error.message) ? new Error(tr('已存在同名文件或文件夹：{0}', path.posix.basename(target))) : error; }
     await call(sftp, 'close', handle);
   }
   // The editor: read a whole (small) file; write it back in place. Writing into the same file
@@ -134,8 +135,8 @@ class SSHSession extends EventEmitter {
   async readFile(target, maxBytes) {
     const sftp = await this.sftp();
     const stats = await call(sftp, 'stat', remotePath(target));
-    if (stats.isDirectory()) throw new Error('这是文件夹');
-    if (stats.size > maxBytes) throw new Error(`文件超过 ${Math.round(maxBytes / 1024 / 1024)} MB，请下载后用本机软件编辑`);
+    if (stats.isDirectory()) throw new Error(tr('这是文件夹'));
+    if (stats.size > maxBytes) throw new Error(tr('文件超过 {0} MB，请下载后用本机软件编辑', Math.round(maxBytes / 1024 / 1024)));
     return call(sftp, 'readFile', remotePath(target));
   }
   async writeFileInPlace(target, buffer) {
@@ -186,7 +187,7 @@ class SSHSession extends EventEmitter {
     });
   }
   async transfer(direction, local, remote, progress = () => {}) {
-    if (this.transferring) throw new Error('当前连接已有文件正在传输，请稍后');
+    if (this.transferring) throw new Error(tr('当前连接已有文件正在传输，请稍后'));
     this.transferring = true;
     let temporary, sftp;
     try {
@@ -194,14 +195,14 @@ class SSHSession extends EventEmitter {
       let total;
       if (direction === 'upload') {
         const stat = await fs.promises.stat(local);
-        if (!stat.isFile()) throw new Error('请选择单个文件');
+        if (!stat.isFile()) throw new Error(tr('请选择单个文件'));
         total = stat.size;
         let exists = false;
         try { await call(sftp, 'lstat', remote); exists = true; } catch (error) { if (error.code !== 2) throw error; }
-        if (exists) throw new Error('远程同名文件已存在，请更改名称后上传');
+        if (exists) throw new Error(tr('远程同名文件已存在，请更改名称后上传'));
       } else {
         const stat = await call(sftp, 'stat', remote);
-        if (!stat.isFile()) throw new Error('仅支持下载普通文件');
+        if (!stat.isFile()) throw new Error(tr('仅支持下载普通文件'));
         total = stat.size;
       }
       let transferred = 0, last = 0;

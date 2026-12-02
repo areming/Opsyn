@@ -1,5 +1,6 @@
 // Settings and task persistence. One file per task; ordinary updates are coalesced,
 // while state that crash recovery depends on is written immediately (save(task, true)).
+const { tr } = require('../i18n.cjs');
 const { DEFAULT_LEVELS, EXTRA_RULES } = require('./risk.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -76,14 +77,14 @@ class TaskStore {
     const channel = this.config.channels.find(c => c.id === channelId);
     if (!channel?.encryptedKey) return '';
     try { return this.vault.decryptString(Buffer.from(channel.encryptedKey, 'base64')); }
-    catch { throw new Error(`通道「${channel.name}」保存的 API 密钥无法在这台电脑上解密，请在设置里重新填写`); }
+    catch { throw new Error(tr('通道「{0}」保存的 API 密钥无法在这台电脑上解密，请在设置里重新填写', channel.name)); }
   }
 
   // op: save (add or edit a channel; a new one is put in use) · use · remove · options (rounds, fallback).
   // Without op: the 2.x form { baseUrl, model, apiKey, fallbackModel, maxRounds } edits the channel in use.
   configure(input = {}) {
     const config = structuredClone(this.config);
-    const find = id => config.channels.find(c => c.id === id) || fail('通道不存在');
+    const find = id => config.channels.find(c => c.id === id) || fail(tr('通道不存在'));
     switch (input.op) {
       case 'save': {
         const channel = this.channel(config, input.channel || {});
@@ -108,7 +109,7 @@ class TaskStore {
         const levels = {};
         for (const level of ['careful', 'strict']) {
           const list = input.levels?.[level];
-          if (!Array.isArray(list) || list.some(name => !Object.hasOwn(EXTRA_RULES, name))) fail('安全级别设置无效');
+          if (!Array.isArray(list) || list.some(name => !Object.hasOwn(EXTRA_RULES, name))) fail(tr('安全级别设置无效'));
           levels[level] = [...new Set(list)];
         }
         config.securityLevels = levels;
@@ -120,7 +121,7 @@ class TaskStore {
         config.activeId = channel.id;
         if ('maxRounds' in input) config.maxRounds = rounds(input.maxRounds);
         const fallbackModel = String(input.fallbackModel || '').trim();
-        if (fallbackModel === channel.model) fail('备用模型不能和主模型相同');
+        if (fallbackModel === channel.model) fail(tr('备用模型不能和主模型相同'));
         if ('fallbackModel' in input && !fallbackModel) config.fallbackId = '';
         if (fallbackModel) {
           const existing = config.channels.find(c => c.id === config.fallbackId);
@@ -130,7 +131,7 @@ class TaskStore {
         }
         break;
       }
-      default: fail('未知的设置操作');
+      default: fail(tr('未知的设置操作'));
     }
     writeJson(this.settingsFile, config);
     this.config = config;
@@ -141,16 +142,16 @@ class TaskStore {
   channel(config, input) {
     const baseUrl = String(input.baseUrl || '').trim().replace(/\/+$/, '');
     let url;
-    try { url = new URL(baseUrl); } catch { fail('API 地址格式无效'); }
-    if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol)) fail('API 地址格式无效');
-    if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) fail('远程模型接口请使用 HTTPS，本机接口可使用 HTTP');
+    try { url = new URL(baseUrl); } catch { fail(tr('API 地址格式无效')); }
+    if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol)) fail(tr('API 地址格式无效'));
+    if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) fail(tr('远程模型接口请使用 HTTPS，本机接口可使用 HTTP'));
     const model = String(input.model || '').trim();
-    if (!model || model.length > 200) fail('请填写模型名称');
+    if (!model || model.length > 200) fail(tr('请填写模型名称'));
     const name = String(input.name || '').trim().slice(0, 40) || defaultName(url, model);
     let channel = input.id ? config.channels.find(c => c.id === input.id) : null;
-    if (input.id && !channel) fail('通道不存在');
+    if (input.id && !channel) fail(tr('通道不存在'));
     if (!channel) {
-      if (config.channels.length >= 20) fail('最多保存 20 个通道');
+      if (config.channels.length >= 20) fail(tr('最多保存 20 个通道'));
       channel = { id: randomUUID() };
       config.channels.push(channel);
     }
@@ -159,8 +160,8 @@ class TaskStore {
     delete channel.encryptedKey;
     if (keep) channel.encryptedKey = keep;
     if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
-      if (!this.vault.isEncryptionAvailable()) fail('系统加密不可用，无法保存 API 密钥');
-      if (input.apiKey.length > 8192) fail('API 密钥无效');
+      if (!this.vault.isEncryptionAvailable()) fail(tr('系统加密不可用，无法保存 API 密钥'));
+      if (input.apiKey.length > 8192) fail(tr('API 密钥无效'));
       channel.encryptedKey = this.vault.encryptString(input.apiKey.trim()).toString('base64');
     }
     return channel;
@@ -169,12 +170,12 @@ class TaskStore {
   // ---- tasks ----------------------------------------------------------------
   get(id) {
     const task = this.tasks.find(t => t.id === id);
-    if (!task) throw new Error('任务不存在');
+    if (!task) throw new Error(tr('任务不存在'));
     return task;
   }
 
   create({ prompt, hostIds, mode }) {
-    if (this.tasks.length >= MAX_TASKS) throw new Error(`任务已达 ${MAX_TASKS} 个，请删除不需要的历史任务`);
+    if (this.tasks.length >= MAX_TASKS) throw new Error(tr('任务已达 {0} 个，请删除不需要的历史任务', MAX_TASKS));
     const task = {
       id: randomUUID(), title: prompt.replace(/\s+/g, ' ').slice(0, 40), prompt, hostIds, mode,
       status: 'idle', notice: '', createdAt: now(), updatedAt: now(),
@@ -221,12 +222,12 @@ function fail(message) { throw new Error(message); }
 
 function rounds(value) {
   const n = Number(value);
-  if (!Number.isInteger(n) || n < 5 || n > 300) fail('连续模型调用上限应为 5–300');
+  if (!Number.isInteger(n) || n < 5 || n > 300) fail(tr('连续模型调用上限应为 5–300'));
   return n;
 }
 
 function defaultName(url, model) {
-  const known = { 'openrouter.ai': 'OpenRouter', 'api.deepseek.com': 'DeepSeek', 'api.openai.com': 'OpenAI', '127.0.0.1': '本机', localhost: '本机' };
+  const known = { 'openrouter.ai': 'OpenRouter', 'api.deepseek.com': 'DeepSeek', 'api.openai.com': 'OpenAI', '127.0.0.1': tr('本机'), localhost: tr('本机') };
   return `${known[url.hostname] || url.hostname} · ${model.split('/').at(-1)}`.slice(0, 40);
 }
 

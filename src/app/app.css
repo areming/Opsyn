@@ -212,8 +212,9 @@
 .view:not([hidden]) { animation: view-in var(--dur-slow) var(--ease-out); }
 @keyframes view-in { from { opacity: 0; } }   /* opacity only: a transform here overflows .content and flashes a scrollbar */
 
-.rail { padding-top: var(--sp-4); }
-.rail-brand { margin-bottom: var(--sp-4); filter: drop-shadow(0 0 var(--sp-3) var(--accent-soft)); }
+/* The mark sits in a band as tall as the top bar, so it shares the wordmark's centre line. */
+.rail { padding-top: 0; }
+.rail-brand { height: var(--topbar-height); margin-bottom: var(--sp-5); filter: drop-shadow(0 0 var(--sp-3) var(--accent-soft)); }
 .rail-item { position: relative; }
 .rail-item::before {
   content: ""; position: absolute; left: calc(-1 * var(--sp-2)); top: 50%;
@@ -681,6 +682,7 @@
 /* Leave room for the system's window buttons (Windows / Linux draw them over the right end). */
 .topbar { padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + var(--sp-3)); }
 :root[data-platform="darwin"] .rail { padding-top: 44px; }
+:root[data-platform="darwin"] .rail-brand { height: var(--control-lg); margin-bottom: var(--sp-4); }   /* below the traffic lights, as before */
 
 /* ---- one search box for the whole app -------------------------------------------------- */
 .global-search {

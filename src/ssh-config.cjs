@@ -16,6 +16,7 @@
 // provisional ids ("ssh-config:<alias>"); jumpHostId refers to those ids. Hosts
 // are ordered so every jump host precedes the hosts that use it; the importer
 // must save them in that order and remap the provisional ids to the real ones.
+const { tr } = require('./i18n.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -144,13 +145,13 @@ function collectBlocks(text, context) {
       const parsed = parseLine(lines[index]);
       if (!parsed) continue;
       if (parsed.invalid) {
-        context.warn('引号不成对，已忽略此行', where);
+        context.warn(tr('引号不成对，已忽略此行'), where);
         continue;
       }
       const { keyword, args } = parsed;
       if (keyword === 'host') {
         if (!args.length) {
-          context.warn('Host 后缺少主机名，已忽略此块', where);
+          context.warn(tr('Host 后缺少主机名，已忽略此块'), where);
           current = { patterns: [], options: [] };
         } else {
           current = {
@@ -161,7 +162,7 @@ function collectBlocks(text, context) {
         }
         blocks.push(current);
       } else if (keyword === 'match') {
-        context.warn('暂不支持 Match 块，其中的设置已忽略', where);
+        context.warn(tr('暂不支持 Match 块，其中的设置已忽略'), where);
         current = { patterns: [], options: [], match: true };
         blocks.push(current);
       } else if (keyword === 'include') {
@@ -182,27 +183,27 @@ function collectBlocks(text, context) {
 
   const includeFile = (argument, where, stack) => {
     if (stack.length >= MAX_INCLUDE_DEPTH) {
-      context.warn(`Include 嵌套超过 ${MAX_INCLUDE_DEPTH} 层，已停止展开`, where);
+      context.warn(tr('Include 嵌套超过 {0} 层，已停止展开', MAX_INCLUDE_DEPTH), where);
       return;
     }
     const expanded = expandTilde(argument, context.homeDir);
     const absolute = path.isAbsolute(expanded) ? expanded : path.join(context.sshDir, expanded);
     const files = expandGlob(absolute, context.listDir);
     if (!files.length || (!hasWildcard(absolute) && !context.exists(absolute))) {
-      context.warn(`Include 未找到文件：${argument}`, where);
+      context.warn(tr('Include 未找到文件：{0}', argument), where);
       return;
     }
     for (const file of files) {
       const key = path.resolve(file).toLowerCase();
       if (stack.includes(key)) {
-        context.warn(`Include 存在循环引用，已跳过：${file}`, where);
+        context.warn(tr('Include 存在循环引用，已跳过：{0}', file), where);
         continue;
       }
       let content;
       try {
         content = context.readFile(file);
       } catch (error) {
-        if (error.code !== 'EISDIR') context.warn(`无法读取 Include 文件 ${file}：${error.message}`, where);
+        if (error.code !== 'EISDIR') context.warn(tr('无法读取 Include 文件 {0}：{1}', file, error.message), where);
         continue;
       }
       readText(content, file, [...stack, key]);
@@ -253,7 +254,7 @@ function expandTokens(value, values, warn, where) {
   return value.replace(/%(.)/g, (whole, token) => {
     if (token === '%') return '%';
     if (token in values) return values[token];
-    warn(`不支持的占位符 ${whole}，已原样保留`, where);
+    warn(tr('不支持的占位符 {0}，已原样保留', whole), where);
     return whole;
   });
 }
@@ -307,14 +308,14 @@ function parseSshConfig(text, options = {}) {
       const portText = overrides.port || settingValue(settings, 'port') || '22';
       let port = Number(portText);
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        warn(`${name}：端口 ${portText} 无效，已使用 22`, settings.get('port'));
+        warn(tr('{0}：端口 {1} 无效，已使用 22', name, portText), settings.get('port'));
         port = 22;
       }
 
       let username = overrides.user || settingValue(settings, 'user') || '';
       if (!username) {
         username = localUser;
-        warn(`${name}：未指定 User，已使用本机用户名 ${localUser || '（空）'}`, where);
+        warn(tr('{0}：未指定 User，已使用本机用户名 {1}', name, localUser || tr('（空）')), where);
       }
 
       const host = {
@@ -337,12 +338,12 @@ function parseSshConfig(text, options = {}) {
         const expanded = expandTilde(raw, homeDir);
         host.auth = 'key';
         host.keyPath = path.isAbsolute(expanded) ? path.normalize(expanded) : path.join(homeDir, expanded);
-        if (!context.exists(host.keyPath)) warn(`${name}：私钥文件不存在 ${host.keyPath}`, identity);
+        if (!context.exists(host.keyPath)) warn(tr('{0}：私钥文件不存在 {1}', name, host.keyPath), identity);
       }
 
       if (settings.has('proxycommand') && !settings.has('proxyjump')) {
         const command = settingValue(settings, 'proxycommand');
-        if (command.toLowerCase() !== 'none') warn(`${name}：暂不支持 ProxyCommand，已按直连导入`, settings.get('proxycommand'));
+        if (command.toLowerCase() !== 'none') warn(tr('{0}：暂不支持 ProxyCommand，已按直连导入', name), settings.get('proxycommand'));
       }
 
       const proxyJump = settings.get('proxyjump');
@@ -353,7 +354,7 @@ function parseSshConfig(text, options = {}) {
             host.jumpHostId = resolveChain(value, proxyJump, name);
           } catch (error) {
             if (!error.cycle) throw error;
-            warn(`${name}：ProxyJump 存在循环引用，已忽略跳板设置`, proxyJump);
+            warn(tr('{0}：ProxyJump 存在循环引用，已忽略跳板设置', name), proxyJump);
           }
         }
       }
@@ -373,7 +374,7 @@ function parseSshConfig(text, options = {}) {
     const id = `${natural.id}|via:${via}`;
     if (entries.has(id)) return entries.get(id);
     const viaName = entries.get(via)?.name || via;
-    const variant = { ...natural, id, name: `${natural.name} (经 ${viaName})`, jumpHostId: via };
+    const variant = { ...natural, id, name: tr('{0} (经 {1})', natural.name, viaName), jumpHostId: via };
     entries.set(id, variant);
     order.push(id);
     return variant;
@@ -385,7 +386,7 @@ function parseSshConfig(text, options = {}) {
     for (const spec of value.split(',')) {
       const hop = parseJumpSpec(spec);
       if (!hop || hasWildcard(hop.host)) {
-        warn(`${owner}：无法解析跳板 ${spec}`, where);
+        warn(tr('{0}：无法解析跳板 {1}', owner, spec), where);
         return '';
       }
       // A hop naming a config alias (without user/port) reuses that alias's entry;
@@ -410,7 +411,7 @@ function parseSshConfig(text, options = {}) {
     try {
       normalizeHost(host);
     } catch (error) {
-      warn(`${host.name}：${error.message}，未导入`);
+      warn(tr('{0}：{1}，未导入', host.name, error.message));
       rejected.add(host.id);
     }
   }
@@ -422,9 +423,9 @@ function parseSshConfig(text, options = {}) {
       const valid = hosts.filter(entry => !rejected.has(entry.id));
       try {
         const route = connectionRoute(valid, host.id);
-        if (route.length > MAX_ROUTE_LENGTH) throw new Error('最多支持 4 级跳板机');
+        if (route.length > MAX_ROUTE_LENGTH) throw new Error(tr('最多支持 4 级跳板机'));
       } catch (error) {
-        warn(`${host.name}：${error.message}，未导入`);
+        warn(tr('{0}：{1}，未导入', host.name, error.message));
         rejected.add(host.id);
         changed = true;
       }
@@ -451,7 +452,7 @@ function readSshConfig(options = {}) {
     text = (options.readFile || (target => fs.readFileSync(target, 'utf8')))(file);
   } catch (error) {
     if (error.code === 'ENOENT') {
-      return { hosts: [], warnings: [{ message: `未找到 SSH 配置文件：${file}`, file, line: null }] };
+      return { hosts: [], warnings: [{ message: tr('未找到 SSH 配置文件：{0}', file), file, line: null }] };
     }
     throw error;
   }

@@ -1,3 +1,4 @@
+const { tr } = require('./i18n.cjs');
 const atomicFile=require('./atomic-file.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -5,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 
 function text(value, limit = 200) { return typeof value === 'string' ? value.trim().slice(0, limit) : ''; }
 function normalizeHost(input) {
-  if (!input || typeof input !== 'object') throw new Error('主机信息无效');
+  if (!input || typeof input !== 'object') throw new Error(tr('主机信息无效'));
   const host = {
     name: text(input.name), address: text(input.address, 253),
     port: Number(input.port || 22), username: text(input.username),
@@ -16,10 +17,10 @@ function normalizeHost(input) {
     // How careful the assistant must be here (src/agent/risk.cjs): 标准 / 谨慎 / 严格.
     securityLevel: ['careful', 'strict'].includes(input.securityLevel) ? input.securityLevel : 'standard',
   };
-  if (!host.name || !host.address || !host.username) throw new Error('请填写名称、地址和用户名');
-  if (/[\s/\\\x00-\x1f]/.test(host.address)) throw new Error('主机地址应为 IP 或域名，不包含协议和路径');
-  if (!Number.isInteger(host.port) || host.port < 1 || host.port > 65535) throw new Error('端口范围为 1–65535');
-  if (host.auth === 'key' && !host.keyPath) throw new Error('请选择私钥文件');
+  if (!host.name || !host.address || !host.username) throw new Error(tr('请填写名称、地址和用户名'));
+  if (/[\s/\\\x00-\x1f]/.test(host.address)) throw new Error(tr('主机地址应为 IP 或域名，不包含协议和路径'));
+  if (!Number.isInteger(host.port) || host.port < 1 || host.port > 65535) throw new Error(tr('端口范围为 1–65535'));
+  if (host.auth === 'key' && !host.keyPath) throw new Error(tr('请选择私钥文件'));
   return host;
 }
 
@@ -32,7 +33,7 @@ class Store {
     if (fs.existsSync(this.file)) {
       const data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       if (data.version !== 1 || !Array.isArray(data.hosts) || typeof data.knownHosts !== 'object' || !data.knownHosts) {
-        throw new Error('主机数据格式不正确，请先备份 hosts.json');
+        throw new Error(tr('主机数据格式不正确，请先备份 hosts.json'));
       }
       // Before 3.2 (Termlo) the "choose the key file again" marker had the earlier name.
       for (const host of data.hosts) if (host?.keyPath === '__TERMLO_KEY_REQUIRED__') host.keyPath = '__OPSYN_KEY_REQUIRED__';
@@ -50,7 +51,7 @@ class Store {
   list() { return this.data.hosts.map(({ encryptedPassword, ...host }) => ({ ...host, hasPassword: !!encryptedPassword })); }
   get(id) {
     const host = this.data.hosts.find(h => h.id === id);
-    if (!host) throw new Error('主机不存在');
+    if (!host) throw new Error(tr('主机不存在'));
     return host;
   }
   save(input) {
@@ -62,7 +63,7 @@ class Store {
     if(previous)host.color=previous.color;
     if (sameEndpoint && !input.clearPassword && host.auth === 'password') host.encryptedPassword = previous.encryptedPassword;
     if (input.rememberPassword && input.password && host.auth === 'password') {
-      if (!this.vault.isEncryptionAvailable()) throw new Error('系统凭据加密不可用，无法保存密码');
+      if (!this.vault.isEncryptionAvailable()) throw new Error(tr('系统凭据加密不可用，无法保存密码'));
       host.encryptedPassword = this.vault.encryptString(input.password).toString('base64');
     }
     const hosts = this.data.hosts.filter(h => h.id !== host.id);
@@ -76,7 +77,7 @@ class Store {
     const encrypted = this.get(id).encryptedPassword;
     if (!encrypted) return undefined;
     try { return this.vault.decryptString(Buffer.from(encrypted, 'base64')); }
-    catch { throw new Error('无法解密已保存密码，请编辑主机并清除后重新保存'); }
+    catch { throw new Error(tr('无法解密已保存密码，请编辑主机并清除后重新保存')); }
   }
   route(id) { return connectionRoute(this.list(), id); }
   cacheOperatingSystem(id,os,key){const {OS_NAMES,identityKey}=require('./host-os.cjs');const host=this.get(id);if(!OS_NAMES[os]||identityKey(host)!==key)return false;this.commit({...this.data,hosts:this.data.hosts.map(h=>h.id===id?{...h,operatingSystem:{id:os,observedAt:new Date().toISOString()}}:h)});return true;}
@@ -84,7 +85,7 @@ class Store {
   cacheCloud(id,cloud,key){const {identityKey}=require('./host-os.cjs');if(identityKey(this.get(id))!==key)return false;this.commit({...this.data,hosts:this.data.hosts.map(h=>h.id===id?{...h,cloudIdentity:cloud}:h)});return true;}
   // Move hosts to a group in one write; an empty name means 未分组. Used for rename, ungroup and move.
   setGroup(ids, group) {
-    if (!Array.isArray(ids) || !ids.length) throw new Error('没有选择主机');
+    if (!Array.isArray(ids) || !ids.length) throw new Error(tr('没有选择主机'));
     for (const id of ids) this.get(id);
     const name = text(group) || '未分组';
     this.commit({ ...this.data, hosts: this.data.hosts.map(h => ids.includes(h.id) ? { ...h, group: name } : h) });
@@ -93,7 +94,7 @@ class Store {
   remove(id) {
     this.get(id);
     const dependent = this.data.hosts.find(host => host.jumpHostId === id);
-    if (dependent) throw new Error(`“${dependent.name}”正在使用此跳板机，请先修改该主机的连接设置`);
+    if (dependent) throw new Error(tr('“{0}”正在使用此跳板机，请先修改该主机的连接设置', dependent.name));
     this.commit({ ...this.data, hosts: this.data.hosts.filter(h => h.id !== id) });
   }
   key(host) { return JSON.stringify([host.address.toLowerCase(), host.port]); }
@@ -104,11 +105,11 @@ class Store {
 function connectionRoute(hosts, id) {
   const route = [], seen = new Set();
   while (id) {
-    if (seen.has(id)) throw new Error('跳板机配置存在循环，请选择其他主机');
-    if (route.length >= 5) throw new Error('最多支持 4 级跳板机');
+    if (seen.has(id)) throw new Error(tr('跳板机配置存在循环，请选择其他主机'));
+    if (route.length >= 5) throw new Error(tr('最多支持 4 级跳板机'));
     seen.add(id);
     const host = hosts.find(h => h.id === id);
-    if (!host) throw new Error('跳板机或目标主机不存在');
+    if (!host) throw new Error(tr('跳板机或目标主机不存在'));
     route.unshift({ ...host }); id = host.jumpHostId;
   }
   return route;

@@ -4,6 +4,7 @@
 // - A save names an edit session the main process opened when it read the file, never a raw
 //   path from the page; and it is refused when the file changed since it was read, unless the
 //   user chose to overwrite.
+const { tr } = require('./i18n.cjs');
 const { createHash, randomUUID } = require('node:crypto');
 
 const MAX_EDIT_BYTES = 2 * 1024 * 1024;
@@ -12,13 +13,13 @@ const BOM = Buffer.from([0xef, 0xbb, 0xbf]);
 const digest = buffer => createHash('sha256').update(buffer).digest('hex');
 
 function decodeText(buffer) {
-  if (buffer.length > MAX_EDIT_BYTES) throw new Error(`文件超过 ${MAX_EDIT_BYTES / 1024 / 1024} MB，请下载后用本机软件编辑`);
+  if (buffer.length > MAX_EDIT_BYTES) throw new Error(tr('文件超过 {0} MB，请下载后用本机软件编辑', MAX_EDIT_BYTES / 1024 / 1024));
   const bom = buffer.subarray(0, 3).equals(BOM);
   const body = bom ? buffer.subarray(3) : buffer;
-  if (body.includes(0)) throw new Error('这不是文本文件，请下载后用对应软件打开');
+  if (body.includes(0)) throw new Error(tr('这不是文本文件，请下载后用对应软件打开'));
   let text;
   try { text = new TextDecoder('utf-8', { fatal: true }).decode(body); }
-  catch { throw new Error('文件不是 UTF-8 编码，直接编辑会损坏内容，请下载后用本机软件编辑'); }
+  catch { throw new Error(tr('文件不是 UTF-8 编码，直接编辑会损坏内容，请下载后用本机软件编辑')); }
   const crlf = (text.match(/\r\n/g) || []).length;
   const lf = (text.match(/\n/g) || []).length - crlf;
   const eol = crlf > lf ? '\r\n' : '\n';
@@ -26,10 +27,10 @@ function decodeText(buffer) {
 }
 
 function encodeText(text, { eol = '\n', bom = false } = {}) {
-  if (typeof text !== 'string') throw new Error('内容必须是文本');
+  if (typeof text !== 'string') throw new Error(tr('内容必须是文本'));
   const normalized = text.replace(/\r\n?/g, '\n');
   const body = Buffer.from(eol === '\r\n' ? normalized.replace(/\n/g, '\r\n') : normalized, 'utf8');
-  if (body.length > MAX_EDIT_BYTES) throw new Error(`内容超过 ${MAX_EDIT_BYTES / 1024 / 1024} MB`);
+  if (body.length > MAX_EDIT_BYTES) throw new Error(tr('内容超过 {0} MB', MAX_EDIT_BYTES / 1024 / 1024));
   return bom ? Buffer.concat([BOM, body]) : body;
 }
 
@@ -43,14 +44,14 @@ class EditSessions {
   }
   get(id) {
     const session = typeof id === 'string' && this.sessions.get(id);
-    if (!session) throw new Error('这个编辑窗口已失效，请重新打开文件');
+    if (!session) throw new Error(tr('这个编辑窗口已失效，请重新打开文件'));
     return session;
   }
   // Before writing: the file on disk must still be the one that was read (or force).
   check(id, current, { force = false } = {}) {
     const session = this.get(id);
     if (!force && digest(current) !== session.hash) {
-      const error = new Error('文件在你编辑期间被修改过');
+      const error = new Error(tr('文件在你编辑期间被修改过'));
       error.code = 'CHANGED';
       throw error;
     }

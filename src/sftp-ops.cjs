@@ -12,6 +12,7 @@
 //   interrupted transfer never leaves a truncated file under the real name.
 // - Recursive delete refuses '/', empty paths and top-level paths ('/etc')
 //   unless the caller explicitly passes { force: true }.
+const { tr } = require('./i18n.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -34,9 +35,9 @@ function call(object, method, ...args) {
   });
 }
 
-function checkPath(value, label = '远程路径') {
+function checkPath(value, label = tr('远程路径')) {
   if (typeof value !== 'string' || !value || value.includes('\0') || value.length > 8192) {
-    throw new Error(`${label}无效`);
+    throw new Error(tr('{0}无效', label));
   }
   return value;
 }
@@ -49,14 +50,14 @@ function checkPath(value, label = '远程路径') {
 // to delete recursively. Only '/a/b' (two segments) and deeper pass without force;
 // '/' never passes.
 function guardRemovalPath(target, { force = false } = {}) {
-  if (typeof target !== 'string' || !target.trim()) throw new Error('删除路径为空');
-  if (target.includes('\0')) throw new Error('删除路径无效');
-  if (!target.startsWith('/')) throw new Error('删除目录需要使用绝对路径');
+  if (typeof target !== 'string' || !target.trim()) throw new Error(tr('删除路径为空'));
+  if (target.includes('\0')) throw new Error(tr('删除路径无效'));
+  if (!target.startsWith('/')) throw new Error(tr('删除目录需要使用绝对路径'));
   const normalized = path.posix.normalize(target).replace(/\/+$/, '') || '/';
   const segments = normalized.split('/').filter(Boolean);
-  if (!segments.length) throw new Error('拒绝删除根目录 /');
+  if (!segments.length) throw new Error(tr('拒绝删除根目录 /'));
   if (segments.length < 2 && !force) {
-    throw new Error(`拒绝递归删除顶层目录 ${normalized}，如确需删除请显式确认`);
+    throw new Error(tr('拒绝递归删除顶层目录 {0}，如确需删除请显式确认', normalized));
   }
   return normalized;
 }
@@ -88,24 +89,24 @@ async function freeName(adapter, directory, name, { directory: isDirectory = fal
     const candidate = numberedName(name, attempt, { directory: isDirectory });
     if (!(await adapter.stat(adapter.join(directory, candidate)))) return candidate;
   }
-  throw new Error(`无法为 ${name} 找到可用的新名称`);
+  throw new Error(tr('无法为 {0} 找到可用的新名称', name));
 }
 
 // Turns a policy (+ optional async `ask` callback) into a per-conflict resolver.
 // `ask(conflict)` may return 'overwrite' | 'skip' | 'rename' | 'cancel', or
 // { policy, applyToAll }. With applyToAll the answer is reused for later conflicts.
 function createConflictResolver(policy = 'ask', ask) {
-  if (!CONFLICT_POLICIES.includes(policy)) throw new Error(`未知的冲突策略：${policy}`);
+  if (!CONFLICT_POLICIES.includes(policy)) throw new Error(tr('未知的冲突策略：{0}', policy));
   if (policy === 'ask' && typeof ask !== 'function') {
-    throw new Error('冲突策略为 ask 时需要提供冲突处理回调');
+    throw new Error(tr('冲突策略为 ask 时需要提供冲突处理回调'));
   }
   let remembered = policy === 'ask' ? null : policy;
   return async conflict => {
     if (remembered) return remembered;
     const answer = await ask(conflict);
     const { policy: choice, applyToAll = false } = typeof answer === 'string' ? { policy: answer } : answer || {};
-    if (choice === 'cancel') throw abortError('已取消传输');
-    if (!CONFLICT_CHOICES.includes(choice)) throw new Error('冲突处理结果无效');
+    if (choice === 'cancel') throw abortError(tr('已取消传输'));
+    if (!CONFLICT_CHOICES.includes(choice)) throw new Error(tr('冲突处理结果无效'));
     if (applyToAll) remembered = choice;
     return choice;
   };
@@ -136,7 +137,7 @@ function localAdapter() {
     basename: value => path.basename(value),
     checkName(name) {
       if (windows && (/[<>:"\\|?*\x00-\x1f]/.test(name) || /[. ]$/.test(name) || WINDOWS_RESERVED.test(name))) {
-        throw new Error(`文件名在 Windows 上不可用：${name}`);
+        throw new Error(tr('文件名在 Windows 上不可用：{0}', name));
       }
     },
     async stat(target) {
@@ -163,7 +164,7 @@ function localAdapter() {
     createWriteStream: (target, mode, start = 0) => fs.createWriteStream(target, start ? { flags: 'r+', start } : { flags: 'wx', mode: mode ?? 0o666 }),
     replace: (from, to) => atomicFile.rename(from, to),
     async renameNew(from, to) {
-      if (await this.stat(to)) throw new Error(`目标在传输期间被创建：${to}`);
+      if (await this.stat(to)) throw new Error(tr('目标在传输期间被创建：{0}', to));
       await atomicFile.rename(from, to);
     },
     unlink: target => fs.promises.unlink(target),
@@ -233,10 +234,10 @@ async function remoteStat(sftp, target) {
 async function removeFile(sftp, target) {
   checkPath(target);
   const normalized = path.posix.normalize(target);
-  if (normalized === '/' || normalized === '.' || normalized === '..') throw new Error('删除路径无效');
+  if (normalized === '/' || normalized === '.' || normalized === '..') throw new Error(tr('删除路径无效'));
   const stat = await remoteStat(sftp, normalized);
-  if (!stat) throw new Error(`文件不存在：${normalized}`);
-  if (stat.type === 'directory') throw new Error(`${normalized} 是目录，请使用删除目录`);
+  if (!stat) throw new Error(tr('文件不存在：{0}', normalized));
+  if (stat.type === 'directory') throw new Error(tr('{0} 是目录，请使用删除目录', normalized));
   await call(sftp, 'unlink', normalized);
 }
 
@@ -249,7 +250,7 @@ async function removeTree(sftp, target, { force = false, signal, onProgress } = 
   const real = guardRemovalPath(path.posix.join(realParent, path.posix.basename(normalized)), { force });
 
   const stat = await remoteStat(sftp, real);
-  if (!stat) throw new Error(`目录不存在：${real}`);
+  if (!stat) throw new Error(tr('目录不存在：{0}', real));
   const counts = { files: 0, directories: 0 };
   if (stat.type !== 'directory') {
     await call(sftp, 'unlink', real);
@@ -286,11 +287,11 @@ async function renameRemote(sftp, from, to, { overwrite = false } = {}) {
   checkPath(from);
   checkPath(to);
   const source = await remoteStat(sftp, from);
-  if (!source) throw new Error(`源路径不存在：${from}`);
+  if (!source) throw new Error(tr('源路径不存在：{0}', from));
   const existing = await remoteStat(sftp, to);
   if (existing) {
-    if (!overwrite) throw new Error(`目标已存在：${to}`);
-    if (existing.type === 'directory' || source.type === 'directory') throw new Error('不能用重命名覆盖目录');
+    if (!overwrite) throw new Error(tr('目标已存在：{0}', to));
+    if (existing.type === 'directory' || source.type === 'directory') throw new Error(tr('不能用重命名覆盖目录'));
     await replaceRemote(sftp, from, to);
     return;
   }
@@ -308,7 +309,7 @@ async function mkdirp(sftp, directory) {
     current = current ? path.posix.join(current, segment) : segment;
     const stat = await remoteStat(sftp, current);
     if (stat?.type === 'directory') continue;
-    if (stat) throw new Error(`路径已存在且不是目录：${current}`);
+    if (stat) throw new Error(tr('路径已存在且不是目录：{0}', current));
     try {
       await call(sftp, 'mkdir', current, {});
     } catch (error) {
@@ -323,7 +324,7 @@ async function mkdirp(sftp, directory) {
 // Transfer engine
 // ---------------------------------------------------------------------------
 
-function abortError(message = '已取消传输') {
+function abortError(message = tr('已取消传输')) {
   return new DOMException(message, 'AbortError');
 }
 
@@ -349,7 +350,7 @@ function untilAborted(promise, signal) {
 
 function checkEntryName(name, adapter) {
   if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) {
-    throw new Error(`文件名无效：${JSON.stringify(name)}`);
+    throw new Error(tr('文件名无效：{0}', JSON.stringify(name)));
   }
   adapter.checkName(name);
 }
@@ -357,11 +358,11 @@ function checkEntryName(name, adapter) {
 // Lists the source tree in pre-order (directories before their contents).
 async function scanTree(adapter, root, signal) {
   const rootStat = await adapter.stat(root);
-  if (!rootStat) throw new Error(`源路径不存在：${root}`);
+  if (!rootStat) throw new Error(tr('源路径不存在：{0}', root));
   const entries = [];
   const visit = async (sourcePath, rel, stat) => {
     signal?.throwIfAborted();
-    if (entries.length >= MAX_ENTRIES) throw new Error(`文件数量超过 ${MAX_ENTRIES}，请分批传输`);
+    if (entries.length >= MAX_ENTRIES) throw new Error(tr('文件数量超过 {0}，请分批传输', MAX_ENTRIES));
     entries.push({ source: sourcePath, rel, ...stat });
     if (stat.type !== 'directory') return;
     const children = await adapter.list(sourcePath);
@@ -407,7 +408,7 @@ async function transferTree({
   signal?.throwIfAborted();
   const resolve = createConflictResolver(conflict, resolveConflict);
   const targetStat = await to.stat(targetDirectory);
-  if (targetStat?.type !== 'directory') throw new Error(`目标目录不存在：${targetDirectory}`);
+  if (targetStat?.type !== 'directory') throw new Error(tr('目标目录不存在：{0}', targetDirectory));
 
   const entries = await scanTree(from, source, signal);
   const fileEntries = entries.filter(entry => entry.type === 'file');
@@ -509,8 +510,8 @@ async function transferTree({
           if (incomingIsDirectory !== (existing.type === 'directory')) {
             throw new Error(
               incomingIsDirectory
-                ? `无法用目录覆盖同名文件：${destination}`
-                : `无法用文件覆盖同名目录：${destination}`,
+                ? tr('无法用目录覆盖同名文件：{0}', destination)
+                : tr('无法用文件覆盖同名目录：{0}', destination),
             );
           }
           mode = incomingIsDirectory ? 'merge' : 'overwrite';

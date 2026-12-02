@@ -430,7 +430,7 @@ export function createHostsPage(element, app) {
   async function importConfig() {
     let preview;
     try { preview = await api.previewSshConfig(); } catch (error) { return fail(error); }
-    const candidates = preview.hosts.filter(h => !h.id.includes(' (经'));
+    const candidates = preview.hosts.filter(h => !/ \((?:经|via) /.test(h.id));
     if (!candidates.length) {
       return dialog({ title: tr('导入 ~/.ssh/config'), body: html`<p>${tr('没有在 ~/.ssh/config 里找到可以导入的主机。')}</p>`, actions: [{ label: tr('知道了'), value: 'ok', tone: 'primary' }] });
     }

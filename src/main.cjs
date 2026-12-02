@@ -1,4 +1,5 @@
 // Opsyn 2.0 main process: hosts, terminals, files, assistant, settings.
+const { tr, setLanguage } = require('./i18n.cjs');
 const { app, BrowserWindow, ipcMain, dialog, safeStorage, clipboard, Menu, shell, Tray, nativeImage, net, systemPreferences } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -48,14 +49,14 @@ function trusted(event) {
 
 function handle(name, action) {
   ipcMain.handle('opsyn:' + name, async (event, ...args) => {
-    if (!trusted(event)) throw new Error('拒绝未授权请求');
+    if (!trusted(event)) throw new Error(tr('拒绝未授权请求'));
     return action(...args);
   });
 }
 
 function session(id) {
   const ssh = connections.get(id);
-  if (!ssh) throw new Error('连接已关闭');
+  if (!ssh) throw new Error(tr('连接已关闭'));
   return ssh;
 }
 
@@ -85,7 +86,7 @@ function applyLook({ theme, palette }) {
   if (!trayTimer) tray?.setImage(trayImage(palette));   // while animating, the next frame takes the new palette
   else if (trayTimer === 'still') tray?.setImage(trayFrameImage(palette, 4));
 }
-const PREFERENCE_DEFAULTS ={ language: 'system', theme: 'dark', terminalFontSize: 14, terminalFont: 'jetbrains', terminalHighlights: true, hostView: 'grid' };
+const PREFERENCE_DEFAULTS = { language: 'system', theme: 'dark', terminalFontSize: 14, terminalFont: 'jetbrains', terminalHighlights: true, hostView: 'grid' };
 // Interface language: the saved choice, or the system's (Chinese for any zh-* locale, English otherwise).
 // The window keeps the language it was opened with; changing it takes a restart (Settings offers one).
 function systemLanguage() {
@@ -143,10 +144,10 @@ function verifier({ quiet = false } = {}) {
     const previous = store.known(host);
     if (previous === fingerprint) return true;
     if (previous) {
-      if (!quiet) await prompts.ask({ type: 'error', message: '服务器指纹变了，已拒绝连接', detail: `${host.name} · ${host.address}:${host.port}\n\n原指纹：${previous}\n现指纹：${fingerprint}\n\n如果确认服务器换过密钥，请到"设置 → 已知主机"删除旧记录后重新连接。`, buttons: ['知道了'] });
+      if (!quiet) await prompts.ask({ type: 'error', message: tr('服务器指纹变了，已拒绝连接'), detail: tr('{0} · {1}:{2}\n\n原指纹：{3}\n现指纹：{4}\n\n如果确认服务器换过密钥，请到"设置 → 已知主机"删除旧记录后重新连接。', host.name, host.address, host.port, previous, fingerprint), buttons: [tr('知道了')] });
       return false;
     }
-    const { response } = await prompts.ask({ type: 'question', message: '第一次连接，请确认服务器身份', detail: `${host.name} · ${host.address}:${host.port}\n\n${fingerprint}\n\n请和服务器管理员提供的指纹核对。`, buttons: ['取消', '信任并连接'] });
+    const { response } = await prompts.ask({ type: 'question', message: tr('第一次连接，请确认服务器身份'), detail: tr('{0} · {1}:{2}\n\n{3}\n\n请和服务器管理员提供的指纹核对。', host.name, host.address, host.port, fingerprint), buttons: [tr('取消'), tr('信任并连接')] });
     if (response !== 1) return false;
     const current = store.known(host);
     if (current && current !== fingerprint) return false;
@@ -179,8 +180,8 @@ SSHSession.observe = (hostId, ssh) => {
 };
 
 async function openConnection(id, hostId, credentials, kind, size = {}) {
-  if (typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id) || connections.has(id)) throw new Error('连接标识无效');
-  if (connections.size >= 24) throw new Error('最多同时打开 24 个连接');
+  if (typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id) || connections.has(id)) throw new Error(tr('连接标识无效'));
+  if (connections.size >= 24) throw new Error(tr('最多同时打开 24 个连接'));
   const route = store.route(hostId);
   const ssh = new SSHSession();
   ssh.kind = kind;
@@ -194,7 +195,7 @@ async function openConnection(id, hostId, credentials, kind, size = {}) {
   });
   try {
     await ssh.connectRoute(route, credentialsFor(route, credentials), verifier());
-    if (ssh.closed) throw new Error('连接已取消');
+    if (ssh.closed) throw new Error(tr('连接已取消'));
     if (kind === 'sftp') {
       const channel = await ssh.sftp();
       channel.on('close', () => ssh.close());
@@ -279,7 +280,7 @@ function installHandlers() {
   handle('checkUpdate', () => runUpdateCheck());
   handle('openRelease', url => {
     const safe = releaseUrl(url);
-    if (!safe) throw new Error('只能打开 Opsyn 的发布页');
+    if (!safe) throw new Error(tr('只能打开 Opsyn 的发布页'));
     return shell.openExternal(safe);
   });
   handle('savePreferences', input => {
@@ -293,12 +294,12 @@ function installHandlers() {
   handle('saveHost', input => store.save(input));
   handle('setHostGroup', (ids, group) => store.setGroup(ids, group));
   handle('deleteHost', id => {
-    if ([...connections.values()].some(ssh => ssh.hostId === id)) throw new Error('请先关闭这台主机的终端和文件连接');
+    if ([...connections.values()].some(ssh => ssh.hostId === id)) throw new Error(tr('请先关闭这台主机的终端和文件连接'));
     store.remove(id);
     return store.list();
   });
   handle('pickKey', async () => {
-    const result = await dialog.showOpenDialog(window, { title: '选择 SSH 私钥', defaultPath: path.join(os.homedir(), '.ssh'), properties: ['openFile', 'showHiddenFiles'] });
+    const result = await dialog.showOpenDialog(window, { title: tr('选择 SSH 私钥'), defaultPath: path.join(os.homedir(), '.ssh'), properties: ['openFile', 'showHiddenFiles'] });
     return result.canceled ? null : result.filePaths[0];
   });
   handle('previewSshConfig', () => {
@@ -313,7 +314,7 @@ function installHandlers() {
     };
   });
   handle('importSshConfig', ids => {
-    if (!Array.isArray(ids)) throw new Error('导入列表无效');
+    if (!Array.isArray(ids)) throw new Error(tr('导入列表无效'));
     const { hosts } = readSshConfig({ homeDir: os.homedir() });
     const wanted = new Set(ids);
     // Jump hosts are listed before the hosts using them; keep that order and remap ids.
@@ -364,8 +365,8 @@ function installHandlers() {
     const text = configExport.buildExport(data, { secrets, exportPassword });
     const stamp = new Date().toISOString().slice(0, 10);
     const result = await dialog.showSaveDialog(window, {
-      title: '导出配置', defaultPath: path.join(app.getPath('documents'), `Opsyn-配置-${stamp}.opsyn`),
-      filters: [{ name: 'Opsyn 配置文件', extensions: ['opsyn'] }],
+      title: tr('导出配置'), defaultPath: path.join(app.getPath('documents'), tr('Opsyn-配置-{0}.opsyn', stamp)),
+      filters: [{ name: tr('Opsyn 配置文件'), extensions: ['opsyn'] }],
     });
     if (result.canceled || !result.filePath) return null;
     fs.writeFileSync(result.filePath, text, { mode: 0o600 });
@@ -373,10 +374,10 @@ function installHandlers() {
   });
   let pendingImport = null;   // the opened file, until it is imported or another one is opened
   handle('openConfigFile', async () => {
-    const result = await dialog.showOpenDialog(window, { title: '导入配置', properties: ['openFile'], filters: [{ name: 'Opsyn 配置文件', extensions: ['opsyn', 'termlo'] }, { name: '所有文件', extensions: ['*'] }] });
+    const result = await dialog.showOpenDialog(window, { title: tr('导入配置'), properties: ['openFile'], filters: [{ name: tr('Opsyn 配置文件'), extensions: ['opsyn', 'termlo'] }, { name: tr('所有文件'), extensions: ['*'] }] });
     if (result.canceled || !result.filePaths[0]) return null;
     const file = result.filePaths[0];
-    if (fs.statSync(file).size > 5 * 1024 * 1024) throw new Error(configExport.BROKEN);
+    if (fs.statSync(file).size > 5 * 1024 * 1024) throw new Error(tr(configExport.BROKEN));
     const opened = configExport.readExport(fs.readFileSync(file, 'utf8'));
     pendingImport = opened;
     const existing = store.list();
@@ -395,7 +396,7 @@ function installHandlers() {
   });
   handle('importConfigFile', ({ parts = {}, exportPassword } = {}) => {
     const opened = pendingImport;
-    if (!opened) throw new Error('请重新选择要导入的文件');
+    if (!opened) throw new Error(tr('请重新选择要导入的文件'));
     // Wrong export password: nothing is imported, the page asks again.
     const secrets = exportPassword ? configExport.unlockSecrets(opened.secrets, exportPassword, opened.magic) : { hosts: new Map(), channels: new Map() };
     const report = { hosts: 0, existingHosts: 0, passwords: 0, needKey: 0, channels: 0, keys: 0, quickTasks: 0, security: false, settings: false, failed: [] };
@@ -419,7 +420,7 @@ function installHandlers() {
           report.hosts++;
           if (keep) report.passwords++;
           if (input.auth === 'key' && !keyHere) report.needKey++;
-        } catch (error) { report.failed.push(`${input.name || input.address}：${error.message}`); }
+        } catch (error) { report.failed.push(tr('{0}：{1}', input.name || input.address, error.message)); }
       }
     }
     // Model channels: added through the same checks as typing them in; same address + model is skipped.
@@ -436,7 +437,7 @@ function installHandlers() {
           mapping.set(channel.id, settingsHere().channels.find(c => !before.has(c.id)).id);
           report.channels++;
           if (apiKey) report.keys++;
-        } catch (error) { report.failed.push(`通道 ${channel.name || channel.model}：${error.message}`); }
+        } catch (error) { report.failed.push(tr('通道 {0}：{1}', channel.name || channel.model, error.message)); }
       }
       // A computer that had no channels takes over which one is in use, the fallback and the round limit.
       if (!hadChannels) {
@@ -445,12 +446,12 @@ function installHandlers() {
         try {
           if (active) agent.configure({ op: 'use', id: active });
           agent.configure({ op: 'options', ...(fallback && fallback !== active ? { fallbackId: fallback } : {}), ...(Number.isInteger(opened.channels.maxRounds) ? { maxRounds: opened.channels.maxRounds } : {}) });
-        } catch (error) { report.failed.push(`通道设置：${error.message}`); }
+        } catch (error) { report.failed.push(tr('通道设置：{0}', error.message)); }
       }
     }
     if (parts.security && opened.security) {
       try { agent.configure({ op: 'levels', levels: opened.security }); report.security = true; }
-      catch (error) { report.failed.push(`安全级别：${error.message}`); }
+      catch (error) { report.failed.push(tr('安全级别：{0}', error.message)); }
     }
     const patch = {};
     if (parts.quickTasks && opened.quickTasks) {
@@ -488,7 +489,7 @@ function installHandlers() {
   handle('removeRemote', async (id, target, isDirectory) => {
     const ssh = session(id);
     if (!isDirectory) return ssh.removeFile(target);
-    const { response } = await prompts.ask({ type: 'warning', message: `删除文件夹 ${path.posix.basename(target)} 及其全部内容？`, detail: `${target}\n\n删除后无法恢复。`, buttons: ['取消', '删除文件夹'] });
+    const { response } = await prompts.ask({ type: 'warning', message: tr('删除文件夹 {0} 及其全部内容？', path.posix.basename(target)), detail: tr('{0}\n\n删除后无法恢复。', target), buttons: [tr('取消'), tr('删除文件夹')] });
     if (response !== 1) return { cancelled: true };
     return ssh.removeDirectory(target, { force: true });
   });
@@ -496,7 +497,7 @@ function installHandlers() {
     const ssh = session(id);
     let paths = Array.isArray(localPaths) ? localPaths.filter(p => typeof p === 'string' && path.isAbsolute(p)) : [];
     if (!paths.length) {
-      const result = await dialog.showOpenDialog(window, { title: '上传到服务器', properties: ['openFile', 'multiSelections'] });
+      const result = await dialog.showOpenDialog(window, { title: tr('上传到服务器'), properties: ['openFile', 'multiSelections'] });
       if (result.canceled) return { cancelled: true };
       paths = result.filePaths;
     }
@@ -505,7 +506,7 @@ function installHandlers() {
     return results;
   });
   handle('uploadFolder', async (id, remoteDirectory) => {
-    const result = await dialog.showOpenDialog(window, { title: '上传文件夹', properties: ['openDirectory'] });
+    const result = await dialog.showOpenDialog(window, { title: tr('上传文件夹'), properties: ['openDirectory'] });
     if (result.canceled) return { cancelled: true };
     return runTransfer(id, 'upload', path.basename(result.filePaths[0]), options => session(id).upload(result.filePaths[0], remoteDirectory, options));
   });
@@ -515,7 +516,7 @@ function installHandlers() {
     let target;
     if (localDirectory != null) target = localFiles.checkLocalFolder(localDirectory);
     else {
-      const result = await dialog.showOpenDialog(window, { title: '下载到…', defaultPath: path.join(os.homedir(), 'Downloads'), properties: ['openDirectory', 'createDirectory'] });
+      const result = await dialog.showOpenDialog(window, { title: tr('下载到…'), defaultPath: path.join(os.homedir(), 'Downloads'), properties: ['openDirectory', 'createDirectory'] });
       if (result.canceled) return { cancelled: true };
       target = result.filePaths[0];
     }
@@ -534,10 +535,10 @@ function installHandlers() {
   // that session (never a path from the page) and is refused when the file changed meanwhile.
   const readForEdit = async (side, connectionId, target) => {
     if (side === 'remote') return session(connectionId).readFile(target, MAX_EDIT_BYTES);
-    if (side !== 'local' || typeof target !== 'string' || !path.isAbsolute(target)) throw new Error('文件路径无效');
+    if (side !== 'local' || typeof target !== 'string' || !path.isAbsolute(target)) throw new Error(tr('文件路径无效'));
     const stats = await fs.promises.stat(target);
-    if (!stats.isFile()) throw new Error('这不是文件');
-    if (stats.size > MAX_EDIT_BYTES) throw new Error(`文件超过 ${MAX_EDIT_BYTES / 1024 / 1024} MB，请用本机软件编辑`);
+    if (!stats.isFile()) throw new Error(tr('这不是文件'));
+    if (stats.size > MAX_EDIT_BYTES) throw new Error(tr('文件超过 {0} MB，请用本机软件编辑', MAX_EDIT_BYTES / 1024 / 1024));
     return fs.promises.readFile(target);
   };
   handle('openText', async (side, connectionId, target) => {
@@ -553,7 +554,7 @@ function installHandlers() {
     if (edit.side === 'remote') {
       await session(edit.connectionId).writeFileInPlace(edit.path, next);
       const back = await readForEdit('remote', edit.connectionId, edit.path);
-      if (digest(back) !== digest(next)) throw new Error('保存后读回的内容不一致，请重新打开文件检查');
+      if (digest(back) !== digest(next)) throw new Error(tr('保存后读回的内容不一致，请重新打开文件检查'));
     } else {
       // This computer: write a temp file next to it and swap it in (keeps the old file intact on failure).
       const temporary = `${edit.path}.opsyn-${randomUUID()}.tmp`;
@@ -583,11 +584,11 @@ function installHandlers() {
   handle('writeClipboard', text => writeVerified(clipboard, text));
   handle('editMenu', readOnly => {
     Menu.buildFromTemplate([
-      { role: 'cut', label: '剪切', enabled: !readOnly },
-      { role: 'copy', label: '复制' },
-      { role: 'paste', label: '粘贴', enabled: !readOnly },
+      { role: 'cut', label: tr('剪切'), enabled: !readOnly },
+      { role: 'copy', label: tr('复制') },
+      { role: 'paste', label: tr('粘贴'), enabled: !readOnly },
       { type: 'separator' },
-      { role: 'selectAll', label: '全选' },
+      { role: 'selectAll', label: tr('全选') },
     ]).popup({ window });
   });
 
@@ -603,7 +604,7 @@ function installHandlers() {
     const { link } = delegation.info();
     if (target === 'vscode') return shell.openExternal('vscode:mcp/install?' + encodeURIComponent(JSON.stringify({ name: 'opsyn', type: 'http', url: link })));
     if (target === 'cursor') return shell.openExternal('cursor://anysphere.cursor-deeplink/mcp/install?name=opsyn&config=' + encodeURIComponent(Buffer.from(JSON.stringify({ url: link })).toString('base64')));
-    throw new Error('不支持的智能体');
+    throw new Error(tr('不支持的智能体'));
   });
   handle('agentTask', id => agent.task(id));
   handle('agentConfigure', input => agent.configure(input));
@@ -625,11 +626,11 @@ function installHandlers() {
   handle('agentAddHosts', input => agent.addHosts(input || {}));
   handle('agentAddAttachments', paths => {
     const files = Array.isArray(paths) ? paths.filter(p => typeof p === 'string' && path.isAbsolute(p)) : [];
-    if (!files.length) throw new Error('没有可添加的文件');
+    if (!files.length) throw new Error(tr('没有可添加的文件'));
     return agent.attachments.importFiles(files);
   });
   handle('agentPickAttachments', async () => {
-    const result = await dialog.showOpenDialog(window, { title: '添加附件（单个最多 25 MB）', properties: ['openFile', 'multiSelections'] });
+    const result = await dialog.showOpenDialog(window, { title: tr('添加附件（单个最多 25 MB）'), properties: ['openFile', 'multiSelections'] });
     return result.canceled ? [] : agent.attachments.importFiles(result.filePaths);
   });
   handle('agentDropAttachment', id => agent.attachments.drop(id));
@@ -657,7 +658,7 @@ function createWindow() {
     event.preventDefault();
     window.hide();
     if (!preferences.trayHintShown) {
-      tray.displayBalloon?.({ title: 'Opsyn 还在运行', content: '终端连接保持不断。点托盘图标打开，右键可以退出。', iconType: 'info' });
+      tray.displayBalloon?.({ title: tr('Opsyn 还在运行'), content: tr('终端连接保持不断。点托盘图标打开，右键可以退出。'), iconType: 'info' });
       savePreferences({ trayHintShown: true });
     }
   });
@@ -682,10 +683,10 @@ function trayMenu() {
   ]);
   const terminals = [...connections.values()].filter(ssh => ssh.kind === 'terminal' && !ssh.closed).length;
   return Menu.buildFromTemplate([
-    { label: '打开 Opsyn', click: showWindow },
-    { label: '打开终端', enabled: items.length > 0, submenu: items },
+    { label: tr('打开 Opsyn'), click: showWindow },
+    { label: tr('打开终端'), enabled: items.length > 0, submenu: items },
     { type: 'separator' },
-    { label: terminals ? `退出（关闭 ${terminals} 个终端）` : '退出 Opsyn', click: () => { quitting = true; app.quit(); } },
+    { label: terminals ? tr('退出（关闭 {0} 个终端）', terminals) : tr('退出 Opsyn'), click: () => { quitting = true; app.quit(); } },
   ]);
 }
 // ---- delegated work shows outside the window ---------------------------------------------
@@ -707,10 +708,10 @@ function activityTip(list) {
   const working = list.filter(a => !a.waiting);
   if (list.length === 1) {
     const [a] = list;
-    return `Opsyn · ${a.waiting ? `等 ${a.by} 决定` : `${a.by} 发起的对话进行中`}：${a.title}（${a.hosts.join('、')}）`.slice(0, 120);
+    return tr('Opsyn · {0}：{1}（{2}）', a.waiting ? tr('等 {0} 决定', a.by) : tr('{0} 发起的对话进行中', a.by), a.title, a.hosts.join(tr('、'))).slice(0, 120);
   }
-  const by = [...new Set(list.map(a => a.by))].join('、');
-  return `Opsyn · ${list.length} 个智能体发起的对话（${by}）${working.length ? `，${working.length} 个进行中` : '，都在等决定'}`.slice(0, 120);
+  const by = [...new Set(list.map(a => a.by))].join(tr('、'));
+  return tr('Opsyn · {0} 个智能体发起的对话（{1}）{2}', list.length, by, working.length ? tr('，{0} 个进行中', working.length) : tr('，都在等决定')).slice(0, 120);
 }
 function activityChanged() {
   if (activityTimer || quitting) return;
@@ -751,6 +752,9 @@ app.whenReady().then(() => {
   fs.mkdirSync(dataPath, { recursive: true });
   migration = migrate(dataPath);
   preferences = loadPreferences();
+  // One language for this run: the window, dialogs, the assistant's own text and MCP all use it.
+  windowLanguage = uiLanguage();
+  setLanguage(windowLanguage);
   store = new Store(dataPath, safeStorage);
   prompts = new PromptBroker(send);
   agent = new AgentService({
@@ -780,7 +784,7 @@ app.whenReady().then(() => {
       list: () => store.list(), route: id => store.route(id), known: host => !!store.known(host),
       save: input => { const hosts = store.save(input); send({ type: 'hosts', hosts }); return hosts; },
       remove: id => {
-        if ([...connections.values()].some(ssh => ssh.hostId === id)) throw new Error('这台主机的终端或文件连接还开着，请用户先在 Opsyn 里关掉');
+        if ([...connections.values()].some(ssh => ssh.hostId === id)) throw new Error(tr('这台主机的终端或文件连接还开着，请用户先在 Opsyn 里关掉'));
         store.remove(id);
         send({ type: 'hosts', hosts: store.list() });
       },

@@ -20,6 +20,7 @@
 // - Keys stay local: Opsyn's data directory and saved hosts' private keys never go up, and nothing
 //   comes down into them (checked on real paths, both ways round).
 // - Checked: sha256 on both ends (servers with sha256sum), otherwise the sizes.
+const { tr, N_, getLanguage } = require('./i18n.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -40,8 +41,10 @@ const SECRET_FILES = [
   /(?:^|\/)(?:\.netrc|\.pgpass|\.git-credentials|\.my\.cnf|credentials(?:\.json)?|secrets?\.(?:ya?ml|json|env))$/i,
   /(?:^|\/)\.ssh\/(?!(?:known_hosts|authorized_keys|config)$)[^/]+$/,
 ];
-const STATUS_TEXT = { queued: '排队中', running: '传输中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '应用重启时中断', undone: '已撤销' };
-const OVERWRITE = '覆盖已有文件', DELETE = '删除多出的文件', SECRET = '可能含密钥或凭据';
+// Chinese keys, translated where used (the language is set after this module loads).
+const STATUS_TEXT = { queued: N_('排队中'), running: N_('传输中'), completed: N_('已完成'), failed: N_('失败'), cancelled: N_('已取消'), interrupted: N_('应用重启时中断'), undone: N_('已撤销') };
+const OVERWRITE = N_('覆盖已有文件'), DELETE = N_('删除多出的文件'), SECRET = N_('可能含密钥或凭据');
+const statusText = state => (STATUS_TEXT[state] ? tr(STATUS_TEXT[state]) : state);
 const STOPPED = ['failed', 'cancelled', 'interrupted'];
 
 const call = (object, method, ...args) => new Promise((resolve, reject) => object[method](...args, (error, value) => (error ? reject(error) : resolve(value))));
@@ -74,7 +77,7 @@ class FileTransfers {
       record.mode ||= 'copy';
       if (record.state === 'running' || record.state === 'queued') {
         record.state = record.state === 'running' ? 'interrupted' : 'cancelled';
-        if (record.state === 'interrupted') record.error = '应用关闭时还在传输：已传完的文件留在原处，可以 resume_transfer 接着传，或 undo_transfer 撤销';
+        if (record.state === 'interrupted') record.error = tr('应用关闭时还在传输：已传完的文件留在原处，可以 resume_transfer 接着传，或 undo_transfer 撤销');
         stale = true;
       }
     }
@@ -97,14 +100,14 @@ class FileTransfers {
 
   // Paths as given, checked: absolute on every side, never Opsyn's own secrets.
   items(kind, list) {
-    if (!Array.isArray(list) || !list.length || list.length > LIMITS.items) throw new Error(`items 应为 1–${LIMITS.items} 项`);
+    if (!Array.isArray(list) || !list.length || list.length > LIMITS.items) throw new Error(tr('items 应为 1–{0} 项', LIMITS.items));
     return list.map(item => {
       if (kind === 'copy') {
         const from = remotePath(item?.from, 'from'), to = remotePath(item?.to, 'to');
         return { source: from, target: to, from, to };
       }
       const localPath = item?.local;
-      if (typeof localPath !== 'string' || !path.isAbsolute(localPath) || localPath.includes('\0')) throw new Error('local 必须是本机的绝对路径');
+      if (typeof localPath !== 'string' || !path.isAbsolute(localPath) || localPath.includes('\0')) throw new Error(tr('local 必须是本机的绝对路径'));
       const remote = remotePath(item?.remote, 'remote'), local = path.resolve(localPath);
       this.checkLocal(local, kind);
       return kind === 'upload' ? { source: local, target: remote, local, remote } : { source: remote, target: local, local, remote };
@@ -117,7 +120,7 @@ class FileTransfers {
     const inside = (child, parent) => { const rel = path.relative(parent, child); return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
     for (const guarded of this.protectedPaths().filter(Boolean).map(realish)) {
       if (same(real, guarded) || inside(real, guarded) || inside(guarded, real)) {
-        throw new Error(kind === 'upload' ? `${local} 含有 Opsyn 自己的数据或私钥，不能上传` : `${local} 会写进 Opsyn 自己的数据或私钥所在位置，换一个本机目录`);
+        throw new Error(kind === 'upload' ? tr('{0} 含有 Opsyn 自己的数据或私钥，不能上传', local) : tr('{0} 会写进 Opsyn 自己的数据或私钥所在位置，换一个本机目录', local));
       }
     }
   }
@@ -133,7 +136,7 @@ class FileTransfers {
       for (const item of items) {
         const entries = await scanTree(ends.from, item.source);
         const top = await ends.to.stat(item.target);
-        if (top && (top.type === 'directory') !== (entries[0].type === 'directory')) throw new Error(`${item.target} 已存在，但一个是文件一个是目录，不能覆盖`);
+        if (top && (top.type === 'directory') !== (entries[0].type === 'directory')) throw new Error(tr('{0} 已存在，但一个是文件一个是目录，不能覆盖', item.target));
         if (kind !== 'download' && !top) plan.newDirs.push(...await missingParents(ends.to, path.posix.dirname(item.target)));
         const files = [], fresh = new Set();   // inside a directory this call creates nothing can collide
         for (const entry of entries) {
@@ -143,17 +146,17 @@ class FileTransfers {
           const existing = parentFresh ? null : entry.rel.length ? await ends.to.stat(target) : top;
           if (entry.type === 'directory') {
             if (!existing) { fresh.add(entry.rel.join('\0')); if (kind !== 'download') plan.newDirs.push(target); }
-            else if (existing.type !== 'directory') throw new Error(`${target} 已存在且不是目录`);
+            else if (existing.type !== 'directory') throw new Error(tr('{0} 已存在且不是目录', target));
             continue;
           }
-          if (existing?.type === 'directory') throw new Error(`${target} 已存在且是目录`);
-          if (existing && !overwrite) throw new Error(`${target} 已存在：要覆盖请传 overwrite: true${kind !== 'download' ? '（覆盖前会在服务器上备份原文件，可以撤销）' : ''}`);
+          if (existing?.type === 'directory') throw new Error(tr('{0} 已存在且是目录', target));
+          if (existing && !overwrite) throw new Error(tr('{0} 已存在：要覆盖请传 overwrite: true{1}', target, kind !== 'download' ? tr('（覆盖前会在服务器上备份原文件，可以撤销）') : ''));
           files.push({ target, source: entry.source, size: entry.size, modified: entry.modified });
           await this.place(plan, ends, entry, target, existing);
         }
         plan.items.push({ ...item, files });
       }
-      if (!plan.files) throw new Error('没有可传的文件（符号链接和特殊文件会跳过）');
+      if (!plan.files) throw new Error(tr('没有可传的文件（符号链接和特殊文件会跳过）'));
       return this.seal(plan);
     } finally { ends.close(); }
   }
@@ -161,16 +164,16 @@ class FileTransfers {
   // sync: compare a directory on both sides by sha256, move only what differs; with delete_extra,
   // also delete what the other side has and this one does not. Refuses when it cannot compare.
   async planSync(kind, host, input) {
-    if (kind !== 'upload' && kind !== 'download') throw new Error('direction 应为 upload（本机 → 服务器）或 download（服务器 → 本机）');
+    if (kind !== 'upload' && kind !== 'download') throw new Error(tr('direction 应为 upload（本机 → 服务器）或 download（服务器 → 本机）'));
     const [item] = this.items(kind, [{ local: input.local, remote: input.remote }]);
     const deleteExtra = input.delete_extra === true;
     const ends = await this.ends(kind, host.id);
     try {
       const sourceTop = await ends.from.stat(item.source);
-      if (!sourceTop) throw new Error(`${item.source} 不存在`);
-      if (sourceTop.type !== 'directory') throw new Error('sync_files 只用于目录；单个文件用 upload_files / download_files');
+      if (!sourceTop) throw new Error(tr('{0} 不存在', item.source));
+      if (sourceTop.type !== 'directory') throw new Error(tr('sync_files 只用于目录；单个文件用 upload_files / download_files'));
       const targetTop = await ends.to.stat(item.target);
-      if (targetTop && targetTop.type !== 'directory') throw new Error(`${item.target} 已存在且不是目录`);
+      if (targetTop && targetTop.type !== 'directory') throw new Error(tr('{0} 已存在且不是目录', item.target));
       const ours = await scanTree(ends.from, item.source);
       const theirs = targetTop ? await scanTree(ends.to, item.target) : [];
       const key = entry => entry.rel.join('/');
@@ -182,7 +185,7 @@ class FileTransfers {
       let sums = new Map();
       if (same.length) {
         try { sums = await remoteSums((ends.target || ends.source).ssh, same.map(serverPath)); } catch {}
-        if (same.some(e => !sums.has(serverPath(e)))) throw new Error(`${host.name} 上没有 sha256sum（或读不了其中的文件），无法可靠判断哪些文件变了：改用 ${kind === 'upload' ? 'upload_files' : 'download_files'} 整体传`);
+        if (same.some(e => !sums.has(serverPath(e)))) throw new Error(tr('{0} 上没有 sha256sum（或读不了其中的文件），无法可靠判断哪些文件变了：改用 {1} 整体传', host.name, kind === 'upload' ? 'upload_files' : 'download_files'));
       }
       const plan = this.blank(kind, 'sync', host, null, { overwrite: true, deleteExtra, unchanged: 0, local: item.local, remote: item.remote });
       if (kind === 'upload' && !targetTop) plan.newDirs.push(...await missingParents(ends.to, path.posix.dirname(item.target)), item.target);
@@ -192,11 +195,11 @@ class FileTransfers {
         const target = ends.to.join(item.target, ...entry.rel), existing = theirsByKey.get(key(entry));
         if (entry.type === 'directory') {
           if (!existing) plan.newDirs.push(target);
-          else if (existing.type !== 'directory') throw new Error(`${target} 已存在且不是目录`);
+          else if (existing.type !== 'directory') throw new Error(tr('{0} 已存在且不是目录', target));
           continue;
         }
         if (entry.type !== 'file') continue;
-        if (existing && existing.type !== 'file') throw new Error(`${target} 已存在且不是文件`);
+        if (existing && existing.type !== 'file') throw new Error(tr('{0} 已存在且不是文件', target));
         if (existing && existing.size === entry.size && sums.get(serverPath(entry)) === await sha256(localPath(entry))) { plan.unchanged++; continue; }
         const file = { target, source: entry.source, size: entry.size, modified: entry.modified };
         plan.items.push({ source: entry.source, target, local: localPath(entry), remote: serverPath(entry), files: [file] });
@@ -210,7 +213,7 @@ class FileTransfers {
           const attrs = kind === 'upload' ? await call(ends.target.sftp, 'lstat', extra.source) : null;
           plan.deletes.push({ path: extra.source, size: extra.size, modified: extra.modified, ...(attrs ? { mode: attrs.mode & 0o7777, uid: attrs.uid, gid: attrs.gid } : {}) });
           // Deleting always needs the requester's word: on a server it is backed up, here it is final.
-          this.risk(plan, DELETE, extra.source);
+          this.risk(plan, tr(DELETE), extra.source);
           if (kind === 'upload') {
             const reason = riskOf('write_file', { path: extra.source, hostId: host.id }, plan.level);
             if (reason) this.risk(plan, reason, extra.source);
@@ -233,16 +236,16 @@ class FileTransfers {
   async place(plan, ends, entry, target, existing) {
     plan.files++;
     plan.bytes += entry.size;
-    if (plan.files > LIMITS.files) throw new Error(`一次最多 ${LIMITS.files} 个文件，请分批`);
-    if (plan.bytes > LIMITS.bytes) throw new Error('一次最多 20 GB，请分批');
+    if (plan.files > LIMITS.files) throw new Error(tr('一次最多 {0} 个文件，请分批', LIMITS.files));
+    if (plan.bytes > LIMITS.bytes) throw new Error(tr('一次最多 20 GB，请分批'));
     const toServer = plan.kind !== 'download', fromServer = plan.kind !== 'upload';
     if (existing) {
       const attrs = toServer ? await call(ends.target.sftp, 'lstat', target) : null;
       plan.overwrites.push({ path: target, size: existing.size, modified: existing.modified, ...(attrs ? { mode: attrs.mode & 0o7777, uid: attrs.uid, gid: attrs.gid } : {}) });
-      if (toServer) this.risk(plan, OVERWRITE, target);
+      if (toServer) this.risk(plan, tr(OVERWRITE), target);
     } else if (toServer) plan.newFiles.push({ path: target });
     if (toServer) { const reason = riskOf('write_file', { path: target, hostId: plan.hostId }, plan.level); if (reason) this.risk(plan, reason, target); }
-    if (fromServer && SECRET_FILES.some(pattern => pattern.test(entry.source))) this.risk(plan, SECRET, entry.source);
+    if (fromServer && SECRET_FILES.some(pattern => pattern.test(entry.source))) this.risk(plan, tr(SECRET), entry.source);
   }
 
   risk(plan, reason, where) {
@@ -258,21 +261,21 @@ class FileTransfers {
 
   // What the requester sees before deciding.
   approvalRequest(plan, host, source = null) {
-    const level = h => ({ standard: '标准', careful: '谨慎', strict: '严格' }[h.securityLevel || 'standard']);
+    const level = h => { const key = h.securityLevel || 'standard'; return getLanguage() === 'en' ? key : { standard: '标准', careful: '谨慎', strict: '严格' }[key]; };
     return {
       status: 'needs_approval',
       request_id: plan.requestId,
       host: { name: host.name, security_level: level(host) },
       ...(source ? { from_host: source.name } : {}),
-      direction: { upload: '本机 → 服务器', download: '服务器 → 本机', copy: `${source?.name} → ${host.name}` }[plan.kind] + (plan.mode === 'sync' ? '（同步）' : ''),
+      direction: { upload: tr('本机 → 服务器'), download: tr('服务器 → 本机'), copy: `${source?.name} → ${host.name}` }[plan.kind] + (plan.mode === 'sync' ? tr('（同步）') : ''),
       items: plan.items.slice(0, 20).map(i => itemView(plan, i)),
       files: plan.files, bytes: plan.bytes,
       ...(plan.mode === 'sync' ? { unchanged: plan.unchanged } : {}),
       risks: [...plan.risks.entries()].map(([risk, paths]) => ({ risk, paths })),
       ...(plan.overwrites.length ? { overwrites: plan.overwrites.slice(0, 20).map(o => ({ path: o.path, size: o.size })) } : {}),
       ...(plan.deletes.length ? { deletes: plan.deletes.slice(0, 20).map(d => ({ path: d.path, size: d.size })) } : {}),
-      undo: plan.kind === 'download' ? (plan.deletes.length ? '只读取服务器；本机多出的文件会被删除，不能撤销' : '只读取服务器，不改动它') : '可以撤销：覆盖或删除前先在服务器上备份原文件，undo_transfer 恢复原文件、删掉新放的',
-      next: '确认没问题就带上 approve: { request_id, reason } 再调用一次（参数不变）；拿不准就先问你的用户。参数或文件变了，这个 request_id 就失效。',
+      undo: plan.kind === 'download' ? (plan.deletes.length ? tr('只读取服务器；本机多出的文件会被删除，不能撤销') : tr('只读取服务器，不改动它')) : tr('可以撤销：覆盖或删除前先在服务器上备份原文件，undo_transfer 恢复原文件、删掉新放的'),
+      next: tr('确认没问题就带上 approve: { request_id, reason } 再调用一次（参数不变）；拿不准就先问你的用户。参数或文件变了，这个 request_id 就失效。'),
     };
   }
 
@@ -331,7 +334,7 @@ class FileTransfers {
       for (const original of pending) {
         signal.throwIfAborted();
         const now = await remote.stat(original.path);
-        if (!now || now.size !== original.size || now.modified !== original.modified) throw new Error(`${original.path} 在批准后被改过，已停止（这个文件还没动），请重新调用`);
+        if (!now || now.size !== original.size || now.modified !== original.modified) throw new Error(tr('{0} 在批准后被改过，已停止（这个文件还没动），请重新调用', original.path));
         const backup = path.posix.join(folder, String(record.backups.length));
         await pipeline(sftp.createReadStream(original.path), sftp.createWriteStream(backup, { flags: 'wx', mode: 0o600 }), { signal });
         record.backups.push({ path: original.path, backup });
@@ -388,7 +391,7 @@ class FileTransfers {
           if (conflict.type === 'directory' && conflict.existing.type === 'directory') return 'overwrite';   // merge
           if (done.has(conflict.target)) return 'skip';
           if (overwrites.has(conflict.target)) return 'overwrite';
-          throw new Error(`${conflict.target} 在传输期间出现了，已停止`);
+          throw new Error(tr('{0} 在传输期间出现了，已停止', conflict.target));
         },
         partialName: destination => `${destination}.opsyn-${record.id.slice(2, 10)}.part`,
         keepPartial: entry => entry.size >= RESUMABLE,
@@ -414,18 +417,18 @@ class FileTransfers {
     let method = 'sha256';
     for (const file of files) {
       const [a, b] = [read.get(file.source), written.get(file.target)];
-      if (a && b) { if (a !== b) throw new Error(`${file.target} 传完后校验不一致（sha256）`); continue; }
+      if (a && b) { if (a !== b) throw new Error(tr('{0} 传完后校验不一致（sha256）', file.target)); continue; }
       method = 'size';
       const now = await ends.to.stat(file.target);
-      if (!now || now.size !== file.size) throw new Error(`${file.target} 传完后大小不一致`);
+      if (!now || now.size !== file.size) throw new Error(tr('{0} 传完后大小不一致', file.target));
     }
     return method;
   }
 
   // Continue a transfer that stopped: the same call, already approved; files in place are skipped.
   resume(record) {
-    if (record.state === 'undone') throw new Error('这次传输已经撤销了，请重新发起');
-    if (!STOPPED.includes(record.state)) throw new Error(`这次传输${STATUS_TEXT[record.state] || record.state}，不需要继续`);
+    if (record.state === 'undone') throw new Error(tr('这次传输已经撤销了，请重新发起'));
+    if (!STOPPED.includes(record.state)) throw new Error(tr('这次传输{0}，不需要继续', statusText(record.state)));
     const doneFiles = record.items.flatMap(i => i.files).filter(f => record.done.includes(f.target));
     record.state = 'queued';
     delete record.error;
@@ -436,9 +439,9 @@ class FileTransfers {
 
   // ---- undo -----------------------------------------------------------------------------------------
   async undo(record) {
-    if (!writesServer(record)) throw new Error('下载不改动服务器，不需要撤销');
-    if (record.state === 'undone') throw new Error('这次传输已经撤销过了');
-    if (record.state === 'running' || record.state === 'queued') throw new Error('还在传输：先 cancel_transfer');
+    if (!writesServer(record)) throw new Error(tr('下载不改动服务器，不需要撤销'));
+    if (record.state === 'undone') throw new Error(tr('这次传输已经撤销过了'));
+    if (record.state === 'running' || record.state === 'queued') throw new Error(tr('还在传输：先 cancel_transfer'));
     const ssh = await this.connect(record.hostId);
     const report = { restored: [], removed: [], kept: [] };
     try {
@@ -452,7 +455,7 @@ class FileTransfers {
       for (const placed of record.newFiles) {
         const state = await unchanged(placed);
         if (state === null) continue;
-        if (!state) { report.kept.push({ path: placed.path, why: '之后被改过，没有删除' }); continue; }
+        if (!state) { report.kept.push({ path: placed.path, why: tr('之后被改过，没有删除') }); continue; }
         await call(sftp, 'unlink', placed.path);
         report.removed.push(placed.path);
       }
@@ -464,7 +467,7 @@ class FileTransfers {
         if (wasDeleted && !record.deleted.includes(target)) { await call(sftp, 'unlink', backup).catch(() => {}); continue; }   // never deleted
         const state = await unchanged(wasDeleted ? { path: target } : { path: target, after: original.after });
         if (wasDeleted ? state !== null : state === false) {
-          report.kept.push({ path: target, why: (wasDeleted ? '删除之后又有了同名文件' : '之后被改过') + '，没有恢复（原文件备份在 ' + backup + '）' });
+          report.kept.push({ path: target, why: (wasDeleted ? tr('删除之后又有了同名文件') : tr('之后被改过')) + tr('，没有恢复（原文件备份在 ') + backup + tr('）') });
           continue;
         }
         if (wasDeleted) await mkdirp(sftp, path.posix.dirname(target));
@@ -490,13 +493,13 @@ class FileTransfers {
   cancel(record) {
     if (record.state === 'queued') { record.state = 'cancelled'; this.changed(record); }
     else if (record.state === 'running') this.controllers.get(record.id)?.abort();
-    else throw new Error(`这次传输${STATUS_TEXT[record.state] || record.state}，不能取消`);
+    else throw new Error(tr('这次传输{0}，不能取消', statusText(record.state)));
   }
 
   // ---- reading --------------------------------------------------------------------------------------
   get(id) {
     const record = this.records.find(r => r.id === id);
-    if (!record) throw new Error('没有这次传输（transfer_id 来自 upload_files / download_files / sync_files / copy_between_hosts）');
+    if (!record) throw new Error(tr('没有这次传输（transfer_id 来自 upload_files / download_files / sync_files / copy_between_hosts）'));
     return record;
   }
 
@@ -505,7 +508,7 @@ class FileTransfers {
     return {
       transfer_id: record.id, kind: record.kind, ...(record.mode === 'sync' ? { mode: 'sync' } : {}),
       host, ...(record.sourceHostId ? { from_host: from } : {}),
-      status: record.state, status_text: STATUS_TEXT[record.state] || record.state,
+      status: record.state, status_text: statusText(record.state),
       by: record.by, items: record.items.slice(0, 20).map(i => itemView(record, i)),
       progress: record.progress,
       ...(record.mode === 'sync' ? { unchanged: record.unchanged, changed: record.files } : {}),
@@ -516,9 +519,9 @@ class FileTransfers {
       ...(record.error ? { error: record.error } : {}),
       ...(record.undo ? { undo: record.undo } : {}),
       ...(record.approval ? { approved: record.approval } : {}),
-      next: record.state === 'running' || record.state === 'queued' ? '把 watch.command 放到后台运行，先做你自己的事；它在传完或出错时结束'
-        : STOPPED.includes(record.state) ? `用 resume_transfer 从断开处接着传（已在位的 ${record.done.length} 个文件会跳过）${writesServer(record) ? '，或用 undo_transfer 还原' : ''}`
-        : record.state === 'completed' && writesServer(record) ? '需要还原就用 undo_transfer' : undefined,
+      next: record.state === 'running' || record.state === 'queued' ? tr('把 watch.command 放到后台运行，先做你自己的事；它在传完或出错时结束')
+        : STOPPED.includes(record.state) ? tr('用 resume_transfer 从断开处接着传（已在位的 {0} 个文件会跳过）{1}', record.done.length, writesServer(record) ? tr('，或用 undo_transfer 还原') : '')
+        : record.state === 'completed' && writesServer(record) ? tr('需要还原就用 undo_transfer') : undefined,
     };
   }
 
@@ -542,9 +545,9 @@ class FileTransfers {
 
   title(r) {
     const [host, from] = this.names([r.hostId, r.sourceHostId || r.hostId]);
-    const verb = r.mode === 'sync' ? '同步' : null;
-    if (r.kind === 'copy') return `从 ${from} 复制 ${r.files} 个文件到 ${host}`;
-    return r.kind === 'upload' ? `${verb || '上传'} ${r.files} 个文件到 ${host}` : `从 ${host} ${verb || '下载'} ${r.files} 个文件`;
+    const verb = r.mode === 'sync' ? tr('同步') : null;
+    if (r.kind === 'copy') return tr('从 {0} 复制 {1} 个文件到 {2}', from, r.files, host);
+    return r.kind === 'upload' ? tr('{0} {1} 个文件到 {2}', verb || tr('上传'), r.files, host) : tr('从 {0} {1} {2} 个文件', host, verb || tr('下载'), r.files);
   }
 
   activity() {
@@ -566,7 +569,7 @@ class FileTransfers {
     const name = first ? String(record.kind === 'download' ? first.remote : record.kind === 'copy' ? first.from : first.local).split(/[\\/]/).filter(Boolean).pop() : record.remote;
     return {
       transferId: record.id, hostId: record.hostId, direction: record.kind === 'download' ? 'download' : 'upload', by: record.by,
-      name: record.mode === 'sync' ? `${String(record.local).split(/[\\/]/).filter(Boolean).pop()}（同步）` : record.items.length > 1 ? `${name} 等 ${record.items.length} 项` : name,
+      name: record.mode === 'sync' ? tr('{0}（同步）', String(record.local).split(/[\\/]/).filter(Boolean).pop()) : record.items.length > 1 ? tr('{0} 等 {1} 项', name, record.items.length) : name,
       state: { queued: 'started', running: 'running', completed: 'done', undone: 'done', failed: 'failed' }[record.state] || 'cancelled',
       bytesDone: record.progress.bytes_done, bytesTotal: record.progress.bytes_total, filesDone: record.progress.files_done, filesTotal: record.progress.files_total,
       files: record.files, message: record.error || '',
@@ -589,9 +592,9 @@ function itemView(plan, item) {
 }
 
 function remotePath(value, field) {
-  if (typeof value !== 'string' || !value.startsWith('/') || value.includes('\0') || value.length > 4096) throw new Error(`${field} 必须是服务器上的绝对路径`);
+  if (typeof value !== 'string' || !value.startsWith('/') || value.includes('\0') || value.length > 4096) throw new Error(tr('{0} 必须是服务器上的绝对路径', field));
   const normalized = path.posix.normalize(value).replace(/\/+$/, '') || '/';
-  if (normalized === '/') throw new Error(`${field} 不能是 /`);
+  if (normalized === '/') throw new Error(tr('{0} 不能是 /', field));
   return normalized;
 }
 
@@ -601,7 +604,7 @@ async function missingParents(remote, directory) {
   for (let current = directory; current !== '/'; current = path.posix.dirname(current)) {
     const stat = await remote.stat(current);
     if (stat?.type === 'directory') break;
-    if (stat) throw new Error(`${current} 已存在且不是目录`);
+    if (stat) throw new Error(tr('{0} 已存在且不是目录', current));
     missing.unshift(current);
   }
   return missing;
@@ -633,7 +636,7 @@ function exec(ssh, command) {
     ssh.client.exec(command, (error, stream) => {
       if (error) return reject(error);
       let out = '';
-      const timer = setTimeout(() => { stream.close(); reject(new Error('校验超时')); }, 120000);
+      const timer = setTimeout(() => { stream.close(); reject(new Error(tr('校验超时'))); }, 120000);
       stream.on('data', chunk => { out += chunk; });
       stream.stderr.on('data', () => {});
       stream.on('close', () => { clearTimeout(timer); resolve(out); });

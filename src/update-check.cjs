@@ -2,6 +2,7 @@
 // tells the user; downloading is theirs to do from the release page (builds are not signed, so
 // installing silently in the background is not something we do). Sends no data about the user:
 // one anonymous GET with a generic User-Agent.
+const { tr } = require('./i18n.cjs');
 const REPO = 'areming/Opsyn';
 const API = `https://api.github.com/repos/${REPO}/releases/latest`;
 const PAGE = `https://github.com/${REPO}/releases/`;
@@ -38,7 +39,7 @@ async function checkForUpdate({ current, fetch, signal }) {
   try {
     const response = await fetch(API, { headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'Opsyn-update-check' }, signal: controller.signal });
     if (response.status === 404) return { current, latest: '', newer: false };   // nothing published yet
-    if (!response.ok) throw new Error(`GitHub 返回 ${response.status}`);
+    if (!response.ok) throw new Error(tr('GitHub 返回 {0}', response.status));
     const release = await response.json();
     const tag = String(release?.tag_name || '');
     if (release?.draft || release?.prerelease || !VERSION.test(tag)) return { current, latest: '', newer: false };
@@ -51,7 +52,7 @@ async function checkForUpdate({ current, fetch, signal }) {
       publishedAt: typeof release.published_at === 'string' ? release.published_at : '',
     };
   } catch (error) {
-    throw new Error(error.name === 'AbortError' ? '检查更新超时' : `检查更新失败：${error.message}`);
+    throw new Error(error.name === 'AbortError' ? tr('检查更新超时') : tr('检查更新失败：{0}', error.message));
   } finally {
     clearTimeout(timer);
   }

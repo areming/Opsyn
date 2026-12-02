@@ -1,6 +1,7 @@
 // Local side of the files page: list a folder on this computer for the two-pane view.
 // Read only — the local pane browses, picks and receives transfers; it never deletes or renames.
 // The empty path '' is the top level: the drives on Windows, '/' elsewhere.
+const { tr } = require('./i18n.cjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -35,14 +36,14 @@ async function listLocal(folder, { platform = process.platform } = {}) {
     if (platform !== 'win32') return listLocal('/', { platform });
     return { path: '', parent: null, crumbs: [], files: drives(platform).map(root => ({ name: root.slice(0, 2), path: root, directory: true, drive: true })) };
   }
-  if (typeof folder !== 'string' || !path.isAbsolute(folder)) throw new Error('本机路径必须是绝对路径');
+  if (typeof folder !== 'string' || !path.isAbsolute(folder)) throw new Error(tr('本机路径必须是绝对路径'));
   const resolved = path.resolve(folder);
   let entries;
   try { entries = await fs.promises.readdir(resolved, { withFileTypes: true }); }
   catch (error) {
-    if (error.code === 'ENOENT') throw new Error(`找不到文件夹：${resolved}`);
-    if (error.code === 'ENOTDIR') throw new Error(`不是文件夹：${resolved}`);
-    if (error.code === 'EPERM' || error.code === 'EACCES') throw new Error(`没有权限打开：${resolved}`);
+    if (error.code === 'ENOENT') throw new Error(tr('找不到文件夹：{0}', resolved));
+    if (error.code === 'ENOTDIR') throw new Error(tr('不是文件夹：{0}', resolved));
+    if (error.code === 'EPERM' || error.code === 'EACCES') throw new Error(tr('没有权限打开：{0}', resolved));
     throw error;
   }
   const files = [];
@@ -69,10 +70,10 @@ async function listLocal(folder, { platform = process.platform } = {}) {
 
 // A download target chosen in the local pane: must be an existing folder.
 function checkLocalFolder(folder) {
-  if (typeof folder !== 'string' || !path.isAbsolute(folder)) throw new Error('本机路径必须是绝对路径');
+  if (typeof folder !== 'string' || !path.isAbsolute(folder)) throw new Error(tr('本机路径必须是绝对路径'));
   let stats;
-  try { stats = fs.statSync(folder); } catch { throw new Error(`找不到文件夹：${folder}`); }
-  if (!stats.isDirectory()) throw new Error(`不是文件夹：${folder}`);
+  try { stats = fs.statSync(folder); } catch { throw new Error(tr('找不到文件夹：{0}', folder)); }
+  if (!stats.isDirectory()) throw new Error(tr('不是文件夹：{0}', folder));
   return path.resolve(folder);
 }
 

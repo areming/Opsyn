@@ -1,4 +1,5 @@
 // One observable output channel per host. It never accepts terminal input.
+const { tr } = require('./i18n.cjs');
 class AgentConsole {
   constructor({task,resources,redact,notify,save}) {
     this.task=task; this.resources=resources; this.redact=redact; this.notify=notify; this.save=save;
@@ -26,12 +27,12 @@ class AgentConsole {
       // Hold an unfinished line so a credential split across SSH packets is never published piecemeal.
       const last=pending[event.channel].lastIndexOf('\n');
       if(last>=0) { this.append(job.hostId,this.redact(pending[event.channel].slice(0,last+1))); pending[event.channel]=pending[event.channel].slice(last+1); }
-      if(pending[event.channel].length>65536) { pending[event.channel]=''; this.append(job.hostId,'\n[超长未换行输出已省略，请查看操作结果]\n'); }
+      if(pending[event.channel].length>65536) { pending[event.channel]=''; this.append(job.hostId,tr('\n[超长未换行输出已省略，请查看操作结果]\n')); }
     } else if(type==='end') {
       const pending=this.pending.get(job.id);
       if(pending) for(const text of Object.values(pending)) if(text) this.append(job.hostId,this.redact(text));
       this.pending.delete(job.id); row.activeJobs=Math.max(0,row.activeJobs-1); row.status=row.activeJobs?'running':job.status;
-      const label={completed:'已完成',failed:'失败',timeout:'超时',interrupted:'中断，远端状态待核对'}[job.status]||job.status;
+      const label={completed:tr('已完成'),failed:tr('失败'),timeout:tr('超时'),interrupted:tr('中断，远端状态待核对')}[job.status]||job.status;
       this.append(job.hostId,`\n\x1b[${job.status==='completed'?'32':'33'}m[${job.id.slice(0,8)} · ${label} · exit ${job.exitCode??'—'}]\x1b[0m\n`);
       this.flush(true);
     }

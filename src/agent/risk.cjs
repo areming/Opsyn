@@ -2,6 +2,7 @@
 // plan. This is an extra hard stop on top of the guard's invariants, never a replacement.
 // A false positive costs one click; a false negative can cost a server, so patterns are broad.
 const { createHash } = require('node:crypto');
+const { tr, N_ } = require('../i18n.cjs');
 
 // Cleaning up its own scratch files in /tmp is routine and needs no click.
 const TMP_CLEANUP = /^\s*rm\s+-[a-zA-Z]+(?:\s+\/tmp\/(?!\.\.)[^\s;&|*`$()<>]+)+\s*$/;
@@ -32,45 +33,45 @@ function changesFirewall(command) {
 }
 
 const COMMAND_RULES = [
-  [/\brm\s+(?:-[a-zA-Z]*[rRf]|--recursive|--force)/, '删除文件或目录'],
-  [/\b(?:shred|wipefs|mkfs(?:\.\w+)?|fdisk|sfdisk|parted|lvremove|vgremove|pvremove)\b/, '改动磁盘或文件系统'],
-  [/\bdd\b[^|;&]*\bof=/, '直接写入设备或文件'],
-  [/>\s*\/dev\/(?:sd|nvme|vd|xvd|hd|mmcblk)/, '直接写入磁盘设备'],
-  [/\b(?:shutdown|reboot|poweroff|halt)\b|\binit\s+[06]\b|systemctl\s+(?:reboot|poweroff|halt|kexec)/, '重启或关闭机器'],
-  [/\bsystemctl\s+(?:[\w-]+\s+)*(?:stop|restart|disable|mask|kill|isolate)\b/, '停止、重启或禁用服务'],
-  [/\bservice\s+\S+\s+(?:stop|restart)\b/, '停止或重启服务'],
-  [/\b(?:kill|pkill|killall)\b/, '结束进程'],
-  [/\bdocker(?:-compose|\s+compose)?\s+(?:[\w-]+\s+)*(?:rm|rmi|kill|stop|restart|down|prune)\b/, '停止或删除容器、镜像、卷'],
-  [/\b(?:kubectl|helm)\s+(?:[\w-]+\s+)*(?:delete|uninstall|drain|scale)\b/, '删除或缩容集群资源'],
-  [/\b(?:drop\s+(?:database|schema|table|user)|truncate\s+(?:table\s+)?\w|delete\s+from\s+\w)/i, '删除数据库数据'],
-  [/\b(?:flushall|flushdb)\b/i, '清空缓存数据'],
-  [{ test: changesFirewall }, '改动防火墙'],
-  [/(?:^|[;&|(]\s*|\bsudo\s+(?:-\S+\s+)*)(?:useradd|userdel|usermod|groupdel|passwd|chpasswd|visudo)\b/, '改动系统账户或权限'],
+  [/\brm\s+(?:-[a-zA-Z]*[rRf]|--recursive|--force)/, N_('删除文件或目录')],
+  [/\b(?:shred|wipefs|mkfs(?:\.\w+)?|fdisk|sfdisk|parted|lvremove|vgremove|pvremove)\b/, N_('改动磁盘或文件系统')],
+  [/\bdd\b[^|;&]*\bof=/, N_('直接写入设备或文件')],
+  [/>\s*\/dev\/(?:sd|nvme|vd|xvd|hd|mmcblk)/, N_('直接写入磁盘设备')],
+  [/\b(?:shutdown|reboot|poweroff|halt)\b|\binit\s+[06]\b|systemctl\s+(?:reboot|poweroff|halt|kexec)/, N_('重启或关闭机器')],
+  [/\bsystemctl\s+(?:[\w-]+\s+)*(?:stop|restart|disable|mask|kill|isolate)\b/, N_('停止、重启或禁用服务')],
+  [/\bservice\s+\S+\s+(?:stop|restart)\b/, N_('停止或重启服务')],
+  [/\b(?:kill|pkill|killall)\b/, N_('结束进程')],
+  [/\bdocker(?:-compose|\s+compose)?\s+(?:[\w-]+\s+)*(?:rm|rmi|kill|stop|restart|down|prune)\b/, N_('停止或删除容器、镜像、卷')],
+  [/\b(?:kubectl|helm)\s+(?:[\w-]+\s+)*(?:delete|uninstall|drain|scale)\b/, N_('删除或缩容集群资源')],
+  [/\b(?:drop\s+(?:database|schema|table|user)|truncate\s+(?:table\s+)?\w|delete\s+from\s+\w)/i, N_('删除数据库数据')],
+  [/\b(?:flushall|flushdb)\b/i, N_('清空缓存数据')],
+  [{ test: changesFirewall }, N_('改动防火墙')],
+  [/(?:^|[;&|(]\s*|\bsudo\s+(?:-\S+\s+)*)(?:useradd|userdel|usermod|groupdel|passwd|chpasswd|visudo)\b/, N_('改动系统账户或权限')],
   // Writing (not reading) login, permission or mount configuration.
-  [/(?:>>?|\btee\b|\bsed\s+(?:-\S+\s+)*-i|\b(?:cp|mv|rm|ln|install|truncate|chmod|chown)\b)[^;&|]*(?:sshd_config|authorized_keys|\/etc\/sudoers|\/etc\/shadow|\/etc\/passwd|\/etc\/fstab)/, '改动登录、权限或挂载配置'],
-  [/\b(?:apt|apt-get|yum|dnf|zypper|apk|pacman|snap)\s+(?:[\w-]+\s+)*(?:remove|purge|autoremove|erase|del|-R\w*)\b/, '卸载软件'],
-  [/\b(?:chmod|chown|chgrp)\s+(?:-\w*R|--recursive)/, '批量改动权限或属主'],
-  [/\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/, '下载脚本并直接执行'],
-  [/\bgit\s+(?:reset\s+--hard|clean\s+-\w*f|push\s+[^;&|]*(?:--force|-f\b))/, '丢弃或强制覆盖代码'],
-  [/\bcrontab\s+-r\b/, '清空定时任务'],
+  [/(?:>>?|\btee\b|\bsed\s+(?:-\S+\s+)*-i|\b(?:cp|mv|rm|ln|install|truncate|chmod|chown)\b)[^;&|]*(?:sshd_config|authorized_keys|\/etc\/sudoers|\/etc\/shadow|\/etc\/passwd|\/etc\/fstab)/, N_('改动登录、权限或挂载配置')],
+  [/\b(?:apt|apt-get|yum|dnf|zypper|apk|pacman|snap)\s+(?:[\w-]+\s+)*(?:remove|purge|autoremove|erase|del|-R\w*)\b/, N_('卸载软件')],
+  [/\b(?:chmod|chown|chgrp)\s+(?:-\w*R|--recursive)/, N_('批量改动权限或属主')],
+  [/\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/, N_('下载脚本并直接执行')],
+  [/\bgit\s+(?:reset\s+--hard|clean\s+-\w*f|push\s+[^;&|]*(?:--force|-f\b))/, N_('丢弃或强制覆盖代码')],
+  [/\bcrontab\s+-r\b/, N_('清空定时任务')],
 ];
 
 const SENSITIVE_FILES = [
-  [/(?:^|\/)(?:sshd_config|authorized_keys)$|^\/etc\/ssh\//, '改动 SSH 登录配置'],
-  [/^\/etc\/(?:sudoers(?:\.d\/.*)?|shadow|passwd|group|gshadow)$/, '改动系统账户或权限'],
-  [/^\/etc\/(?:fstab|crypttab)$/, '改动磁盘挂载'],
-  [/^\/etc\/(?:iptables|nftables|ufw|firewalld)\b|^\/etc\/nftables\.conf$/, '改动防火墙'],
-  [/^\/boot\//, '改动启动配置'],
+  [/(?:^|\/)(?:sshd_config|authorized_keys)$|^\/etc\/ssh\//, N_('改动 SSH 登录配置')],
+  [/^\/etc\/(?:sudoers(?:\.d\/.*)?|shadow|passwd|group|gshadow)$/, N_('改动系统账户或权限')],
+  [/^\/etc\/(?:fstab|crypttab)$/, N_('改动磁盘挂载')],
+  [/^\/etc\/(?:iptables|nftables|ufw|firewalld)\b|^\/etc\/nftables\.conf$/, N_('改动防火墙')],
+  [/^\/boot\//, N_('改动启动配置')],
 ];
 
 // ---- security levels ------------------------------------------------------------------
 // A host is 标准 (the rules above only), 谨慎 or 严格. The two stricter levels add rules the user
 // chooses in Settings. They only ever add confirmations: the rules above apply at every level.
-const LEVELS = { standard: '标准', careful: '谨慎', strict: '严格' };
+const LEVELS = { standard: N_('标准'), careful: N_('谨慎'), strict: N_('严格') };
 const WRITES = String.raw`(?:>>?|\btee\b|\bsed\s+(?:-\S+\s+)*-i|\b(?:cp|mv|ln|install|truncate|chmod|chown|rm)\b)[^;&|\n]*`;
 const EXTRA_RULES = {
   install: {
-    label: '安装软件或拉取镜像',
+    label: N_('安装软件或拉取镜像'),
     run: [
       /\b(?:apt|apt-get|aptitude|yum|dnf|zypper|apk|pacman|snap|brew)\s+(?:-\S+\s+)*(?:install|add|reinstall|-S\w*)\b/,
       /\b(?:dpkg\s+(?:-\S+\s+)*-i|rpm\s+(?:-\S+\s+)*-[iU]\w*)\b/,
@@ -81,21 +82,21 @@ const EXTRA_RULES = {
     ],
   },
   enable: {
-    label: '新建服务或设为开机自启',
+    label: N_('新建服务或设为开机自启'),
     run: [/\bsystemctl\s+(?:[\w-]+\s+)*(?:enable|unmask|link|reenable|preset)\b/, /\bupdate-rc\.d\b|\bchkconfig\s+\S+\s+on\b/, new RegExp(WRITES + String.raw`\/(?:etc|lib|usr\/lib)\/systemd\/system\/`)],
     file: [/^\/(?:etc|lib|usr\/lib)\/systemd\/system\//, /^\/etc\/init\.d\//],
   },
   cron: {
-    label: '添加或修改定时任务',
+    label: N_('添加或修改定时任务'),
     run: [/\bcrontab\b(?!\s+-l\b)/, /\bsystemd-run\b[^;&|\n]*--on-/, new RegExp(WRITES + String.raw`\/(?:etc\/cron|var\/spool\/cron)`)],
     file: [/^\/etc\/cron|^\/var\/spool\/cron\//, /^\/etc\/anacrontab$/],
   },
   config: {
-    label: '改动 /etc 下的配置',
+    label: N_('改动 /etc 下的配置'),
     run: [new RegExp(WRITES + String.raw`(?:^|[\s'"=])\/etc\/`)],
     file: [/^\/etc\//],
   },
-  any: { label: '执行命令、写文件或上传', all: true },
+  any: { label: N_('执行命令、写文件或上传'), all: true },
 };
 const DEFAULT_LEVELS = { careful: ['install', 'enable', 'cron'], strict: ['install', 'enable', 'cron', 'config'] };
 
@@ -106,17 +107,17 @@ function levelRules(level, levels = DEFAULT_LEVELS) {
   return chosen.filter(name => Object.hasOwn(EXTRA_RULES, name));
 }
 
-// Returns a short Chinese reason when the action needs approval, otherwise null.
+// Returns a short reason (in the interface language; the tables stay Chinese as keys) when the action needs approval, otherwise null.
 // `extra`: { level, rules } of the host, from levelRules().
 function riskOf(name, args, extra = null) {
   if (name === 'run') {
     const command = String(args.command || '');
     const tmpCleanup = TMP_CLEANUP.test(command) && !/\/\.\.(?:\/|\s|$)/.test(command);
-    if (!tmpCleanup) for (const [pattern, reason] of COMMAND_RULES) if (pattern.test(command)) return reason;
+    if (!tmpCleanup) for (const [pattern, reason] of COMMAND_RULES) if (pattern.test(command)) return tr(reason);
   }
   if (name === 'write_file') {
     const path = String(args.path || '');
-    for (const [pattern, reason] of SENSITIVE_FILES) if (pattern.test(path)) return reason;
+    for (const [pattern, reason] of SENSITIVE_FILES) if (pattern.test(path)) return tr(reason);
   }
   if (!extra?.rules?.length || !['run', 'write_file', 'upload'].includes(name)) return null;
   const level = LEVELS[extra.level] || '';
@@ -124,7 +125,7 @@ function riskOf(name, args, extra = null) {
     const hit = rule.all
       || (name === 'run' && rule.run?.some(p => p.test(String(args.command || ''))))
       || (name === 'write_file' && rule.file?.some(p => p.test(String(args.path || ''))));
-    if (hit) return `${rule.label}（${level}主机）`;
+    if (hit) return tr('{0}（{1}主机）', tr(rule.label), tr(level));
   }
   return null;
 }

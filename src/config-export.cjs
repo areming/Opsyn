@@ -10,6 +10,7 @@
 //     payload. Without it there are no secrets in the file at all.
 // Never exported: host-key fingerprints (a file is not a trusted source for them: first connection on
 // the new computer asks as usual), private key contents (only the path), conversations, cached facts.
+const { tr, N_ } = require('./i18n.cjs');
 const crypto = require('node:crypto');
 
 const MAGIC = 'OPSYN-EXPORT/2';
@@ -29,7 +30,7 @@ const HOST_FIELDS = ['name', 'address', 'port', 'username', 'group', 'tags', 'au
 const SETTING_KEYS = ['theme', 'palette', 'terminalFontSize', 'terminalFont', 'terminalHighlights', 'terminalLayout', 'hostView', 'closeToTray', 'updateCheck'];
 const PARTS = ['hosts', 'channels', 'quickTasks', 'security', 'settings'];
 
-const BROKEN = '这不是 Opsyn 导出的文件，或文件已被修改，无法导入';
+const BROKEN = N_('这不是 Opsyn 导出的文件，或文件已被修改，无法导入');   // tr() when thrown
 
 function gcm(key, plain, aad) {
   const iv = crypto.randomBytes(12);
@@ -98,7 +99,7 @@ function planImport(hosts, ids, existing) {
 function buildExport(parts, { secrets, exportPassword, now = new Date() } = {}) {
   const payload = { format: FORMAT, version: 2, exportedAt: now.toISOString() };
   if (parts.hosts?.length) {
-    if (parts.hosts.length > MAX_HOSTS) throw new Error(`一次最多导出 ${MAX_HOSTS} 台主机`);
+    if (parts.hosts.length > MAX_HOSTS) throw new Error(tr('一次最多导出 {0} 台主机', MAX_HOSTS));
     payload.hosts = parts.hosts.map(portableHost);
   }
   if (parts.channels?.list?.length) {
@@ -108,9 +109,9 @@ function buildExport(parts, { secrets, exportPassword, now = new Date() } = {}) 
   if (Array.isArray(parts.quickTasks)) payload.quickTasks = parts.quickTasks;
   if (parts.security) payload.security = parts.security;
   if (parts.settings) payload.settings = pick(parts.settings, SETTING_KEYS);
-  if (!PARTS.some(part => payload[part] !== undefined)) throw new Error('没有选择要导出的内容');
+  if (!PARTS.some(part => payload[part] !== undefined)) throw new Error(tr('没有选择要导出的内容'));
   if (exportPassword) {
-    if (String(exportPassword).length < MIN_PASSWORD) throw new Error(`导出密码至少 ${MIN_PASSWORD} 位`);
+    if (String(exportPassword).length < MIN_PASSWORD) throw new Error(tr('导出密码至少 {0} 位', MIN_PASSWORD));
     const box = { hosts: {}, channels: {} };
     for (const [id, value] of secrets?.hosts || []) if (typeof value === 'string' && value && payload.hosts?.some(h => h.id === id)) box.hosts[id] = value;
     for (const [id, value] of secrets?.channels || []) if (typeof value === 'string' && value && payload.channels?.list.some(c => c.id === id)) box.channels[id] = value;
@@ -132,15 +133,15 @@ const list = value => (Array.isArray(value) ? value : []);
  * (absent parts are null) or throws BROKEN. Values are only shaped here; each store validates on import.
  */
 function readExport(text) {
-  if (typeof text !== 'string' || text.length > MAX_FILE) throw new Error(BROKEN);
+  if (typeof text !== 'string' || text.length > MAX_FILE) throw new Error(tr(BROKEN));
   const [head, ...rest] = text.replace(/\r/g, '').split('\n');
   const magic = head.trim();
-  if (magic !== MAGIC && magic !== MAGIC_TERMLO && magic !== MAGIC_V1) throw new Error(BROKEN);
+  if (magic !== MAGIC && magic !== MAGIC_TERMLO && magic !== MAGIC_V1) throw new Error(tr(BROKEN));
   let payload;
   try { payload = JSON.parse(ungcm(SEAL_KEY, Buffer.from(rest.join('').trim(), 'base64'), magic).toString('utf8')); }
-  catch { throw new Error(BROKEN); }
+  catch { throw new Error(tr(BROKEN)); }
   const known = (magic === MAGIC && payload?.format === FORMAT && payload.version === 2) || (magic === MAGIC_TERMLO && payload?.format === FORMAT_TERMLO && payload.version === 2) || (magic === MAGIC_V1 && payload?.format === 'termlo-hosts' && payload.version === 1);
-  if (!known || list(payload.hosts).length > MAX_HOSTS) throw new Error(BROKEN);
+  if (!known || list(payload.hosts).length > MAX_HOSTS) throw new Error(tr(BROKEN));
   const hosts = list(payload.hosts).filter(h => h && typeof h === 'object' && typeof h.id === 'string').map(h => ({ id: h.id.slice(0, 100), ...pick(h, HOST_FIELDS) }));
   const ch = payload.channels;
   const channels = ch && Array.isArray(ch.list) ? {
@@ -166,10 +167,10 @@ function unlockSecrets(secrets, exportPassword, magic = MAGIC) {
   const out = { hosts: new Map(), channels: new Map() };
   if (!secrets) return out;
   // Only parameters Opsyn itself writes; a file can't make import burn CPU or memory.
-  if (secrets.N !== SCRYPT.N || secrets.r !== SCRYPT.r || secrets.p !== SCRYPT.p) throw new Error(BROKEN);
+  if (secrets.N !== SCRYPT.N || secrets.r !== SCRYPT.r || secrets.p !== SCRYPT.p) throw new Error(tr(BROKEN));
   let plain;
   try { plain = JSON.parse(ungcm(passwordKey(exportPassword ?? '', Buffer.from(secrets.salt, 'base64')), Buffer.from(secrets.box, 'base64'), magic).toString('utf8')); }
-  catch { throw new Error('导出密码不对'); }
+  catch { throw new Error(tr('导出密码不对')); }
   const fill = (map, object) => { for (const [id, value] of Object.entries(object || {})) if (typeof value === 'string') map.set(id, value); };
   if (magic === MAGIC_V1) fill(out.hosts, plain);   // v1: { hostId: password }
   else { fill(out.hosts, plain.hosts); fill(out.channels, plain.channels); }

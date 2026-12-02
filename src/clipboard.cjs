@@ -1,7 +1,8 @@
+const { tr, N_ } = require('./i18n.cjs');
 const MAX_CLIPBOARD_TEXT = 256 * 1024;
 function validateText(text) {
-  if (typeof text !== 'string') throw new Error('剪贴板内容必须是文本');
-  if (text.length > MAX_CLIPBOARD_TEXT) throw new Error('文本超过 26 万字符，请分段复制粘贴');
+  if (typeof text !== 'string') throw new Error(tr('剪贴板内容必须是文本'));
+  if (text.length > MAX_CLIPBOARD_TEXT) throw new Error(tr('文本超过 26 万字符，请分段复制粘贴'));
   return text;
 }
 function preparePaste(value, trimFinalNewline = false) {
@@ -16,7 +17,7 @@ function preparePaste(value, trimFinalNewline = false) {
 // Another program (a clipboard manager, a remote-desktop session) can hold the system clipboard
 // open; a write then fails silently and the user pastes something old. Read it back, retry a few
 // times, and say so if it still did not take.
-const BUSY = '剪贴板正被其他程序占用，没有复制成功，请稍后再试';
+const BUSY = N_('剪贴板正被其他程序占用，没有复制成功，请稍后再试');   // tr() when thrown
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function writeVerified(clipboard, value, { tries = 5, wait = 60 } = {}) {
   const text = validateText(value);
@@ -27,7 +28,7 @@ async function writeVerified(clipboard, value, { tries = 5, wait = 60 } = {}) {
     } catch {}
     if (i < tries - 1) await pause(wait);
   }
-  throw new Error(BUSY);
+  throw new Error(tr(BUSY));
 }
 async function readRetrying(clipboard, { tries = 3, wait = 60 } = {}) {
   let error;

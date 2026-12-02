@@ -141,7 +141,7 @@ export async function importConfig(app, { onDone } = {}) {
       onDone?.();
       return;
     } catch (error) {
-      if (/导出密码不对/.test(error.message)) { toast(tr('导出密码不对，再试一次，或留空只导入其余内容'), { tone: 'warning' }); password = ''; continue; }
+      if (/导出密码不对|Wrong export password/.test(error.message)) { toast(tr('导出密码不对，再试一次，或留空只导入其余内容'), { tone: 'warning' }); password = ''; continue; }
       return fail(error);
     }
   }
