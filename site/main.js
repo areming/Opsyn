@@ -10,36 +10,28 @@
     'nav.safety': 'Safety',
     'nav.download': 'Download',
     repo: 'GitHub repository',
-    'hero.eyebrow': 'SSH client · server assistant · MCP',
-    'hero.title': 'The ops collaborator<br>for you and your agents.',
+    'hero.line': 'Ops partner for you &amp; agents',
+    'hero.title': 'The ops partner<br>for you and your agents.',
+    'hero.star': 'Star on GitHub',
+    'star.aria': 'Star Opsyn on GitHub',
+    'film.replay': 'Play again',
+    'trust.label': 'Highlights',
+    'trust.1': 'Open source · MIT',
+    'trust.2': 'No account, no cloud',
+    'trust.3': 'Keys stay on your machine',
+    'trust.4': 'Works with Claude Code, Codex, Cursor and more',
+    'dl.star': 'Opsyn is open source. If it saved you time, a star on GitHub helps more people find it.',
+    'thanks.text': 'Your download has started. If you like it, give it a star on GitHub.',
+    close: 'Close',
     'hero.lede': 'An SSH terminal and file manager with a server assistant that plays by the rules. Say what you need: it checks the server, does the work and verifies it. It speaks up when it disagrees, asks before anything risky, and keeps your keys on your machine.',
     'hero.download': 'Download',
     'hero.source': 'View source',
     'hero.meta': 'Windows · macOS coming soon · Free · Chinese interface',
     'dl.soon': 'Coming soon',
     'f1.title': 'Ask right in the terminal',
-    'f1.body': 'Type <code># a question</code> at the prompt and press Enter. The assistant looks around and acts in that same terminal, and writes its answer there. Esc hands the prompt back.',
-    'f1.p1': 'Tabs; one, two or four panes',
-    'f1.p2': 'Prompts, paths, IPs and errors highlighted',
-    'f1.p3': 'Live load of the host along the bottom',
     'f2.title': 'Check, act, verify',
-    'f2.body': 'Describe the job. It inspects the server, makes the change, then verifies each goal for you. Deleting data, restarting services or touching the firewall stops first and shows the exact command; nothing runs until you allow it.',
-    'f2.p1': 'Edited files are backed up and can be undone',
-    'f2.p2': 'Say “clean up” to remove what the work left behind',
-    'f2.p3': 'Any OpenAI-compatible API, with a fallback when rate-limited',
     'f3.title': 'Hand it to Claude Code, Codex and other agents',
     'f3.body': 'Your agent knows the project; Opsyn knows the servers. Connected over MCP, one piece of work is one conversation: Opsyn inspects, runs and verifies on its own, and raises it first when the facts don’t match or a request looks risky.',
-    'demo.label': 'Example conversation',
-    'demo.note': 'Example: Claude Code hands an upgrade to Opsyn over MCP',
-    'demo.1': 'Upgrade the app on web-02 to 1.8.3 and make sure the service is healthy afterwards.',
-    'demo.concern': 'Concern',
-    'demo.2': 'Looked at web-02 first: the disk is 94% full and the new release needs 400 MB to unpack. Suggest trimming <code>/var/log/journal</code> to 500 MB first, which frees 5 GB.',
-    'demo.3': 'Agreed. Clear the logs, then upgrade.',
-    'demo.wait': 'Waiting for Claude Code',
-    'demo.4': 'Restart the app to load the new version (stops / restarts a service):',
-    'demo.5': 'Inside the maintenance window. Allowed.',
-    'demo.done': 'Done',
-    'demo.6': 'app 1.8.3 is running and <code>/health</code> returns 200; disk at 61%.',
     'f3.a.t': 'One command to connect',
     'f3.a.b': 'Settings → MCP: turn it on, copy the link or an install command. Listens on this machine only and needs a token.',
     'f3.a.h': 'Codex, Gemini CLI, Cursor, VS Code and Windsurf work too: <a href="https://github.com/areming/Opsyn/blob/main/docs/mcp.md">setup for each</a>',
@@ -48,7 +40,10 @@
     'f3.c.t': 'Passwords never pass through it',
     'f3.c.b': 'Agents can add hosts, pull more machines in and move files. Entering a password and confirming a server’s fingerprint the first time are yours alone, inside Opsyn.',
     copy: 'Copy command',
-    'more.title': 'And the everyday things',
+    'more.title': 'Handy every day',
+    'f1.short': 'Type <code># a sentence</code> on the command line and press Enter: the assistant looks and acts right in that terminal. Esc gives the prompt back.',
+    'f2.short': 'It checks, acts and verifies item by item. Risky steps show the exact command and wait for your OK; changed files can be undone.',
+    'shots.note': 'The film above is rebuilt from the app’s interface; these three are app screenshots.',
     'more.1.t': 'Hosts',
     'more.1.b': 'Grouped, with live CPU, memory, disk and network on online hosts. Passwords, keys, multi-hop jump hosts, import from <code>~/.ssh/config</code>.',
     'more.2.t': 'Files',
@@ -81,10 +76,8 @@
     'alt.hosts': 'Hosts page: grouped host cards, online hosts showing live CPU, memory, disk and network',
     'alt.ask': 'Typing “# the disk is almost full” in the terminal; the assistant finds the logs taking the space and offers a fix',
     'alt.approval': 'The assistant found an old process holding the port and asks before stopping it and restarting the service',
-    'alt.result': 'After approval the assistant finishes the fix and both checks pass',
-    'alt.delegated': 'An upgrade started by Claude Code, waiting for Claude Code to decide before restarting the service',
     'alt.split': 'Four terminal panes, one host each',
-    title: 'Opsyn · The ops collaborator for you and your agents',
+    title: 'Opsyn · The ops partner for you and your agents',
   };
 
   // ── Installers ──────────────────────────────────────
@@ -107,6 +100,26 @@
   }]));
   const zhTitle = document.title;
   const toggle = document.querySelector('[data-lang-toggle]');
+
+  // ── Light / dark ────────────────────────────────────
+  // Follows the system until the button is used; the choice is remembered.
+  const themeBtn = document.querySelector('[data-theme-toggle]');
+  const sysLight = matchMedia('(prefers-color-scheme: light)');
+  const isLight = () => (document.documentElement.dataset.theme || (sysLight.matches ? 'light' : 'dark')) === 'light';
+  function themeLabel() {
+    const en = document.documentElement.lang === 'en';
+    const label = isLight() ? (en ? 'Switch to dark' : '切换到暗色') : (en ? 'Switch to light' : '切换到亮色');
+    themeBtn.setAttribute('aria-label', label); themeBtn.title = label;
+    for (const meta of document.querySelectorAll('meta[name="theme-color"]')) meta.content = isLight() ? '#eef2f6' : '#0f131a';
+  }
+  themeBtn.addEventListener('click', () => {
+    const next = isLight() ? 'dark' : 'light';
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem('opsyn-theme', next); } catch {}
+    themeLabel();
+  });
+  sysLight.addEventListener('change', themeLabel);
+  themeLabel();
   let lang = 'zh';
   let release = null;
 
@@ -123,9 +136,11 @@
       if (n.dataset.i18nTitle) n.setAttribute('title', en ? EN[n.dataset.i18nTitle] ?? o.title : o.title);
     }
     toggle.textContent = en ? '中文' : 'EN';
+    themeLabel();
     toggle.setAttribute('aria-label', en ? '切换到中文' : 'Switch to English');
     toggle.title = toggle.getAttribute('aria-label');
     showRelease();
+    document.dispatchEvent(new CustomEvent('opsyn:lang'));
   }
 
   toggle.addEventListener('click', () => {
@@ -185,6 +200,80 @@
     .catch(() => {});
   if (platform !== 'win') document.querySelector('[data-download="auto"]').href = '#download';
 
+  // ── Stars: the live count next to every Star link; thanks after a download ──
+  fetch(`https://api.github.com/repos/${REPO}`, { headers: { Accept: 'application/vnd.github+json' } })
+    .then(r => (r.ok ? r.json() : null))
+    .then(data => {
+      const n = data?.stargazers_count;
+      if (typeof n !== 'number' || n < 10) return;   // a tiny count reads as a reason not to
+      const text = n >= 1000 ? `${(n / 1000).toFixed(1).replace(/.0$/, '')}k` : String(n);
+      for (const el of document.querySelectorAll('[data-star-count]')) { el.textContent = text; el.hidden = false; }
+    })
+    .catch(() => {});
+
+  const thanks = document.querySelector('[data-thanks]');
+  let thanksTimer = 0;
+  document.addEventListener('click', event => {
+    const dl = event.target.closest('[data-download]');
+    if (dl && !dl.classList.contains('soon') && /releases|.exe|.dmg/.test(dl.getAttribute('href') || '')) {
+      thanks.hidden = false;
+      clearTimeout(thanksTimer);
+      thanksTimer = setTimeout(() => { thanks.hidden = true; }, 12000);
+    }
+    if (event.target.closest('[data-thanks-close]')) thanks.hidden = true;
+  });
+
+  // ── Dot field behind the hero: server nodes, a few of them lighting up ──
+  const dots = document.querySelector('[data-dots]');
+  if (dots) {
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const ctx = dots.getContext('2d');
+    const GAP = 28;
+    let cols = 0, rows = 0, lit = [], base = '', accent = '', running = false, raf = 0;
+    const colors = () => {
+      const cs = getComputedStyle(document.documentElement);
+      base = cs.getPropertyValue('--line-strong').trim();
+      accent = cs.getPropertyValue('--accent').trim();
+    };
+    const size = () => {
+      const dpr = Math.min(2, devicePixelRatio || 1);
+      const { width, height } = dots.getBoundingClientRect();
+      dots.width = width * dpr; dots.height = height * dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      cols = Math.ceil(width / GAP) + 1; rows = Math.ceil(height / GAP) + 1;
+    };
+    const draw = t => {
+      ctx.clearRect(0, 0, dots.width, dots.height);
+      ctx.fillStyle = base;
+      ctx.globalAlpha = 0.55;
+      for (let y = 0; y < rows; y++) for (let x = 0; x < cols; x++) ctx.fillRect(x * GAP + 13, y * GAP + 13, 1.5, 1.5);
+      ctx.fillStyle = accent;
+      lit = lit.filter(d => t - d.t0 < d.life);
+      for (const d of lit) {
+        const k = (t - d.t0) / d.life, a = Math.sin(Math.PI * k);
+        ctx.globalAlpha = a * 0.9;
+        ctx.beginPath(); ctx.arc(d.x * GAP + 13.75, d.y * GAP + 13.75, 1.6 + a * 1.4, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = a * 0.18;
+        ctx.beginPath(); ctx.arc(d.x * GAP + 13.75, d.y * GAP + 13.75, 6 + a * 4, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    };
+    const loop = t => {
+      if (lit.length < 14 && Math.random() < 0.08) lit.push({ x: Math.floor(Math.random() * cols), y: Math.floor(Math.random() * rows), t0: t, life: 1800 + Math.random() * 2400 });
+      draw(t);
+      raf = running ? requestAnimationFrame(loop) : 0;
+    };
+    const start = () => { if (reduce || running) return; running = true; raf = requestAnimationFrame(loop); };
+    const stop = () => { running = false; cancelAnimationFrame(raf); raf = 0; };
+    colors(); size(); draw(0);
+    new ResizeObserver(() => { size(); draw(performance.now()); }).observe(dots);
+    // Palette or light/dark changes recolour the field.
+    new MutationObserver(() => { colors(); if (!running) draw(performance.now()); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-palette', 'data-theme'] });
+    matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { colors(); draw(performance.now()); });
+    new IntersectionObserver(([e]) => (e.isIntersecting && !document.hidden ? start() : stop())).observe(dots);
+    document.addEventListener('visibilitychange', () => (document.hidden ? stop() : start()));
+  }
+
   // ── Copy ────────────────────────────────────────────
   document.addEventListener('click', async event => {
     const button = event.target.closest('[data-copy]');
@@ -198,4 +287,11 @@
     } catch {}
   });
 
+})();
+
+// The top bar's logo hides while the hero lockup is on screen, so the mark is never shown twice.
+(() => {
+  const lockup = document.querySelector('[data-lockup]');
+  if (!lockup || !('IntersectionObserver' in window)) return;
+  new IntersectionObserver(([e]) => document.documentElement.classList.toggle('lockup-on', e.isIntersecting), { rootMargin: '-60px 0px 0px 0px' }).observe(lockup);
 })();
