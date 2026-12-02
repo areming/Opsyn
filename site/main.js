@@ -102,7 +102,7 @@
   const toggle = document.querySelector('[data-lang-toggle]');
 
   // ── Light / dark ────────────────────────────────────
-  // Follows the system until the button is used; the choice is remembered.
+  // Dark by default (set in the page head); the button's choice is remembered.
   const themeBtn = document.querySelector('[data-theme-toggle]');
   const sysLight = matchMedia('(prefers-color-scheme: light)');
   const isLight = () => (document.documentElement.dataset.theme || (sysLight.matches ? 'light' : 'dark')) === 'light';
@@ -147,14 +147,15 @@
     const next = lang === 'en' ? 'zh' : 'en';
     try { localStorage.setItem('opsyn-lang', next); } catch {}
     const url = new URL(location.href);
-    if (next === 'en') url.searchParams.set('lang', 'en'); else url.searchParams.delete('lang');
+    if (next === 'zh') url.searchParams.set('lang', 'zh'); else url.searchParams.delete('lang');
     history.replaceState(null, '', url);
     apply(next);
   });
 
   let start = new URLSearchParams(location.search).get('lang');
   if (!start) { try { start = localStorage.getItem('opsyn-lang'); } catch {} }
-  apply(start === 'en' ? 'en' : 'zh');
+  apply(start === 'zh' ? 'zh' : 'en');   // English unless Chinese was asked for
+  document.documentElement.removeAttribute('data-boot');
 
   function showRelease() {
     const en = lang === 'en';

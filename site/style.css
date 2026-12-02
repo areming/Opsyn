@@ -359,3 +359,6 @@ p { margin: 0; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; }
 }
+
+/* English is the default: hide the Chinese source text until main.js swaps it in */
+html[data-boot] [data-i18n]{visibility:hidden}

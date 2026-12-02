@@ -14,12 +14,15 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="images/icon.png">
 <link rel="preload" href="fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=5">
-<link rel="stylesheet" href="palettes.css?v=5">
-<link rel="stylesheet" href="film.css?v=5">
+<link rel="stylesheet" href="style.css?v=6">
+<link rel="stylesheet" href="palettes.css?v=6">
+<link rel="stylesheet" href="film.css?v=6">
 <script>
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) document.documentElement.classList.add('intro');
-  try { const t = localStorage.getItem('opsyn-theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch {}
+  { const d = document.documentElement; let t = 'dark', l = new URLSearchParams(location.search).get('lang');
+    try { t = localStorage.getItem('opsyn-theme') === 'light' ? 'light' : 'dark'; l = l || localStorage.getItem('opsyn-lang'); } catch {}
+    d.dataset.theme = t;
+    if (l !== 'zh') { d.lang = 'en'; d.dataset.boot = ''; setTimeout(() => d.removeAttribute('data-boot'), 1500); } }
 </script>
 </head>
 <body>
@@ -219,7 +222,7 @@
   <a class="btn primary" href="https://github.com/areming/Opsyn" data-star-link><svg class="star-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg><span>Star</span></a>
   <button class="copy" type="button" data-thanks-close aria-label="关闭" title="关闭" data-i18n-aria="close" data-i18n-title="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
 </div>
-<script src="main.js?v=5" defer></script>
-<script src="film.js?v=5" defer></script>
+<script src="main.js?v=6" defer></script>
+<script src="film.js?v=6" defer></script>
 </body>
 </html>
