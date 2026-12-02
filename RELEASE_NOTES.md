@@ -1,32 +1,36 @@
-# Opsyn 3.2.0
+# Opsyn 3.2.2
 
 **你和你的智能体的运维协作者。** SSH 终端、文件，加一个守规矩的服务器助手：你说要做什么，它在服务器上查清楚、动手、验证；有不同意见会先说，危险操作先问你，密钥只留在本机。介绍页：https://opsyn.online
 
-*The ops collaborator for you and your agents: an SSH terminal and file manager with a server assistant that checks, acts and verifies, speaks up when it disagrees, asks before anything risky, and keeps your keys on your machine. The interface is in Chinese.*
+*The ops collaborator for you and your agents: an SSH terminal and file manager with a server assistant that checks, acts and verifies, speaks up when it disagrees, asks before anything risky, and keeps your keys on your machine. Now in English as well as Chinese.*
 
+## 中文 / English
 
-- 接入过 MCP 的智能体需要重新接入一次（服务名改为 `opsyn`）。
+- 界面默认跟随系统语言，设置 → 外观 → 语言可以选中文或 English（换了要重启）。
+- 英文界面下，对话框、托盘菜单、错误提示、连接过程、主机指纹确认、文件操作、助手的步骤和风险说明也都是英文。
+- 助手用你提问的语言回答，对话标题也按提问的语言起；和界面语言无关。
+- MCP 的工具说明和返回文字跟界面语言；英文时安全级别写作 standard / careful / strict。
 
-## 和你的智能体一起干活（MCP）
+## 和智能体协作：放手干，但在掌控之内（MCP）
 
-- **一组工作一段对话**：Claude Code、Codex、Cursor 等通过 MCP 开始一段对话，之后的追加、讨论、后续都接着说，Opsyn 记得这段对话里的一切。
-- **会提不同意见**：现场和说法对不上、要求有风险或有更好的做法时，Opsyn 先说明看到了什么、建议怎么做，等对方回应再动手。
-- **谁发起，谁批准**：风险操作交给和它协作的智能体决定，命令、风险、能否撤销都写清楚；批准只对这一条有效，理由记在对话里，你随时可以接管。
-- **智能体自己传文件**：本机和服务器之间上传、下载、目录同步（只传有变化的）、主机之间复制、断点续传，sha256 校验，覆盖前备份、可撤销。
-- **同一台主机可以同时有几个对话**，像开了几个 SSH 窗口；同一个文件被别人改过就不会按旧内容覆盖。
-- 设置 → MCP：一个自带令牌的链接，任何支持 MCP 的智能体都能用；Claude Code、Codex、Gemini CLI 有现成的安装命令，VS Code、Cursor 一键添加。
-- 智能体发起的对话进行时，托盘星形闪动、任务栏显示忙碌，悬停可见是谁、在做什么。
+- **智能体不用守着**：进行中的对话和传输会给一条后台等待的命令，智能体放到后台运行后去做自己的事，需要它批准、回答，或者做完时才通知它。
+- **先对齐范围**：改动类的工作，Opsyn 看过现场后先说明要改动哪些路径、哪些已有的东西不碰，智能体认可一次，它就在范围内自己做完；只看不改的工作没有这一步。
+- **越界先问**：要改动范围外原本就有的东西（比如全局配置、别的站点的文件），先交给智能体决定，能撤销也一样。
+- **卡住就汇报**：失败几次还没找到原因时（标准主机 4 次、谨慎 3 次、严格 2 次），停下来把判断告诉智能体，不再一直试。
+- 证书邮箱这类会留在外部服务上的信息，没人给过就先问，不自己编。
 
-## 其他
+## 修复
 
-- 助手的每一步改为一行浅色文字，点开看命令和输出，对话更清爽。
-- 托盘和窗口图标随配色变化。
-- 修复：剪贴板被其他程序（剪贴板管理器、远程桌面）占用时，复制会静默失败；现在会重试，仍不成功就明确提示。
+- 只读的防火墙查看（如 `ufw status 2>&1`，或输出里带 "iptables" 字样的标题）不再被当成改动防火墙而要求批准。
+- 等待进展最多 45 秒，不会再因为等满 60 秒而报超时；"最后说的话"只显示智能体上次发话之后的内容。
+- 左上角图标和 opsyn 字标对齐到同一条中线。
 
 ## 下载
 
-- Windows：`Opsyn-Setup-3.2.0-x64.exe`
+- Windows：`Opsyn-Setup-3.2.2-x64.exe`
 - macOS：即将提供
+
+从旧版本覆盖安装即可，主机、保存的密码、对话、设置原样保留。
 
 安装包暂未签名，第一次打开时系统会拦一下：
 
