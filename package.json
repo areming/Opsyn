@@ -1,6 +1,6 @@
 {
   "name": "opsyn",
-  "version": "3.2.0",
+  "version": "3.2.1",
   "description": "Local-first SSH, SFTP and server agent desktop client",
   "private": true,
   "license": "MIT",
@@ -19,7 +19,7 @@
     "productName": "Opsyn",
     "electronDist": "node_modules/electron/dist",
     "directories": {
-      "output": "release/3.2.0"
+      "output": "release/3.2.1"
     },
     "files": [
       "src/**/*",
