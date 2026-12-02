@@ -14,9 +14,9 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="images/icon.png">
 <link rel="preload" href="fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=6">
-<link rel="stylesheet" href="palettes.css?v=6">
-<link rel="stylesheet" href="film.css?v=6">
+<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="palettes.css?v=8">
+<link rel="stylesheet" href="film.css?v=8">
 <script>
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) document.documentElement.classList.add('intro');
   { const d = document.documentElement; let t = 'dark', l = new URLSearchParams(location.search).get('lang');
@@ -74,6 +74,31 @@
           </a>
         </div>
       </div>
+      <script>
+        // Put the lockup in the middle of the screen before the first paint; its drawing starts only once it is there.
+        (() => {
+          const d = document.documentElement, l = document.querySelector('[data-lockup]');
+          if (!d.classList.contains('intro')) return;
+          try {
+            const place = () => {
+              if (!d.classList.contains('intro')) return;
+              l.style.transition = 'none'; l.style.transform = 'none';
+              const b = l.getBoundingClientRect();
+              l.style.transform = '';
+              const top = document.querySelector('.top')?.offsetHeight || 0;
+              const s = Math.min(1.8, (innerWidth * 0.86) / b.width);
+              const cx = innerWidth / 2, cy = top + (innerHeight - top) * 0.42;
+              l.style.setProperty('--ls', s);
+              l.style.setProperty('--lx', (cx - b.left - (b.width * s) / 2) + 'px');
+              l.style.setProperty('--ly', (cy - b.top - (b.height * s) / 2) + 'px');
+              void l.offsetWidth; l.style.transition = '';
+            };
+            place(); addEventListener('resize', place);
+            window.opsynIntro = { place, t0: performance.now() };
+            d.classList.add('lk-ready');
+          } catch { d.classList.remove('intro'); }
+        })();
+      </script>
 
       <div class="film" data-film>
         <div class="film-bar" data-film-bar></div>
@@ -84,16 +109,6 @@
           <div class="film-end" data-film-end>
             <p class="end-title" data-i18n="hero.title">你和你的智能体的<br>运维协作伙伴。</p>
             <p class="lede" data-i18n="hero.lede">SSH 终端、文件，加一个守规矩的服务器助手。你说要做什么，它在服务器上查清楚、动手、验证；有不同意见会先说，危险操作先问你，密钥只留在本机。</p>
-            <div class="actions">
-              <a class="btn primary" href="https://github.com/areming/Opsyn/releases/latest" data-download="auto">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11m0 0-4.5-4.5M12 15l4.5-4.5M5 19h14"/></svg>
-                <span data-download-label data-i18n="hero.download">下载</span>
-              </a>
-              <a class="btn" href="https://github.com/areming/Opsyn" data-star-link>
-                <svg class="star-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg>
-                <span data-i18n="hero.star">在 GitHub 点 Star</span><span class="star-count" data-star-count hidden></span>
-              </a>
-            </div>
             <p class="meta" data-release-meta data-i18n="hero.meta">Windows · macOS 即将提供 · 免费</p>
             <button class="replay" type="button" data-film-replay hidden>
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4h4"/></svg>
@@ -222,7 +237,7 @@
   <a class="btn primary" href="https://github.com/areming/Opsyn" data-star-link><svg class="star-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg><span>Star</span></a>
   <button class="copy" type="button" data-thanks-close aria-label="关闭" title="关闭" data-i18n-aria="close" data-i18n-title="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
 </div>
-<script src="main.js?v=6" defer></script>
-<script src="film.js?v=6" defer></script>
+<script src="main.js?v=8" defer></script>
+<script src="film.js?v=8" defer></script>
 </body>
 </html>

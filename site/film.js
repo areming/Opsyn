@@ -826,29 +826,15 @@ k8s-4   <span class="ok">Ready</span>    &lt;none&gt;          v1.31.2</pre>`));
     // then the film fades in and starts.
     const html = document.documentElement;
     const lockup = document.querySelector('[data-lockup]');
-    const place = () => {
-      if (!html.classList.contains('intro') || !lockup) return;
-      // Measure the settled position with the transition off, so measuring never starts the move.
-      lockup.style.transition = 'none';
-      lockup.style.transform = 'none';
-      const b = lockup.getBoundingClientRect();
-      lockup.style.transform = '';
-      const top = document.querySelector('.top')?.offsetHeight || 0;
-      const s = Math.min(1.8, (innerWidth * 0.86) / b.width);
-      const cx = innerWidth / 2, cy = top + (innerHeight - top) * 0.42;
-      lockup.style.setProperty('--ls', s);
-      lockup.style.setProperty('--lx', `${cx - b.left - (b.width * s) / 2}px`);
-      lockup.style.setProperty('--ly', `${cy - b.top - (b.height * s) / 2}px`);
-      void lockup.offsetWidth;
-      lockup.style.transition = '';
-    };
-    const settle = () => { html.classList.remove('intro'); removeEventListener('resize', place); };
+    // The page places the lockup (inline script after it) before the first paint; the drawing starts then.
+    const intro = window.opsynIntro;
+    const settle = () => { html.classList.remove('intro'); if (intro) removeEventListener('resize', intro.place); };
     const begin = () => { if (started) return; started = true; sync(); playFrom(0); };
-    if (scrollY > 40 || !html.classList.contains('intro')) { settle(); setTimeout(begin, 600); }
+    if (scrollY > 40 || !lockup || !intro || !html.classList.contains('intro')) { settle(); setTimeout(begin, 600); }
     else {
-      place(); addEventListener('resize', place);
-      setTimeout(settle, 2900);
-      setTimeout(begin, 4300);
+      const since = performance.now() - intro.t0;
+      setTimeout(settle, Math.max(0, 2900 - since));
+      setTimeout(begin, Math.max(0, 4300 - since));
     }
   }
 })();

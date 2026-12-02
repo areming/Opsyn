@@ -42,11 +42,13 @@
   .lockup { transition: transform 900ms cubic-bezier(.65, 0, .25, 1); }
   .head-actions, .film { transition: opacity 700ms ease 500ms, transform 700ms ease 500ms; }
   .intro .lockup { transform: translate(var(--lx, 0), var(--ly, 0)) scale(var(--ls, 1.8)); }
+  .intro:not(.lk-ready) .lockup { visibility: hidden; }
+  .intro:not(.lk-ready) .lockup * { animation-play-state: paused; }
   .intro .head-actions, .intro .film { opacity: 0; transform: translateY(24px); transition: none; }
   .intro .top .brand { opacity: 0; }
 }
 @keyframes lk-fade { from { opacity: 0; transform: scale(.92); transform-origin: 128px 128px; } }
-@keyframes lk-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes lk-draw { 0% { stroke-dashoffset: 1; stroke-opacity: 0; } 1% { stroke-opacity: 1; } 100% { stroke-dashoffset: 0; } }
 @keyframes lk-pop { from { opacity: 0; transform: scale(.2) rotate(-60deg); } }
 @keyframes lk-glow { 0% { filter: none; } 40% { filter: drop-shadow(0 0 6px var(--accent)); } 100% { filter: none; } }
 @keyframes lk-rise { from { opacity: 0; transform: translateY(16px); } }
@@ -118,7 +120,6 @@ a:hover > .star-icon { fill: var(--warning); stroke: var(--warning); }
 .film-frame.is-end .film-end { opacity: 1; pointer-events: auto; }
 .end-title { color: var(--text-strong); font-weight: 600; font-size: clamp(30px, 5vw, 60px); line-height: 1.14; letter-spacing: -0.02em; }
 .film-end .lede { max-width: 620px; margin: 20px auto 0; color: var(--muted); font-size: 17px; text-wrap: pretty; }
-.film-end .actions { margin-top: 28px; }
 @media (prefers-reduced-motion: no-preference) {
   .film-frame.is-end .film-end > * { animation: lk-rise 600ms ease-out both; }
   .film-frame.is-end .film-end > :nth-child(2) { animation-delay: 250ms; }
@@ -458,7 +459,7 @@ body, .top, .btn, .shot, .agents, .safety, .dl, .msg { transition-property: back
   /* The line moves below the film when the frame is too small to hold it. */
   .film-end { position: static; opacity: 1; pointer-events: auto; padding: 24px 0 0; }
   /* The head already carries the line and the buttons; below the film only the description stays. */
-  .film-end .end-title, .film-end .actions { display: none; }
+  .film-end .end-title { display: none; }
   .film-end .lede { margin-top: 0; font-size: 15px; }
   .film-frame { overflow: visible; height: auto; border: 0; box-shadow: none; background: transparent; }
   .film-view { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); }
@@ -472,7 +473,10 @@ body, .top, .btn, .shot, .agents, .safety, .dl, .msg { transition-property: back
 
 /* The top bar's logo steps aside while the hero lockup is on screen. */
 .top .brand { transition: opacity 300ms ease; }
+.top .star-nav { transition: opacity 300ms ease, visibility 300ms; }
 .lockup-on .top .brand { opacity: 0; pointer-events: none; }
+/* So does its Star: the hero has its own download and Star beside the lockup. */
+.lockup-on .top .star-nav { opacity: 0; visibility: hidden; }
 
 /* The icon keeps its brand mint, except while the film shows another palette: then it takes that palette's accent. */
 svg path[stroke="#7fe0c6"] { transition: stroke var(--slow); }
