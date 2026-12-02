@@ -1,8 +1,9 @@
 // Settings: model, appearance, known hosts, other agents (delegation), moving to another computer, about.
 import { tr, LANG } from './i18n.mjs';
-import { api, html, raw, ico, render, $, on, confirm, toast, fail, message, selectable, copied, menu } from './ui.js';
+import { api, html, raw, ico, render, $, on, confirm, toast, fail, message, selectable, copied, menu, bytes } from './ui.js';
 import { TERMINAL_FONTS } from './terminal.js';
 import { openHelp } from './guide.js';
+import { canUpdateInApp, downloadPercent, startUpdate, restartToUpdate } from './update.js';
 import { exportConfig, importConfig } from './transfer.js';
 import { PALETTES } from '../ui/palettes.cjs';
 
@@ -184,10 +185,21 @@ export function createSettingsPage(element, app) {
   function draw() {
     const { preferences, version, update } = store.get();
     const result = update?.result;
-    const updateLine = update?.checking ? tr('正在检查…')
+    const download = update?.download;
+    const inApp = canUpdateInApp(update);
+    const updateLine = download?.state === 'downloading' ? tr('正在下载 {0}：{1} / {2}', download.version, bytes(download.received), bytes(download.total))
+      : download?.state === 'ready' ? tr('{0} 已下载好，重启后完成更新', download.version)
+      : download?.state === 'failed' ? tr('没下载成功：{0}', download.error)
+      : update?.checking ? tr('正在检查…')
       : update?.error ? update.error
       : result?.newer ? tr('有新版本 {0}', result.latest)
       : result ? tr('已是最新版本')
+      : '';
+    const updateTone = download?.state === 'failed' ? 'text-danger' : result?.newer ? 'text-accent' : 'text-muted';
+    const updateButton = download?.state === 'downloading' ? html`<button class="btn btn-sm" type="button" data-action="cancel-update">${tr('取消下载')}</button>`
+      : download?.state === 'ready' ? html`<button class="btn btn-sm btn-primary" type="button" data-action="install-update">${ico('refresh', 'sm')}${tr('重启并更新')}</button>`
+      : inApp ? html`<button class="btn btn-sm btn-primary" type="button" data-action="start-update">${ico('download', 'sm')}${download?.state === 'failed' ? tr('重试') : tr('更新到 {0}', result.latest)}</button>`
+      : result?.newer ? html`<button class="btn btn-sm btn-primary" type="button" data-action="open-release">${ico('download', 'sm')}${tr('下载')} ${result.latest}</button>`
       : '';
     render(element, html`
       <div class="page settings-page">
@@ -287,14 +299,14 @@ export function createSettingsPage(element, app) {
           <header><h2 class="title-lg" id="s-about">${tr('关于')}</h2></header>
           <div class="card settings-card settings-about">
             <div class="setting">
-              <span class="setting-text"><span>Opsyn ${version}</span>${updateLine ? html`<span class="text-xs ${result?.newer ? 'text-accent' : 'text-muted'}" aria-live="polite">${updateLine}</span>` : ''}</span>
+              <span class="setting-text"><span>Opsyn ${version}</span>${updateLine ? html`<span class="text-xs update-line ${updateTone}" aria-live="${download?.state === 'downloading' ? 'off' : 'polite'}">${updateLine}</span>` : ''}${download?.state === 'downloading' ? html`<progress class="update-progress" max="100" value="${downloadPercent(download)}" aria-label="${tr('下载进度')}"></progress>` : ''}</span>
               <div class="btn-group">
-                ${result?.newer ? html`<button class="btn btn-sm btn-primary" type="button" data-action="open-release">${ico('download', 'sm')}${tr('下载')} ${result.latest}</button>` : ''}
-                <button class="btn btn-sm" type="button" data-action="check-update" ${update?.checking ? raw('disabled aria-busy="true"') : ''}>${ico('refresh', 'sm')}${tr('检查更新')}</button>
+                ${updateButton}
+                ${download?.state === 'downloading' || download?.state === 'ready' ? '' : html`<button class="btn btn-sm" type="button" data-action="check-update" ${update?.checking ? raw('disabled aria-busy="true"') : ''}>${ico('refresh', 'sm')}${tr('检查更新')}</button>`}
               </div>
             </div>
             <div class="setting">
-              <label class="setting-text" for="s-update"><span>${tr('自动检查更新')}</span><span class="text-xs text-muted">${tr('每天看两次 GitHub 上有没有新版本，有就提醒你；不会自动安装')}</span></label>
+              <label class="setting-text" for="s-update"><span>${tr('自动检查更新')}</span><span class="text-xs text-muted">${tr('每天看两次 GitHub 上有没有新版本，有就提醒你；点了更新才会下载')}</span></label>
               <input class="switch" type="checkbox" role="switch" id="s-update" ${preferences.updateCheck !== false ? raw('checked') : ''}>
             </div>
             <p class="text-muted text-xs">${tr('本地优先：主机、密码和任务记录只保存在这台电脑上。')}<button class="link-button" type="button" data-action="help">${tr('使用说明')}</button></p>
@@ -396,6 +408,9 @@ export function createSettingsPage(element, app) {
     api.relaunch().catch(fail);
   });
   on(element, 'click', '[data-action="open-release"]', () => api.openRelease(store.get().update?.result?.url).catch(fail));
+  on(element, 'click', '[data-action="start-update"]', () => startUpdate());
+  on(element, 'click', '[data-action="cancel-update"]', () => api.cancelUpdate().catch(fail));
+  on(element, 'click', '[data-action="install-update"]', () => restartToUpdate(store.get().update?.download?.version));
   app.on('update', () => { if (element.isConnected && !element.closest('[hidden]')) draw(); });
   on(element, 'click', '[data-forget]', async (_e, button) => {
     if (!(await confirm({ title: tr('删除这条指纹记录？'), text: tr('下次连接这台服务器时需要重新确认它的身份。'), action: tr('删除记录') }))) return;

@@ -9,6 +9,7 @@ import { createAssistantPage } from './assistant.js';
 import { createSettingsPage } from './settings.js';
 import { createTelemetry } from './telemetry.js';
 import { openHelp } from './guide.js';
+import { canUpdateInApp, downloadPercent, startUpdate, restartToUpdate } from './update.js';
 
 const PAGES = [
   { id: 'hosts', label: tr('主机'), icon: 'host' },
@@ -279,14 +280,30 @@ const search = (() => {
 
 // ---- update check ---------------------------------------------------------------------
 // A newer release: a dot on 设置, and one toast per version (the details stay in Settings → 关于).
+// On Windows the update downloads in the background (progress in Settings → 关于 and on the 设置
+// tooltip) and a notice offers the restart when it is ready.
+let lastDownloadState = '';
 function updateArrived(update) {
   store.set({ update });
   const result = update?.result;
+  const download = update?.download;
   const rail = $('.rail-item[data-page="settings"]');
-  if (rail) rail.dataset.update = String(!!result?.newer);
+  if (rail) {
+    rail.dataset.update = String(!!result?.newer);
+    const hint = download?.state === 'downloading' ? tr('正在下载新版本 {0}%', downloadPercent(download))
+      : download?.state === 'ready' ? tr('新版本已下载好，重启后完成更新') : '';
+    if (hint) rail.title = hint; else rail.removeAttribute('title');
+  }
+  const state = download ? `${download.state}:${download.version}` : '';
+  if (state !== lastDownloadState) {
+    lastDownloadState = state;
+    if (download?.state === 'ready') toast(tr('Opsyn {0} 已下载好', download.version), { tone: 'success', action: tr('重启并更新'), onAction: () => restartToUpdate(download.version), timeout: 30000 });
+    if (download?.state === 'failed') toast(tr('更新没下载成功：{0}', download.error), { tone: 'danger', action: tr('重试'), onAction: () => startUpdate(), timeout: 15000 });
+  }
   if (!result?.newer || store.get().preferences.updateSeen === result.latest) return;
   setPreferences({ updateSeen: result.latest });
-  toast(tr('Opsyn {0} 可以更新了', result.latest), { action: tr('查看'), onAction: () => api.openRelease(result.url).catch(fail), timeout: 15000 });
+  if (canUpdateInApp(update)) toast(tr('Opsyn {0} 可以更新了', result.latest), { action: tr('更新'), onAction: () => startUpdate(), timeout: 15000 });
+  else toast(tr('Opsyn {0} 可以更新了', result.latest), { action: tr('查看'), onAction: () => api.openRelease(result.url).catch(fail), timeout: 15000 });
 }
 
 // ---- delegated work ---------------------------------------------------------------------

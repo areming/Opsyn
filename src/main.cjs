@@ -25,6 +25,7 @@ const { resolveDataDir } = require('./data-dir.cjs');
 const atomicFile = require('./atomic-file.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
 const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
+const { downloadInstaller, cleanDownloads, canSelfUpdate, runInstaller } = require('./updater.cjs');
 
 app.setName('Opsyn');
 const root = path.join(__dirname, '..');
@@ -244,22 +245,53 @@ async function runTransfer(id, direction, name, run) {
 
 // ---- update check ---------------------------------------------------------------
 // Installed builds look for a newer release on GitHub shortly after start and twice a day; the
-// user is told and downloads it from the release page. Can be turned off in Settings.
-let update = { checking: false, result: null, error: '', checkedAt: 0 };
-async function runUpdateCheck() {
-  if (update.checking) return update;
-  update = { ...update, checking: true };
-  send({ type: 'update', update });
-  try {
-    update = { checking: false, result: await checkForUpdate({ current: app.getVersion(), fetch: net.fetch }), error: '', checkedAt: Date.now() };
-  } catch (error) {
-    update = { ...update, checking: false, error: error.message, checkedAt: Date.now() };
-  }
+// user is told. On Windows (installed copy) the user can update in place: the installer downloads
+// in the background, and a restart installs it (updater.cjs). Elsewhere: the release page.
+// Can be turned off in Settings.
+const updateDir = path.join(process.env.LOCALAPPDATA || app.getPath('temp'), 'opsyn-updater');
+const selfUpdate = canSelfUpdate({ platform: process.platform, packaged: app.isPackaged, execPath: process.execPath });
+// download: { state: 'downloading' | 'ready' | 'failed', version, received, total, error }
+let update = { checking: false, result: null, error: '', checkedAt: 0, selfUpdate, download: null };
+let updateFile = '', downloadAbort = null;
+function publishUpdate(patch) {
+  update = { ...update, ...patch };
   send({ type: 'update', update });
   return update;
 }
+async function runUpdateCheck() {
+  if (update.checking) return update;
+  publishUpdate({ checking: true });
+  try {
+    return publishUpdate({ checking: false, result: await checkForUpdate({ current: app.getVersion(), fetch: net.fetch }), error: '', checkedAt: Date.now() });
+  } catch (error) {
+    return publishUpdate({ checking: false, error: error.message, checkedAt: Date.now() });
+  }
+}
+async function downloadUpdate() {
+  const result = update.result;
+  if (!selfUpdate) throw new Error(tr('这个版本不能在应用内更新，请到发布页下载'));
+  if (!result?.newer || !result.installer) throw new Error(tr('这个版本没有 Windows 安装包，请到发布页下载'));
+  if (update.download?.state === 'downloading' || (update.download?.state === 'ready' && update.download.version === result.latest)) return update;
+  const version = result.latest;
+  downloadAbort = new AbortController();
+  publishUpdate({ download: { state: 'downloading', version, received: 0, total: result.installer.size, error: '' } });
+  try {
+    updateFile = await downloadInstaller({
+      fetch: net.fetch, installer: result.installer, dir: updateDir, signal: downloadAbort.signal,
+      onProgress: ({ received, total }) => publishUpdate({ download: { state: 'downloading', version, received, total, error: '' } }),
+    });
+    return publishUpdate({ download: { state: 'ready', version, received: result.installer.size, total: result.installer.size, error: '' } });
+  } catch (error) {
+    updateFile = '';
+    if (error.name === 'AbortError') return publishUpdate({ download: null });   // cancelled: back to "can update"
+    return publishUpdate({ download: { state: 'failed', version, received: 0, total: result.installer.size, error: error.message } });
+  } finally {
+    downloadAbort = null;
+  }
+}
 function scheduleUpdateChecks() {
   if (!app.isPackaged) return;   // development and test runs never reach out on their own
+  if (selfUpdate) try { cleanDownloads(updateDir, app.getVersion()); } catch {}
   const tick = () => { if (preferences.updateCheck !== false) runUpdateCheck(); };
   setTimeout(tick, 15000).unref?.();
   setInterval(tick, 12 * 60 * 60 * 1000).unref?.();
@@ -278,6 +310,16 @@ function installHandlers() {
     update,
   }));
   handle('checkUpdate', () => runUpdateCheck());
+  handle('downloadUpdate', () => downloadUpdate());
+  handle('cancelUpdate', () => { downloadAbort?.abort(); return update; });
+  // Restart into the new version: quit, the installer runs silently and opens Opsyn again.
+  handle('installUpdate', () => {
+    if (update.download?.state !== 'ready' || !updateFile) throw new Error(tr('新版本还没下载好'));
+    runInstaller(updateFile, { reopen: true });
+    updateFile = '';
+    quitting = true;
+    app.quit();
+  });
   handle('openRelease', url => {
     const safe = releaseUrl(url);
     if (!safe) throw new Error(tr('只能打开 Opsyn 的发布页'));
@@ -477,7 +519,7 @@ function installHandlers() {
   // Read once by the preload, synchronously, so the page renders in its language from the first frame.
   ipcMain.on('opsyn:lang', event => { event.returnValue = trusted(event) ? (windowLanguage ||= uiLanguage()) : 'zh'; });
   // Restart to switch the interface language (open terminals close, like quitting).
-  handle('relaunch', () => { app.relaunch(); quitting = true; app.quit(); });
+  handle('relaunch', () => { updateFile = ''; app.relaunch(); quitting = true; app.quit(); });   // a downloaded update waits for the next quit
   ipcMain.on('opsyn:write', (event, id, data) => {
     if (!trusted(event)) return;
     try { session(id).write(data); } catch (error) { send({ type: 'fault', id, message: error.message }); }
@@ -811,6 +853,9 @@ app.on('second-instance', () => { if (app.isReady()) showWindow(); });
 
 app.on('before-quit', () => {
   quitting = true;
+  // Downloaded but not restarted yet: install on the way out (no reopen; the next start is the new version).
+  if (updateFile) { try { runInstaller(updateFile, { reopen: false }); } catch {} updateFile = ''; }
+  downloadAbort?.abort();
   // Stop everything that draws on the tray before it goes (the "working" animation and the pending
   // activity update would otherwise touch a destroyed tray and Electron shows an error box).
   if (trayTimer && trayTimer !== 'still') clearInterval(trayTimer);

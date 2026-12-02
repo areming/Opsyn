@@ -32,7 +32,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: opsyn-windows-x64
-          path: release/*/Opsyn-Setup-*.exe
+          # latest.yml carries the installer's sha512: the in-app update checks the download against it.
+          path: |
+            release/*/Opsyn-Setup-*.exe
+            release/*/latest.yml
           if-no-files-found: error
 
   # macOS is built on request only (2026-12-01): run the workflow by hand from a tag with "mac" ticked.
@@ -82,7 +85,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mapfile -d '' files < <(find release-upload -type f \( -name 'Opsyn-Setup-*.exe' -o -name 'Opsyn-*.dmg' \) -print0)
+          mapfile -d '' files < <(find release-upload -type f \( -name 'Opsyn-Setup-*.exe' -o -name 'latest.yml' -o -name 'Opsyn-*.dmg' \) -print0)
           find release-upload -type f -name 'Opsyn-Setup-*.exe' | grep -q . || { echo 'no Windows installer'; exit 1; }
           echo "publishing ${#files[@]} installer(s)"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then

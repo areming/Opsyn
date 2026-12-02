@@ -1,7 +1,6 @@
-// Update check: asks GitHub for the latest published release and compares versions. It only
-// tells the user; downloading is theirs to do from the release page (builds are not signed, so
-// installing silently in the background is not something we do). Sends no data about the user:
-// one anonymous GET with a generic User-Agent.
+// Update check: asks GitHub for the latest published release and compares versions, and picks out
+// the Windows installer for the in-app update (updater.cjs). Sends no data about the user: one
+// anonymous GET with a generic User-Agent.
 const { tr } = require('./i18n.cjs');
 const REPO = 'areming/Opsyn';
 const API = `https://api.github.com/repos/${REPO}/releases/latest`;
@@ -32,6 +31,24 @@ function releaseUrl(url) {
   return typeof url === 'string' && url.startsWith(PAGE) && !/[\s"'<>]/.test(url) ? url : '';
 }
 
+// The Windows installer of a release and its checksum manifest (latest.yml), if the release has them.
+// Only download links of this repository's releases are taken; anything else counts as absent.
+const DOWNLOAD = `https://github.com/${REPO}/releases/download/`;
+function installerAsset(release, version) {
+  const assets = Array.isArray(release?.assets) ? release.assets : [];
+  const pick = name => assets.find(a => a?.name === name && typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith(DOWNLOAD) && !/[\s"'<>]/.test(a.browser_download_url));
+  const exe = pick(`Opsyn-Setup-${version}-x64.exe`);
+  if (!exe || !(exe.size > 0)) return null;
+  const manifest = pick('latest.yml');
+  return {
+    name: exe.name,
+    url: exe.browser_download_url,
+    size: exe.size,
+    digest: typeof exe.digest === 'string' && /^sha256:[0-9a-f]{64}$/.test(exe.digest) ? exe.digest : '',
+    manifest: manifest ? manifest.browser_download_url : '',
+  };
+}
+
 async function checkForUpdate({ current, fetch, signal }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -50,6 +67,7 @@ async function checkForUpdate({ current, fetch, signal }) {
       newer: compareVersions(latest, current) > 0,
       url: releaseUrl(release.html_url) || PAGE + 'latest',
       publishedAt: typeof release.published_at === 'string' ? release.published_at : '',
+      installer: installerAsset(release, latest),
     };
   } catch (error) {
     throw new Error(error.name === 'AbortError' ? tr('检查更新超时') : tr('检查更新失败：{0}', error.message));
@@ -58,4 +76,4 @@ async function checkForUpdate({ current, fetch, signal }) {
   }
 }
 
-module.exports = { checkForUpdate, compareVersions, releaseUrl, RELEASES_PAGE: PAGE };
+module.exports = { checkForUpdate, compareVersions, releaseUrl, installerAsset, RELEASES_PAGE: PAGE };

@@ -792,6 +792,10 @@ div.setting { cursor: default; }
 .setting-actions { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
 .settings-about { gap: var(--sp-1); }
 .text-accent { color: var(--accent-text); }
+/* In-app update: download progress under the version line; a failed download reads as such. */
+.update-progress { width: 240px; max-width: 100%; height: var(--sp-1); margin-top: var(--sp-1); accent-color: var(--accent); }
+.setting-text > .text-xs.text-danger { color: var(--danger); }
+.update-line { font-variant-numeric: tabular-nums; }
 
 /* Connection route under the jump picker: 本机 › bastion › gateway › host */
 .route-line { display: flex; flex-wrap: wrap; align-items: center; gap: 2px var(--sp-1); margin: var(--sp-1) 0 0; color: var(--muted); font-size: var(--fs-xs); }

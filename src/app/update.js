@@ -1,0 +1,28 @@
+// In-app update, shared by the notices (main.js) and Settings → 关于: start the background download,
+// and restart into the new version once it is ready.
+import { tr } from './i18n.mjs';
+import { api, confirm, toast, fail } from './ui.js';
+
+// Can this release be installed from inside the app (Windows installed copy, release has the installer)?
+export function canUpdateInApp(update) {
+  return !!(update?.selfUpdate && update.result?.newer && update.result.installer);
+}
+
+export function downloadPercent(download) {
+  return download?.total ? Math.min(100, Math.floor(download.received / download.total * 100)) : 0;
+}
+
+export function startUpdate() {
+  toast(tr('正在后台下载新版本，下载时可以照常使用'), { timeout: 4000 });
+  return api.downloadUpdate().catch(fail);
+}
+
+export async function restartToUpdate(version) {
+  if (!await confirm({
+    title: tr('重启并更新到 {0}？', version),
+    text: tr('打开的终端和文件连接会关闭，正在运行的助手对话会中断。安装完成后 Opsyn 会自动打开。'),
+    action: tr('重启并更新'),
+    tone: 'primary',
+  })) return;
+  api.installUpdate().catch(fail);
+}
