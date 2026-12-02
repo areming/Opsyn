@@ -516,14 +516,14 @@ class FileTransfers {
       ...(record.error ? { error: record.error } : {}),
       ...(record.undo ? { undo: record.undo } : {}),
       ...(record.approval ? { approved: record.approval } : {}),
-      next: record.state === 'running' || record.state === 'queued' ? '用 transfer_status 的 wait_seconds 等它完成'
+      next: record.state === 'running' || record.state === 'queued' ? '把 watch.command 放到后台运行，先做你自己的事；它在传完或出错时结束'
         : STOPPED.includes(record.state) ? `用 resume_transfer 从断开处接着传（已在位的 ${record.done.length} 个文件会跳过）${writesServer(record) ? '，或用 undo_transfer 还原' : ''}`
         : record.state === 'completed' && writesServer(record) ? '需要还原就用 undo_transfer' : undefined,
     };
   }
 
   async status(record, waitSeconds = 0) {
-    const seconds = Math.max(0, Math.min(60, Number(waitSeconds) || 0));
+    const seconds = Math.max(0, Math.min(45, Number(waitSeconds) || 0));
     if (seconds && (record.state === 'running' || record.state === 'queued')) {
       const before = record.state;
       await new Promise(resolve => {

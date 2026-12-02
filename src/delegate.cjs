@@ -23,7 +23,10 @@ const footprint = require('./agent/footprint.cjs');
 const { FileTransfers } = require('./delegate-files.cjs');
 
 const DEFAULT_PORT = 47321;
-const MAX_WAIT_SECONDS = 60;
+// Under the MCP SDK's default request timeout (60 s): a full wait must still come back in time.
+const MAX_WAIT_SECONDS = 45;
+// A background watch (curl from the requester's shell) may wait this long; it can simply be run again.
+const WATCH_SECONDS = 1800, MAX_WATCH_SECONDS = 3600;
 const MAX_TICKETS = 500;
 const MAX_SESSIONS = 16;
 // Statuses in which a delegated task holds its hosts (working, or waiting on its requester mid-step).
@@ -34,8 +37,8 @@ const STATUS_TEXT = {
   needs_input: '需要你补充', paused: '已暂停', cancelled: '已取消',
 };
 const NEXT = {
-  queued: '同时执行的对话已满，前面的结束就会自动开始。用 conversation_status 等待。',
-  running: '用 conversation_status（可设 wait_seconds）等待进展；要补充或改主意就 send_message。',
+  queued: '同时执行的对话已满，前面的结束就会自动开始。把 watch.command 放到后台运行，先做你自己的事。',
+  running: 'Opsyn 在干活，你不用守着：把 watch.command 放到后台运行，先做你自己的事。要补充或改主意就 send_message。',
   awaiting_approval: '看 pending 里这一步要做什么、风险和能否撤销，用 decide 批准或拒绝（附理由）；也可以 send_message 说改成怎么做。拿不准就先问你的用户。',
   awaiting_input: '用 send_message 回应 pending 里的问题。',
   awaiting_concern: 'Opsyn 对这件事有不同意见（见 pending.concern）：用 send_message 回应——说明理由坚持，或者采纳它的建议。不要无视，也不要换个说法重复同一个要求。',
@@ -556,10 +559,10 @@ class Delegation {
   }
 
   steps(task, count) {
-    return task.events.filter(e => e.type === 'tool' || e.type === 'notice' || e.type === 'approval').slice(-count).map(e => {
+    return task.events.filter(e => (e.type === 'tool' && e.name) || ((e.type === 'notice' || e.type === 'approval') && e.content)).slice(-count).map(e => {
       if (e.type !== 'tool') return { kind: e.type, text: clip(e.content, 300) };
       const a = e.args || {};
-      return { kind: 'step', tool: e.name, status: e.status, ...(a.purpose ? { purpose: clip(a.purpose, 200) } : {}), ...(a.command ? { command: clip(a.command, 300) } : a.path ? { path: a.path } : {}) };
+      return { kind: 'step', tool: e.name, status: e.status || 'running', ...(a.purpose ? { purpose: clip(a.purpose, 200) } : {}), ...(a.command ? { command: clip(a.command, 300) } : a.path ? { path: a.path } : {}) };
     });
   }
 
@@ -588,6 +591,35 @@ class Delegation {
       this.waiters.delete(waiter);
       waiter.resolve();
     }
+  }
+
+  // For the requester's background shell: comes back only when it is needed (a decision, a question,
+  // a concern, a plan) or the work has ended, so the agent can do its own work meanwhile.
+  async watch(id, seconds = WATCH_SECONDS, gone = () => false) {
+    const transfer = id.startsWith('x-');
+    const read = () => transfer ? this.files.describe(this.files.get(id)) : this.describe(this.ticket(id));
+    const deadline = Date.now() + Math.max(1, Math.min(MAX_WATCH_SECONDS, Number(seconds) || WATCH_SECONDS)) * 1000;
+    let d = read();
+    while (['queued', 'running'].includes(d.status) && Date.now() < deadline && !gone() && !this.closing) {
+      const wait = Math.min(MAX_WAIT_SECONDS, Math.ceil((deadline - Date.now()) / 1000));
+      d = transfer ? await this.transferStatus({ transferId: id, waitSeconds: wait }) : await this.status({ taskId: id, waitSeconds: wait });
+    }
+    const still = ['queued', 'running'].includes(d.status);
+    if (transfer) return { transfer_id: id, status: d.status, status_text: d.status_text, ...(d.error ? { error: d.error } : {}), next: still ? '还在传：再运行一次这条命令接着等' : '用 transfer_status 看详情' };
+    return {
+      conversation_id: id, status: d.status, status_text: d.status_text, ...(d.title ? { title: d.title } : {}),
+      ...(d.pending ? { needs: d.pending.kind } : {}), ...(d.last_message ? { last_message: clip(d.last_message, 400) } : {}),
+      next: still ? '还在执行：再运行一次这条命令接着等' : '用 conversation_status 看详情并回应',
+    };
+  }
+
+  // Every answer about work under way says how to wait for it in the background.
+  watchable(value) {
+    if (!value || typeof value !== 'object' || !this.server || !['queued', 'running'].includes(value.status)) return value;
+    const id = value.conversation_id || value.transfer_id;
+    if (!id) return value;
+    const url = `http://127.0.0.1:${this.port}/mcp/${this.config.token}/watch/${id}`;
+    return { ...value, watch: { command: `curl -s ${url}`, how: '在后台运行（例如 Claude Code 的 run_in_background；PowerShell 用 curl.exe），先去做你自己的事。它在需要你决定或回答、或者做完时结束，输出一行状态；最多等 30 分钟，没结束就再运行一次。' } };
   }
 
   approve({ taskId, requestId, allow, reason }, by) {
@@ -699,12 +731,15 @@ class Delegation {
   }
 
   async close() {
+    this.closing = true;   // background watches end now, not at their deadline
     for (const waiter of this.waiters) { clearTimeout(waiter.timer); waiter.resolve(); }
     this.waiters.clear();
+    for (const waiter of [...(this.files.waiters || [])]) waiter.resolve();
     for (const { transport } of this.sessions.values()) await transport.close?.().catch?.(() => {});
     this.sessions.clear();
-    if (this.server) { await new Promise(resolve => this.server.close(() => resolve())); this.server.closeAllConnections?.(); }
+    if (this.server) { const closed = new Promise(resolve => this.server.close(() => resolve())); this.server.closeAllConnections?.(); await closed; }
     this.server = null;
+    this.closing = false;
     this.port = 0;
     this.onChange();
   }
@@ -712,7 +747,7 @@ class Delegation {
   async serve(req, res) {
     const deny = (code, text) => { res.writeHead(code, { 'content-type': 'text/plain; charset=utf-8', ...(code === 401 ? { 'www-authenticate': 'Bearer' } : {}) }); res.end(text); };
     const url = new URL(req.url, 'http://127.0.0.1');
-    const route = /^\/mcp(?:\/([A-Za-z0-9_-]{1,128}))?\/?$/.exec(url.pathname);
+    const route = /^\/mcp(?:\/([A-Za-z0-9_-]{1,128}))?(?:\/watch\/([A-Za-z0-9-]{1,64}))?\/?$/.exec(url.pathname);
     if (!route) return deny(404, 'not found');
     // Local programs only: no browser pages (they send Origin), no other host names (DNS rebinding).
     if (req.headers.origin) return deny(403, 'browsers are not allowed');
@@ -720,6 +755,18 @@ class Delegation {
     const given = Buffer.from(route[1] ?? String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
     const want = Buffer.from(this.config.token);
     if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return deny(401, 'token required');
+    if (route[2]) {   // a background watch: plain GET, one line of JSON when there is something to do
+      if (req.method !== 'GET') return deny(405, 'GET only');
+      let gone = false;
+      res.on('close', () => { gone = true; });
+      let body;
+      try { body = await this.watch(route[2], url.searchParams.get('timeout'), () => gone); }
+      catch (error) { return deny(404, error.message); }
+      if (gone) return;
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(body) + '\n');
+      return;
+    }
 
     const sid = req.headers['mcp-session-id'];
     let session = sid ? this.sessions.get(sid) : null;
@@ -756,11 +803,11 @@ class Delegation {
         '对话：一组相关的工作就是一段对话。用 start_conversation 开始，之后追加要求、回答问题、讨论、做完再接着做，都在同一个对话里 send_message；它记得这段对话里的一切。只有内容不同、或要同时并行的工作才另开对话。',
         '它会质疑：现场和你的说法对不上、要求有风险或有更好的做法时，它会先说出来（conversation_status 里 pending.kind 为 concern）。像对同事那样回应——说明理由坚持，或采纳它的建议；不要无视，也不要换个说法重复同一个要求。',
         '风险由程序判定，需要批准的操作交给你（decide）：看清 pending 里的命令、风险和能否撤销，拿不准就先问你的用户。批准不会让护栏失效。',
-        'conversation_status 可以等待（wait_seconds），不用频繁轮询。传文件不用找人：upload_files / download_files 直接传，需要你批准时会返回 needs_approval。',
+        '不要干等：Opsyn 干活时你去做自己的事。返回里有 watch.command 时把它放到后台运行（例如 Claude Code 的 run_in_background），它会在需要你、或做完时结束并通知你，然后再用 conversation_status 看详情；没有后台命令时才用 wait_seconds 等。传文件不用找人：upload_files / download_files 直接传，需要你批准时会返回 needs_approval。',
       ].join('\n'),
     });
     const ok = value => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }] });
-    const call = fn => async args => { try { return ok(await fn(args)); } catch (error) { return { isError: true, content: [{ type: 'text', text: error.message }] }; } };
+    const call = fn => async args => { try { return ok(this.watchable(await fn(args))); } catch (error) { return { isError: true, content: [{ type: 'text', text: error.message }] }; } };
     const id = z.string().describe('start_conversation 返回的 conversation_id');
     const hostRefs = z.array(z.string()).describe('主机名称或 id（见 list_hosts）');
     const hostFields = {
@@ -824,8 +871,8 @@ class Delegation {
     }, call(input => ({ conversations: this.listTasks(input) })));
     server.registerTool('conversation_status', {
       title: '对话进展',
-      description: '对话当前状态、最近几步、Opsyn 最后说的话（last_message）、需要你回应的事（pending：批准、问题、方案或不同意见）和下一步建议（next）。wait_seconds > 0 时会等到状态变化或超时再返回（最多 60 秒）。',
-      inputSchema: { conversation_id: id, wait_seconds: z.number().min(0).max(60).optional().describe('最多等多少秒') },
+      description: '对话当前状态、最近几步、Opsyn 最后说的话（last_message）、需要你回应的事（pending：批准、问题、方案或不同意见）和下一步建议（next）。wait_seconds > 0 时会等到状态变化或超时再返回（最多 45 秒，会占住你）；能在后台运行命令时用返回里的 watch.command 等。',
+      inputSchema: { conversation_id: id, wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).optional().describe('最多等多少秒') },
     }, call(({ conversation_id, wait_seconds }) => this.status({ taskId: conversation_id, waitSeconds: wait_seconds })));
     server.registerTool('decide', {
       title: '批准或拒绝',
@@ -898,8 +945,8 @@ class Delegation {
     }, call(input => this.copyBetweenHosts(input, client())));
     server.registerTool('transfer_status', {
       title: '传输进度',
-      description: '传输的状态、进度、校验方式（sha256 或大小）、覆盖和备份了哪些文件。wait_seconds > 0 时等到状态变化或超时再返回（最多 60 秒）。',
-      inputSchema: { transfer_id: transferId, wait_seconds: z.number().min(0).max(60).optional() },
+      description: '传输的状态、进度、校验方式（sha256 或大小）、覆盖和备份了哪些文件。wait_seconds > 0 时等到状态变化或超时再返回（最多 45 秒）。',
+      inputSchema: { transfer_id: transferId, wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).optional() },
     }, call(({ transfer_id, wait_seconds }) => this.transferStatus({ transferId: transfer_id, waitSeconds: wait_seconds })));
     server.registerTool('cancel_transfer', {
       title: '取消传输',
@@ -924,8 +971,14 @@ const byName = new Intl.Collator('zh-CN', { numeric: true });
 const LEVEL_NAME = { standard: '标准', careful: '谨慎', strict: '严格' };
 const LEVEL_KEY = { 标准: 'standard', 谨慎: 'careful', 严格: 'strict' };
 const mark = d => `${d.status}|${d.pending?.request_id || ''}|${d.queue_position || ''}`;
+// What Opsyn said since the requester last spoke: an answer from an earlier exchange is not news.
 function lastAssistant(task) {
-  return [...task.events].reverse().find(e => e.type === 'assistant' && e.content && !e.superseded)?.content || '';
+  for (let i = task.events.length - 1; i >= 0; i--) {
+    const e = task.events[i];
+    if (e.type === 'user') return '';
+    if ((e.type === 'assistant' || e.type === 'result') && e.content && !e.superseded) return e.content;
+  }
+  return '';
 }
 function newToken() { return crypto.randomBytes(24).toString('base64url'); }
 function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
@@ -935,4 +988,4 @@ function writeJson(file, data) {
   finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
 }
 
-module.exports = { Delegation, clientLabel, ACTIVE, DEFAULT_PORT, CLEAN_REQUEST };
+module.exports = { Delegation, clientLabel, ACTIVE, DEFAULT_PORT, CLEAN_REQUEST, MAX_WAIT_SECONDS };
