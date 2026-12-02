@@ -893,6 +893,8 @@ div.setting { cursor: default; }
 .decision[data-kind="approval"] { --decision-tone: var(--warning); border-color: color-mix(in srgb, var(--warning) 60%, var(--line)); }
 .approval-target { display: flex; align-items: center; gap: var(--sp-2); margin: 0 0 var(--sp-2); font-size: var(--fs-sm); }
 .approval-target .icon { color: var(--muted); }
+.scope-list li > .icon { color: var(--muted); }
+.scope-list li > span { min-width: 0; overflow-wrap: anywhere; }
 .decision[data-kind="approval"] pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: calc(var(--sp-8) * 10); overflow: auto; }
 .approval-target .badge { flex: none; }
 .approval-command[open] > summary { margin-bottom: var(--sp-2); }

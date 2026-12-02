@@ -41,6 +41,7 @@ const NEXT = {
   running: 'Opsyn 在干活，你不用守着：把 watch.command 放到后台运行，先做你自己的事。要补充或改主意就 send_message。',
   awaiting_approval: '看 pending 里这一步要做什么、风险和能否撤销，用 decide 批准或拒绝（附理由）；也可以 send_message 说改成怎么做。拿不准就先问你的用户。',
   awaiting_input: '用 send_message 回应 pending 里的问题。',
+  awaiting_scope: 'Opsyn 看过现场，说明了要改动什么、不碰什么（见 pending）：认可就 decide allow；要调整就 decide deny 并在 reason 里说怎么改。认可后它在范围内自己做完，越出范围才会再来问你。',
   awaiting_concern: 'Opsyn 对这件事有不同意见（见 pending.concern）：用 send_message 回应——说明理由坚持，或者采纳它的建议。不要无视，也不要换个说法重复同一个要求。',
   plan_ready: '看 pending 里的方案，用 decide（request_id 为方案的 request_id）确认执行；想改就 send_message 说。',
   awaiting_reply: 'Opsyn 说完了（见 last_message）。这组工作还有后续就 send_message 接着说；做完了就停在这里，以后同一件事也接着这个对话。',
@@ -512,14 +513,14 @@ class Delegation {
     // The run may still be winding down after a gate was raised: report it as running until it lets go.
     const status = this.agent.runs.has(task.id) && task.status !== 'running' ? 'running' : task.status;
     const pending = status === 'running' ? null : this.pending(task);
-    const concern = pending?.kind === 'concern';
+    const concern = pending?.kind === 'concern', scoping = pending?.kind === 'scope';
     return {
-      conversation_id: ticket.id, status, status_text: concern ? 'Opsyn 有不同意见，等你回应' : STATUS_TEXT[status] || status, title: task.title, hosts: this.names(task.hostIds),
+      conversation_id: ticket.id, status, status_text: concern ? 'Opsyn 有不同意见，等你回应' : scoping ? '要动手了，范围等你认可' : STATUS_TEXT[status] || status, title: task.title, hosts: this.names(task.hostIds),
       ...(pending ? { pending } : {}),
       ...(task.notice ? { notice: task.notice } : {}),
       recent_steps: this.steps(task, 8),
       ...(status !== 'running' ? { last_message: clip(lastAssistant(task), 3000) } : {}),
-      next: (concern ? NEXT.awaiting_concern : NEXT[status]) || '',
+      next: (concern ? NEXT.awaiting_concern : scoping ? NEXT.awaiting_scope : NEXT[status]) || '',
     };
   }
 
@@ -528,6 +529,12 @@ class Delegation {
   // what this conversation has left on that host so far.
   pending(task) {
     const request = task.interaction?.status === 'pending' ? task.interaction : null;
+    if (request?.kind === 'approval' && request.tool === 'scope') {
+      return {
+        kind: 'scope', request_id: request.id, summary: request.scope?.summary || '', change: request.scope?.change || [], keep: request.scope?.keep || [],
+        how: '认可：decide allow；要调整：decide deny，reason 里写怎么改。',
+      };
+    }
     if (request?.kind === 'approval') {
       const host = this.hosts.list().find(h => h.id === request.hostId);
       const record = task.footprint?.[request.hostId];
@@ -535,6 +542,7 @@ class Delegation {
         kind: 'approval', request_id: request.id,
         purpose: request.purpose || '', risk: request.reason, tool: request.tool,
         ...(request.command ? { command: request.command } : { path: request.path }),
+        ...(request.outside ? { outside_scope: request.outside, scope_note: '这一步要改动约定范围外、原本就有的东西。批准只对这一条有效；以后也要动这些，就让 Opsyn 用 scope 扩大范围。' } : {}),
         host: host ? { name: host.name, security_level: LEVEL_NAME[host.securityLevel || 'standard'] } : null,
         undo: request.tool === 'write_file' ? '改动前自动备份，可以撤销' : '不能自动撤销',
         ...(record?.result ? { left_on_host_so_far: clip(footprint.brief(record.result), 1500) } : {}),
@@ -802,6 +810,7 @@ class Delegation {
         'Opsyn 是你的运维协作者，不是命令执行器。它熟悉这些服务器（现场、历史、改过什么），你熟悉项目和用户要什么：一起把服务器上的事做对。',
         '对话：一组相关的工作就是一段对话。用 start_conversation 开始，之后追加要求、回答问题、讨论、做完再接着做，都在同一个对话里 send_message；它记得这段对话里的一切。只有内容不同、或要同时并行的工作才另开对话。',
         '它会质疑：现场和你的说法对不上、要求有风险或有更好的做法时，它会先说出来（conversation_status 里 pending.kind 为 concern）。像对同事那样回应——说明理由坚持，或采纳它的建议；不要无视，也不要换个说法重复同一个要求。',
+        '放手但在掌控之内：改动类工作 Opsyn 先看现场，再把要改动什么、不碰什么交给你认可（pending.kind 为 scope）；范围内它自己做完，要改动范围外原本就有的东西、或者连续失败卡住时，才会再来找你。',
         '风险由程序判定，需要批准的操作交给你（decide）：看清 pending 里的命令、风险和能否撤销，拿不准就先问你的用户。批准不会让护栏失效。',
         '不要干等：Opsyn 干活时你去做自己的事。返回里有 watch.command 时把它放到后台运行（例如 Claude Code 的 run_in_background），它会在需要你、或做完时结束并通知你，然后再用 conversation_status 看详情；没有后台命令时才用 wait_seconds 等。传文件不用找人：upload_files / download_files 直接传，需要你批准时会返回 needs_approval。',
       ].join('\n'),

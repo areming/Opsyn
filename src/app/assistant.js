@@ -487,6 +487,7 @@ export function createAssistantPage(element, app) {
     const r = event.request;
     const live = task.interaction?.id === r.id && task.interaction.status === 'pending' && task.status === 'awaiting_approval';
     if (!live) return '';
+    if (r.tool === 'scope') return scopeCard(r);
     const target = r.command || r.path;
     const lines = String(target).split('\n').length;
     const fold = r.purpose && r.command && (lines > 1 || target.length > 100);
@@ -502,6 +503,27 @@ export function createAssistantPage(element, app) {
           <span class="hint">只允许这一次</span>
           <button class="btn btn-ghost" type="button" data-action="deny">不执行</button>
           <button class="btn btn-danger" type="button" data-action="allow" data-request="${r.id}">${ico('play', 'sm')}允许执行</button>
+        </footer>
+      </article>`;
+  }
+
+  // Delegated change work, before its first change: what it will change and what it leaves alone.
+  // Agreed once; inside it the assistant works on its own, outside it asks again.
+  function scopeCard(r) {
+    const s = r.scope || { summary: '', change: [], keep: [] };
+    return html`
+      <article class="decision" data-kind="approval">
+        <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">${task.origin?.kind === 'agent' ? `等 ${task.origin.name} 认可` : '需要你认可'}</span><h3 class="decision-title">要动手了：改动范围</h3></header>
+        <div class="decision-body">
+          ${s.summary ? prose(s.summary) : ''}
+          <h4 class="section-title">会改动</h4>
+          ${s.change.length ? html`<ul class="checks scope-list">${s.change.map(p => html`<li>${ico('edit')}<span class="mono" translate="no">${p}</span></li>`)}</ul>` : html`<p class="text-xs text-muted">不改动服务器上的文件</p>`}
+          ${s.keep.length ? html`<h4 class="section-title">不碰</h4><ul class="checks scope-list">${s.keep.map(p => html`<li>${ico('lock')}<span>${p}</span></li>`)}</ul>` : ''}
+        </div>
+        <footer class="decision-footer">
+          <span class="hint">范围内自己做完，越出范围会再问</span>
+          <button class="btn btn-ghost" type="button" data-action="deny">不认可</button>
+          <button class="btn btn-primary" type="button" data-action="allow" data-request="${r.id}">${ico('check', 'sm')}认可范围</button>
         </footer>
       </article>`;
   }

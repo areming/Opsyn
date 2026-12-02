@@ -50,6 +50,15 @@ const TOOLS = {
   plan: define('plan',
     '提交方案并结束本轮，等用户确认后才会执行。尚未明确的问题写进 questions。',
     { title: text('方案标题', 100), summary: text('一句话说明', 300), steps: list('步骤：对象和动作', 12), checks: list('验收标准', 6), risks: list('影响或风险', 5), questions: list('待明确的问题，没有则为空数组', 5) }),
+  // Delegated work only (another agent is the requester): agree on what will change before changing it.
+  scope: define('scope',
+    '改动类工作在第一次改动前用它和协作者对齐范围：看完现场后说明要改动哪些路径、哪些已有的东西不碰，协作者认可后再动手。只看不改的工作不用。范围内放手做；要改动范围外已有的东西时程序会先交给协作者决定。做到一半发现要扩大范围就再调用一次，写完整的新范围。',
+    {
+      summary: text('一两句话：要做成什么、怎么做', 600),
+      change: list('会新建或改动的绝对路径（文件或目录，目录包含其下所有内容），例如 /etc/nginx/sites-available/example.com、/var/www/example', 30, 1000),
+      keep: list('明确不碰的已有东西，例如 /etc/nginx/nginx.conf、其他站点、docker', 20),
+    },
+    ['summary', 'change', 'keep']),
   finish: define('finish',
     '结束任务。completed：目标已达到并已在服务器上验证；needs_input：确有阻塞，说明需要什么。',
     {
@@ -73,8 +82,10 @@ const MODE_TOOLS = {
 // Tools that may change a server. Their outcome must be known before further changes.
 const MUTATING = new Set(['run', 'write_file', 'upload']);
 
-function toolsFor(mode) {
-  return MODE_TOOLS[mode].map(name => TOOLS[name]);
+// delegated: another agent is the requester, so change work agrees on its scope first (scope).
+function toolsFor(mode, { delegated = false } = {}) {
+  const names = delegated && MODE_TOOLS[mode].includes('write_file') ? [...MODE_TOOLS[mode], 'scope'] : MODE_TOOLS[mode];
+  return names.map(name => TOOLS[name]);
 }
 
 function validate(schema, value, path = '参数') {

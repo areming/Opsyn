@@ -22,6 +22,7 @@ const footprint = require('./footprint.cjs');
 const model = require('./model.cjs');
 const { createRedactor, MIN_LITERAL_LENGTH } = require('./redact.cjs');
 const { riskOf, approvalKey, levelRules, LEVELS, EXTRA_RULES } = require('./risk.cjs');
+const scope = require('./scope.cjs');
 const { AgentRemote, quote } = require('../agent-remote.cjs');
 const { AgentConsole } = require('../agent-console.cjs');
 const { AgentAttachments } = require('../agent-attachments.cjs');
@@ -331,7 +332,7 @@ class AgentService {
     const pending = task.interaction;
     if (pending?.kind !== 'approval' || pending.status !== 'pending' || pending.id !== requestId) throw new Error('这一步已经变化，请查看最新状态');
     pending.status = allow ? 'allowed' : 'denied';
-    const what = pending.command ? `命令 ${pending.command}` : `写入 ${pending.path}`;
+    const what = pending.tool === 'scope' ? `范围：${pending.scope?.change?.join('、')}` : pending.command ? `命令 ${pending.command}` : `写入 ${pending.path}`;
     const who = String(by || '').slice(0, 40);
     const why = String(note || '').trim().slice(0, 500);
     if (who) { pending.by = who; if (why) pending.note = why; }
@@ -348,7 +349,9 @@ class AgentService {
       }
       this.event(task, 'approval', `已允许${said}：${pending.reason}`, { requestId, ...(who ? { by: who } : {}) });
     } else {
-      task.messages.push({ role: 'user', content: `用户拒绝执行（${pending.reason}）：${what}${said}。不要换个写法绕过；改用其他办法，或说明情况后结束。` });
+      task.messages.push({ role: 'user', content: pending.tool === 'scope'
+        ? `协作者没有认可这个范围${said}。按它的意见调整后再用 scope 提出；意见不清楚就用 ask 问它。`
+        : `用户拒绝执行（${pending.reason}）：${what}${said}。不要换个写法绕过；改用其他办法，或说明情况后结束。` });
       this.event(task, 'notice', `已拒绝${said}：${pending.reason}`, { requestId, ...(who ? { by: who } : {}) });
     }
     task.interaction = null;
@@ -367,7 +370,9 @@ class AgentService {
   // Risk gate (see risk.cjs): hold a dangerous call until the user allows exactly this call.
   holdForApproval(run, name, args, event) {
     const { task } = run;
-    const reason = riskOf(name, args, this.hostLevel(args.hostId));
+    const outside = this.outsideScope(run, name, args);
+    const reason = name === 'scope' ? '开工前对齐范围'
+      : [riskOf(name, args, this.hostLevel(args.hostId)), outside.length ? `超出约定范围：${outside.slice(0, 5).join('、')}${outside.length > 5 ? ' 等' : ''}` : ''].filter(Boolean).join('；');
     if (!reason) return null;
     const key = createHash('sha256').update(approvalKey(name, args)).digest('hex');
     const approved = (task.approvals || []).indexOf(key);
@@ -375,13 +380,32 @@ class AgentService {
     const request = {
       id: randomUUID(), kind: 'approval', status: 'pending', key, reason, tool: name, hostId: args.hostId,
       ...(args.purpose ? { purpose: run.redact.text(args.purpose) } : {}),
-      ...(name === 'run' ? { command: run.redact.text(args.command) } : name === 'upload' ? { path: `${args.directory}（上传附件）` } : { path: args.path }),
+      ...(name === 'run' ? { command: run.redact.text(args.command) } : name === 'upload' ? { path: `${args.directory}（上传附件）` }
+        : name === 'scope' ? { scope: run.redact.deep({ summary: args.summary, change: args.change, keep: args.keep }), command: run.redact.text(scopeText(args)) } : { path: args.path }),
+      ...(outside.length ? { outside } : {}),
     };
     this.held.set(task.id, { key, name, args: structuredClone(args) });
     task.interaction = request;
     task.status = 'awaiting_approval';
     this.event(task, 'approval-request', reason, { request: structuredClone(request), toolEvent: event.id });
     return { notExecuted: true, waitingForUser: true, status: 'awaiting_approval', reason: `需要用户确认：${reason}` };
+  }
+
+  // Delegated change work, past its agreed scope: what it would change that was there before (a file
+  // written over, or a path a command writes to) and is neither in the scope nor made by this conversation.
+  outsideScope(run, name, args) {
+    const { task } = run;
+    if (!delegated(task) || !task.scope || !args.hostId) return [];
+    const where = { change: task.scope.change, created: task.created || [], scratch: [footprint.workDirectory(task.id)] };
+    if (name === 'write_file') return args.sha256 === 'missing' ? [] : scope.outside([args.path], where);
+    if (name === 'run') return scope.outside(scope.writeTargets(args.command), where);
+    return [];
+  }
+
+  // How many failures since the requester last spoke make the assistant stop and report: the
+  // strictest of the task's hosts decides.
+  stuckAfter(task) {
+    return Math.min(...task.hostIds.map(id => scope.STUCK_AFTER[this.hostLevel(id).level] || scope.STUCK_AFTER.standard), scope.STUCK_AFTER.standard);
   }
 
   async pause(id) {
@@ -661,7 +685,7 @@ class AgentService {
 
   async loop(run) {
     const { task, controller } = run;
-    const tools = toolsFor(task.mode);
+    const tools = toolsFor(task.mode, { delegated: delegated(task) });
     let nudges = 0;
     await this.observeOnLaunch(run, tools);
     await this.replayApproved(run, tools);
@@ -896,7 +920,7 @@ class AgentService {
   async callTool(run, name, rawArgs, tools) {
     const { task, redact, controller } = run;
     const event = this.event(task, 'tool', '', { name, args: {}, status: 'running' });
-    let result;
+    let result, ran = false;   // ran: it reached the server (a refusal by the guard or the gate is not a failed attempt)
     try {
       if (!tools.some(tool => tool.function.name === name)) throw new Error(task.mode === 'plan' ? '规划阶段不能使用这个工具' : `没有名为 ${name} 的工具`);
       let args;
@@ -909,7 +933,11 @@ class AgentService {
         const held = this.holdForApproval(run, name, args, event);
         if (held) return held;
         if (MUTATING.has(name)) await this.footprintBaseline(run, args.hostId);
-        return await this.dispatch(run, name, args);
+        ran = true;
+        const out = await this.dispatch(run, name, args);
+        // A file this conversation made is its own to change again, in or out of the scope.
+        if (name === 'write_file' && args.sha256 === 'missing' && !out.unchanged) task.created = [...new Set([...(task.created || []), args.path])].slice(-500);
+        return out;
       };
       // Only a file write (read, compare, replace) needs the host to itself; commands run side by side.
       result = name === 'write_file' || name === 'upload' ? await this.withHostLock(args.hostId, execute) : await execute();
@@ -934,11 +962,26 @@ class AgentService {
     event.result = result;
     event.finishedAt = now();
     if (!controller.signal.aborted) this.countFailure(run, name, event.args, result, event.status);
+    if (!controller.signal.aborted && ran && event.status === 'failed' && delegated(task)) streakOf(task).failures = (streakOf(task).failures || 0) + 1;
     return result;
   }
 
   guard(run, name, args) {
     const { task } = run;
+    if (delegated(task) && name !== 'ask' && name !== 'finish') {
+      const failures = streakOf(task).failures || 0;
+      if (failures >= this.stuckAfter(task)) {
+        throw new Error(`协作者上次发话以来已经失败 ${failures} 次：先停下，不要再试。用 ask 带上 concern 告诉协作者——about：卡在哪；evidence：看到的事实、已经排除的原因；suggestion：你判断的原因和下一步打算。它可能知道你看不到的情况（DNS、CDN、机房、项目历史）`);
+      }
+    }
+    if (name === 'run') {
+      const said = [task.prompt, ...task.messages.filter(m => m.role === 'user' && typeof m.content === 'string').map(m => m.content)].join('\n');
+      const made = scope.inventedEmails(args.command, said);
+      if (made.length) throw new Error(`没有人给过邮箱 ${made.join('、')}：会留在外部服务上的邮箱、域名、联系人不要自己编，用 ask 问协作者`);
+    }
+    if (delegated(task) && !task.scope && (name === 'write_file' || (name === 'run' && scope.outside(scope.writeTargets(args.command), { scratch: [footprint.workDirectory(task.id)] }).length))) {
+      throw new Error('这是改动类工作：先用 scope 说明要改动哪些路径、哪些已有的东西不碰，协作者认可后再改（/tmp 和工作目录里的东西不受限制）');
+    }
     if (MUTATING.has(name) && this.unverified(run).includes(args.hostId)) {
       throw new Error('这台主机有结果未知的操作（或任务刚恢复），先用 inspect 或 read_file 核实现场，再做变更');   // invariant 4
     }
@@ -1072,6 +1115,11 @@ class AgentService {
           this.event(task, 'question', '完善方案', { request: structuredClone(task.interaction) });
         }
         return { revision: task.planRevision, waitingForUser: true };
+      }
+      case 'scope': {   // reached only once the requester agreed (the risk gate holds every scope call)
+        task.scope = { summary: args.summary, change: args.change.map(p => p.trim()).filter(p => p.startsWith('/') && p.trim() !== '/'), keep: args.keep, at: now() };
+        this.event(task, 'notice', `范围已认可：${task.scope.change.join('、') || '（不改动服务器文件）'}`);
+        return { agreed: true, change: task.scope.change, note: '在这个范围内放手做；要改动范围外已有的东西时会先交给协作者决定' };
       }
       case 'finish':
         return this.finish(run, args);
@@ -1311,6 +1359,13 @@ class AgentService {
     this.notify({ type: 'agent', taskId: task.id });
     return event;
   }
+}
+
+// Another agent is the requester (delegation over MCP).
+function delegated(task) { return task.origin?.kind === 'agent'; }
+
+function scopeText(args) {
+  return [args.summary, '', '会改动：', ...args.change.map(p => '  ' + p), ...(args.keep.length ? ['不碰：', ...args.keep.map(p => '  ' + p)] : [])].join('\n');
 }
 
 function checkContext(context) {

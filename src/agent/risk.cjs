@@ -10,7 +10,8 @@ const TMP_CLEANUP = /^\s*rm\s+-[a-zA-Z]+(?:\s+\/tmp\/(?!\.\.)[^\s;&|*`$()<>]+)+\
 // every other use of them, or a use we cannot classify, needs approval.
 const FIREWALL = /\b(ip6?tables(?:-save|-restore)?|nft|ufw|firewall-cmd)\b([^;&|\n]*)/g;
 function firewallReadOnly(tool, rest) {
-  const args = rest.replace(/\s*\d*>>?&?\s*\S+/g, '').trim();   // output redirections say nothing about the firewall
+  // Output redirections say nothing about the firewall ("2>&1" arrives cut at the & as a bare "2>").
+  const args = rest.replace(/\s*\d*>>?&?\s*\S*/g, '').trim();
   if (/^ip6?tables-save$/.test(tool)) return true;
   if (/-restore$/.test(tool)) return false;
   if (/^ip6?tables$/.test(tool)) {
@@ -22,8 +23,11 @@ function firewallReadOnly(tool, rest) {
   if (tool === 'firewall-cmd') return /--(?:state|list|get|query|info)/.test(args) && !/--(?:add|remove|set|change|new|delete|reload|complete-reload|runtime-to-permanent|panic|lockdown|direct|reset)/.test(args);
   return false;
 }
+// Headings echoed into the output (echo "=== iptables ===") are text, not commands — unless the
+// text runs something ($(…) or backticks), which keeps it in view.
+const ECHOED = /\b(?:echo|printf)\s+(?:-\w+\s+)*(?:'[^']*'|"[^"$`]*")/g;
 function changesFirewall(command) {
-  for (const [, tool, rest] of command.matchAll(FIREWALL)) if (!firewallReadOnly(tool, rest)) return true;
+  for (const [, tool, rest] of command.replace(ECHOED, 'echo').matchAll(FIREWALL)) if (!firewallReadOnly(tool, rest)) return true;
   return false;
 }
 
@@ -129,6 +133,7 @@ function riskOf(name, args, extra = null) {
 function approvalKey(name, args) {
   const what = name === 'run' ? args.command
     : name === 'upload' ? args.attachmentId + '\n' + args.directory
+    : name === 'scope' ? JSON.stringify([args.summary, args.change, args.keep])
     : args.path + '\n' + createHash('sha256').update(String(args.content ?? '')).digest('hex');
   return JSON.stringify([name, args.hostId || '', what]);
 }
