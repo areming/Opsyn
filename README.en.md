@@ -5,95 +5,54 @@
   </picture>
 </h1>
 
-<p align="center"><b>The ops collaborator for you and your agents.</b></p>
+<p align="center"><b>The ops partner for you and your agents.</b></p>
 
 <p align="center">
-  An SSH terminal and file manager with a server assistant that plays by the rules.<br>
-  Say what you need: it checks the server, does the work and verifies it. It speaks up when it disagrees, asks before anything risky, and keeps your keys on your machine.
+  <a href="README.md">中文</a> · <b>English</b>
 </p>
 
 <p align="center">
-  <a href="https://github.com/areming/Opsyn/releases/latest"><b>Download</b></a> ·
+  <a href="https://www.opsyn.online"><b>Overview &amp; demo</b></a> ·
+  <a href="https://github.com/areming/Opsyn/releases/latest">Download</a> ·
   <a href="docs/mcp.md">Connect an agent</a> ·
-  <a href="#safety-boundaries">Safety</a> ·
-  <a href="CHANGELOG.md">Changelog</a> ·
-  <a href="README.md">中文</a>
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
-
-> The interface is in Chinese. Screenshots below are from the app as it ships.
 
 <p align="center"><img src="docs/images/hosts.png" alt="Hosts page: grouped host cards, online hosts showing live CPU, memory, disk and network" width="880"></p>
 
-## Ask right in the terminal
+Opsyn is an SSH terminal and file client with a server assistant that plays by the rules. Say what you need: it checks the server, does the work and verifies it. It speaks up when it disagrees, asks before anything risky, and keeps your keys on your machine.
 
-Type `# a question` at the prompt and press Enter. The assistant looks around and acts in that same terminal and writes its answer there; Esc hands the prompt back. Tabs, two or four panes, highlighted prompts, paths, IPs and errors, and the host's live load along the bottom.
+Over MCP, agents like Claude Code and Codex can hand server work to it too: your agent knows the project, Opsyn knows the servers. Risky steps are approved by whoever started the work; passwords and first connections stay with you.
 
-<p align="center"><img src="docs/images/terminal-ask.png" alt="Asking about a nearly full disk in the terminal; the assistant finds the logs taking the space and offers a fix" width="880"></p>
+The full overview and a product demo are at **[www.opsyn.online](https://www.opsyn.online)**. The app's interface is in Chinese.
 
-## Check, act, verify
+## Getting started
 
-Describe the job. It inspects the server, makes the change, then verifies each goal for you. Deleting data, restarting services or touching the firewall stops first and shows the exact command; nothing runs until you allow it.
+1. **Install**: download `Opsyn-Setup-*.exe` from [Releases](https://github.com/areming/Opsyn/releases/latest) (Windows; macOS is coming soon). Installers aren't signed yet: if Windows says "Windows protected your PC", click "More info" → "Run anyway".
+2. **Add hosts**: the **+** button (添加主机, Add host) at the top right of the hosts page: address, user, password or key, optional jump host. Already have `~/.ssh/config`? Import it in one go. Check the server fingerprint on the first connection.
+3. **Set up a model**: Settings → 模型 (Model). Any OpenAI-compatible API works (DeepSeek, OpenRouter, OpenAI, local Ollama…) as long as the model supports tool calls. Save several channels and switch with a click.
+4. **Use it**:
+   - In a terminal, type `# a question` and press Enter, e.g. `# disk is almost full`. The assistant looks around and acts in that terminal and writes its answer there; Esc gives the prompt back.
+   - Or open the assistant page, pick hosts and describe the job: it inspects first, proposes a plan, then runs it and verifies each goal.
+   - Deleting data, restarting services or touching the firewall stops first and shows the exact command. Edited files can be undone; say "clean up" to remove temporary files the work left behind.
 
-<table>
-  <tr>
-    <td width="50%"><img src="docs/images/assistant-approval.png" alt="The assistant asks before stopping an old process and restarting the service"></td>
-    <td width="50%"><img src="docs/images/assistant-result.png" alt="After approval the fix is done and both checks pass"></td>
-  </tr>
-  <tr>
-    <td align="center">Stopping a process or restarting a service: it asks first</td>
-    <td align="center">"Done" only after every check passes</td>
-  </tr>
-</table>
+## Connect Claude Code and other agents
 
-- Edited files are backed up and can be undone; say "clean up" to remove temporary files and processes the work left behind.
-- Your own quick tasks: pick a VPS, click "IP reputation", and it starts.
-- Any OpenAI-compatible API (DeepSeek, OpenRouter, OpenAI, local Ollama…); save several channels, switch in one click, fall back automatically when rate-limited.
-
-## Hand it to Claude Code, Codex and other agents
-
-Your agent knows the project; Opsyn knows the servers. Connected over MCP, one piece of work is one conversation: Opsyn inspects, runs and verifies on its own, and raises it first when the facts don't match, a request looks risky or there's a better way.
+Turn on Settings → MCP, copy the link, then:
 
 ```sh
-claude mcp add --transport http opsyn <link>     # copy the link from Settings → MCP
+claude mcp add --transport http opsyn <link>
 ```
 
-- **Whoever starts it, decides**: risky steps go to the agent it works with, with the exact command, the kind of risk and whether it can be undone. An approval covers that one command, its reason is kept, and you can take over at any time.
-- **Speaks your project's language**: agents can add hosts, see the whole environment, pull another machine in mid-task and move files between this computer and servers.
-- **Passwords never pass through it**: entering a password and confirming a server fingerprint the first time are yours alone, inside Opsyn.
+Then just tell your agent "deploy this to the prod box". Setup for Codex, Gemini CLI, Cursor, VS Code, Windsurf and Claude Desktop, plus the tool list: [docs/mcp.md](docs/mcp.md) (Chinese).
 
-Setup for Codex, Gemini CLI, Cursor, VS Code, Windsurf and Claude Desktop, the full tool list and troubleshooting: **[docs/mcp.md](docs/mcp.md)** (Chinese).
+## Safety in brief
 
-<p align="center"><img src="docs/images/assistant-delegated.png" alt="An upgrade started by Claude Code, waiting for Claude Code to decide before restarting the service" width="880"></p>
+- The assistant works only on the hosts chosen for the job, with the rights of the SSH account you picked, and never types into your terminal.
+- Command output goes to the model service you configured; passwords, private keys and common tokens are hidden before sending.
+- Passwords, key passphrases and model keys are encrypted by the OS and stay on this machine. No account, no cloud; connected agents never see a password.
 
-## And the everyday things
-
-- **Hosts**: grouped, with live CPU, memory, disk and network on online hosts; passwords, keys, multi-hop jump hosts, import from `~/.ssh/config`.
-- **Files**: local and server side by side; drag across to upload or download; overwrite, skip or keep both on conflicts.
-- **New computer**: pick hosts, model channels, quick tasks, safety rules and settings, and export one file; passwords and API keys come along only with an export password.
-- **Look and desktop**: four palettes, each dark and light; Ctrl K to find hosts and actions; closing the window keeps it in the tray with terminals connected.
-
-## Safety boundaries
-
-- The assistant works only on the hosts chosen for that conversation, with the rights of the SSH account you picked. It runs commands on its own connection and never types into your terminal.
-- Command output goes to the model service you configured; passwords, private keys and common tokens are hidden before sending (passwords shorter than 8 characters can't be hidden reliably, and you're told so).
-- Dangerous steps always need a yes; mark production hosts "careful" or "strict" and add more steps that need one.
-- Undo covers files the assistant edited; for installed software or started services, use "clean up" or check yourself.
-- SSH passwords, key passphrases and model keys are encrypted by the operating system and stay on this machine. No account, no cloud.
-- Connected agents never see a password; the first connection and fingerprint check are yours to make.
-
-## Download
-
-[Releases](https://github.com/areming/Opsyn/releases/latest): Windows (`Opsyn-Setup-*.exe`). macOS is coming soon.
-
-<details>
-<summary>Installers are not signed yet, so the system stops the first launch</summary>
-
-- **Windows** says "Windows protected your PC": click "More info" → "Run anyway".
-- **macOS 15 and later**: open it once, then go to System Settings → Privacy & Security and click "Open Anyway" near the bottom.
-- **macOS 14 and earlier**: right-click Opsyn in Finder → Open.
-- **"is damaged and can't be opened"**: after dragging it to Applications, run `xattr -cr /Applications/Opsyn.app` in Terminal, then open it.
-
-</details>
+More in the app under Settings → 安全说明 (Safety) and at [www.opsyn.online](https://www.opsyn.online).
 
 ## Build from source
 
@@ -104,7 +63,5 @@ npm ci
 npm start          # run
 npm run dist:win   # Windows installer (dist:mac on macOS)
 ```
-
-Pushing a `v*` tag makes GitHub Actions build installers for all three platforms and publish them.
 
 Licensed under [MIT](LICENSE).
