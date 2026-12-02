@@ -1,14 +1,15 @@
 // Assistant (2.2): one conversation per session, sessions listed on the left by host.
 // Commands sit in the conversation as expandable rows. Only decisions are cards — plan,
 // question, approval (risk gate), recovery, result. Everything else is one line.
+import { tr, LOCALE } from './i18n.mjs';
 import { api, html, raw, ico, render, $, on, dialog, confirm, toast, fail, menu, contextMenu, duration, when, escape, sectionRows, bytes, copied, selectable, uid } from './ui.js';
 import { groupHosts } from './host-order.mjs';
 import { quickTasks, moveQuickTask, DEFAULT_QUICK_TASKS, QUICK_TASK_ICONS, QUICK_TASK_LIMITS } from './quick-tasks.mjs';
 
 const STATUS = {
-  running: ['执行中', 'running'], awaiting_input: ['等你回答', 'warning'], awaiting_approval: ['等你确认', 'warning'], plan_ready: ['方案待确认', 'accent'],
-  awaiting_reply: ['等你回复', 'accent'], needs_input: ['需要补充', 'warning'], completed: ['已完成', 'success'],
-  failed: ['失败', 'danger'], paused: ['已暂停', ''], idle: ['未开始', ''],
+  running: [tr('执行中'), 'running'], awaiting_input: [tr('等你回答'), 'warning'], awaiting_approval: [tr('等你确认'), 'warning'], plan_ready: [tr('方案待确认'), 'accent'],
+  awaiting_reply: [tr('等你回复'), 'accent'], needs_input: [tr('需要补充'), 'warning'], completed: [tr('已完成'), 'success'],
+  failed: [tr('失败'), 'danger'], paused: [tr('已暂停'), ''], idle: [tr('未开始'), ''],
 };
 
 // Minimal, safe markdown for model output: fenced code, tables, lists, headings,
@@ -72,14 +73,14 @@ const shorten = (text, n = 60) => { const line = String(text || '').trim().split
 function toolLabel(event) {
   const a = event.args || {};
   switch (event.name) {
-    case 'run': return a.purpose ? shorten(a.purpose, 48) : `运行 ${shorten(a.command, 48)}`;
-    case 'inspect': return { overview: '检查系统概况', docker: '查看 Docker 容器', service: `检查服务 ${a.target || ''}`, process: `查找进程 ${a.target || ''}` }[a.topic] || '只读检查';
-    case 'read_file': return `读取 ${basename(a.path)}`;
-    case 'write_file': return `${a.purpose ? shorten(a.purpose, 40) : '修改 ' + basename(a.path)}（可撤销）`;
-    case 'upload': return '上传附件';
-    case 'wait': return `等待后台命令 ${a.id || ''}`;
-    case 'cancel': return `停止后台命令 ${a.id || ''}`;
-    case 'web': return a.query ? `搜索 ${shorten(a.query, 40)}` : `读取网页 ${shorten(a.url, 40)}`;
+    case 'run': return a.purpose ? shorten(a.purpose, 48) : tr('运行 {0}', shorten(a.command, 48));
+    case 'inspect': return { overview: tr('检查系统概况'), docker: tr('查看 Docker 容器'), service: tr('检查服务 {0}', a.target || ''), process: tr('查找进程 {0}', a.target || '') }[a.topic] || tr('只读检查');
+    case 'read_file': return tr('读取 {0}', basename(a.path));
+    case 'write_file': return tr('{0}（可撤销）', a.purpose ? shorten(a.purpose, 40) : tr('修改 ') + basename(a.path));
+    case 'upload': return tr('上传附件');
+    case 'wait': return tr('等待后台命令 {0}', a.id || '');
+    case 'cancel': return tr('停止后台命令 {0}', a.id || '');
+    case 'web': return a.query ? tr('搜索 {0}', shorten(a.query, 40)) : tr('读取网页 {0}', shorten(a.url, 40));
     default: return null;   // ask / plan / finish show up as cards instead
   }
 }
@@ -136,7 +137,7 @@ export function createAssistantPage(element, app) {
     else if (composing || !task) main = composeView();
     else main = taskView();
     const ready = state.settings.baseUrl && state.settings.model && !state.settings.keyBroken;
-    render(root, html`${ready ? sidebar() : ''}<section class="assistant-main" aria-label="对话">${main}</section>`);
+    render(root, html`${ready ? sidebar() : ''}<section class="assistant-main" aria-label="${tr('对话')}">${main}</section>`);
     root.dataset.sidebar = String(!!ready);
     const stream = $('.stream', root);
     if (stream) stream.scrollTop = stream.scrollHeight;
@@ -155,22 +156,22 @@ export function createAssistantPage(element, app) {
     const [ownLabel, tone] = STATUS[shown?.status] || ['', ''];
     // A delegated task waits on the agent that sent it, not on the person here.
     const waiting = ['awaiting_approval', 'awaiting_input', 'plan_ready', 'awaiting_reply'].includes(shown?.status);
-    const label = shown?.origin?.kind === 'agent' && waiting ? `等 ${shown.origin.name}` : ownLabel;
+    const label = shown?.origin?.kind === 'agent' && waiting ? tr('等 {0}', shown.origin.name) : ownLabel;
     return html`
       <div class="assistant-header">
-        <h2 class="assistant-title truncate" title="${shown?.prompt || ''}">${shown ? shown.title : '新对话'}</h2>
+        <h2 class="assistant-title truncate" title="${shown?.prompt || ''}">${shown ? shown.title : tr('新对话')}</h2>
         ${shown ? html`<span class="badge ${tone ? 'badge-' + tone : ''}">${label}</span>` : ''}
-        ${shown?.origin?.kind === 'agent' ? html`<span class="badge badge-outline" title="${shown.origin.name} 发起的对话：提问、方案、不同意见和风险操作由它回应，你也可以随时接管">来自 ${shown.origin.name}</span>` : ''}
+        ${shown?.origin?.kind === 'agent' ? html`<span class="badge badge-outline" title="${tr('{0} 发起的对话：提问、方案、不同意见和风险操作由它回应，你也可以随时接管', shown.origin.name)}">${tr('来自 {0}', shown.origin.name)}</span>` : ''}
         <span class="toolbar-spacer"></span>
         ${shown ? usageMeter(shown) : ''}
-        ${shown ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="task-more" aria-label="对话操作" title="更多">${ico('more', 'sm')}</button>` : ''}
+        ${shown ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="task-more" aria-label="${tr('对话操作')}" title="${tr('更多')}">${ico('more', 'sm')}</button>` : ''}
       </div>`;
   }
 
   // Model usage of this conversation (kernel: meter() in service.cjs). One line to decide whether
   // to keep going; the details open below it. Older conversations only know calls and tokens.
-  const compact = new Intl.NumberFormat('zh-CN', { notation: 'compact', maximumFractionDigits: 1 });
-  const count = new Intl.NumberFormat('zh-CN');
+  const compact = new Intl.NumberFormat(LOCALE, { notation: 'compact', maximumFractionDigits: 1 });
+  const count = new Intl.NumberFormat(LOCALE);
   // The details close when you click elsewhere or press Esc, like a menu.
   document.addEventListener('click', event => { for (const d of document.querySelectorAll('.usage-meter[open]')) if (!d.contains(event.target)) d.open = false; });
   document.addEventListener('keydown', event => { if (event.key === 'Escape') for (const d of document.querySelectorAll('.usage-meter[open]')) { d.open = false; d.querySelector('summary').focus(); } });
@@ -185,22 +186,22 @@ export function createAssistantPage(element, app) {
     const tight = live && streak >= max * 0.75;
     const share = (part, whole) => whole ? ` · ${Math.round(part / whole * 100)}%` : '';
     const rows = [
-      ['模型调用', `${count.format(calls)} 次${u?.failed ? `（另有 ${u.failed} 次失败重试）` : ''}`],
-      ...(max && streak ? [['你上次发言后', `${streak} / ${max} 次${tight ? '，快到上限，到了会停下等你' : ''}`]] : []),
-      ['tokens 合计', count.format(tokens)],
+      [tr('模型调用'), tr('{0} 次{1}', count.format(calls), u?.failed ? tr('（另有 {0} 次失败重试）', u.failed) : '')],
+      ...(max && streak ? [[tr('你上次发言后'), tr('{0} / {1} 次{2}', streak, max, tight ? tr('，快到上限，到了会停下等你') : '')]] : []),
+      [tr('tokens 合计'), count.format(tokens)],
       ...(u?.prompt || u?.completion ? [
-        ['输入', `${count.format(u.prompt)}${u.cached ? `，缓存命中 ${count.format(u.cached)}${share(u.cached, u.prompt)}` : ''}`],
-        ['输出', count.format(u.completion)],
+        [tr('输入'), `${count.format(u.prompt)}${u.cached ? tr('，缓存命中 {0}{1}', count.format(u.cached), share(u.cached, u.prompt)) : ''}`],
+        [tr('输出'), count.format(u.completion)],
       ] : []),
       ...(u ? [
-        ...(u.lastPrompt ? [['当前上下文', `${count.format(u.lastPrompt)} tokens（下一次请求从这里起步）`]] : []),
-        ...(u.ms ? [['模型耗时', `${duration(u.ms)}${calls ? `，平均每次 ${duration(u.ms / calls)}` : ''}`]] : []),
-        ...(Object.keys(u.models || {}).length ? [['用过的模型', Object.entries(u.models).map(([m, n]) => `${m} × ${n}`).join('；')]] : []),
+        ...(u.lastPrompt ? [[tr('当前上下文'), tr('{0} tokens（下一次请求从这里起步）', count.format(u.lastPrompt))]] : []),
+        ...(u.ms ? [[tr('模型耗时'), `${duration(u.ms)}${calls ? tr('，平均每次 {0}', duration(u.ms / calls)) : ''}`]] : []),
+        ...(Object.keys(u.models || {}).length ? [[tr('用过的模型'), Object.entries(u.models).map(([m, n]) => `${m} × ${n}`).join('；')]] : []),
       ] : []),
     ];
     return html`
       <details class="usage-meter" data-key="usage" data-tone="${tight ? 'warning' : ''}">
-        <summary title="这个对话的模型用量">${ico('activity', 'sm')}<span class="num">${live ? `${streak}/${max} · ` : ''}${count.format(calls)} 次 · ${compact.format(tokens)}</span></summary>
+        <summary title="${tr('这个对话的模型用量')}">${ico('activity', 'sm')}<span class="num">${live ? `${streak}/${max} · ` : ''}${tr('{0} 次 · {1}', count.format(calls), compact.format(tokens))}</span></summary>
         <dl class="usage-panel">${rows.map(([k, v]) => html`<dt>${k}</dt><dd translate="no">${v}</dd>`)}</dl>
       </details>`;
   }
@@ -216,14 +217,14 @@ export function createAssistantPage(element, app) {
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(t);
     }
-    const groupName = key => key === '*' ? '多台主机' : key === '-' ? '未选主机' : app.hostLabel(key);
+    const groupName = key => key === '*' ? tr('多台主机') : key === '-' ? tr('未选主机') : app.hostLabel(key);
     return html`
-      <aside class="sessions" aria-label="对话列表">
+      <aside class="sessions" aria-label="${tr('对话列表')}">
         <div class="sessions-head">
           ${archivedView
-            ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="archived-close" aria-label="返回对话列表" title="返回">${ico('chevron-left', 'sm')}</button><span class="sessions-title">已归档</span>`
-            : html`<span class="sessions-title">对话</span>
-              <button class="btn btn-icon btn-sm" type="button" data-action="new" aria-label="新对话" title="新对话">${ico('plus', 'sm')}</button>`}
+            ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="archived-close" aria-label="${tr('返回对话列表')}" title="${tr('返回')}">${ico('chevron-left', 'sm')}</button><span class="sessions-title">${tr('已归档')}</span>`
+            : html`<span class="sessions-title">${tr('对话')}</span>
+              <button class="btn btn-icon btn-sm" type="button" data-action="new" aria-label="${tr('新对话')}" title="${tr('新对话')}">${ico('plus', 'sm')}</button>`}
         </div>
         <div class="sessions-list">
           ${shown.length ? [...groups].map(([key, list]) => html`
@@ -237,9 +238,9 @@ export function createAssistantPage(element, app) {
                   <span class="visually-hidden">${STATUS[t.status]?.[0] || ''}</span>
                 </button>`)}
             </div>`)
-            : html`<p class="sessions-empty">还没有对话</p>`}
+            : html`<p class="sessions-empty">${tr('还没有对话')}</p>`}
         </div>
-        ${archived.length && !archivedView ? html`<button class="sessions-archive" type="button" data-action="archived-open">${ico('folder', 'sm')}<span>已归档</span><span class="session-time">${archived.length}</span></button>` : ''}
+        ${archived.length && !archivedView ? html`<button class="sessions-archive" type="button" data-action="archived-open">${ico('folder', 'sm')}<span>${tr('已归档')}</span><span class="session-time">${archived.length}</span></button>` : ''}
       </aside>`;
   }
 
@@ -248,21 +249,22 @@ export function createAssistantPage(element, app) {
       <div class="page">
         <div class="card empty empty-page">
           <span class="empty-icon">${ico('assistant', 'lg')}</span>
-          <h2 class="empty-title">先连接一个模型</h2>
-          <p class="empty-text">${state.settings.keyBroken ? '保存的密钥在这台电脑上解不开，请重新填写' : '任何支持工具调用的 OpenAI 兼容模型都可以'}</p>
-          <button class="btn btn-primary" type="button" data-action="settings">${ico('settings')}设置模型</button>
+          <h2 class="empty-title">${tr('先连接一个模型')}</h2>
+          <p class="empty-text">${state.settings.keyBroken ? tr('保存的密钥在这台电脑上解不开，请重新填写') : tr('任何支持工具调用的 OpenAI 兼容模型都可以')}</p>
+          <button class="btn btn-primary" type="button" data-action="settings">${ico('settings')}${tr('设置模型')}</button>
         </div>
       </div>`;
   }
 
   // Quick tasks under the box (the user's own list; see quick-tasks.mjs). One click starts the
   // conversation, or fills the box for tasks that still need a detail.
-  const quickList = () => quickTasks(store.get().preferences);
+  // The built-in tasks are shared with the main process in Chinese; shown (and sent) in the interface language.
+  const quickList = () => quickTasks(store.get().preferences).map(q => ({ ...q, label: tr(q.label), text: tr(q.text) }));
   function quickTasksRow() {
     const list = quickList();
-    return html`<div class="suggestions" role="group" aria-label="常用任务">${list.map(t => html`
-      <button class="suggestion" type="button" data-quick="${t.id}" title="${t.send ? '点一下直接开始' : '点一下填入输入框'}：${t.text}">${ico(t.icon, 'sm')}<span>${t.label}</span></button>`)}
-      <button class="suggestion suggestion-manage" type="button" data-action="quick-manage" aria-label="管理常用任务" title="添加、修改、排序常用任务">${ico(list.length ? 'edit' : 'plus', 'sm')}${list.length ? '' : html`<span>添加常用任务</span>`}</button>
+    return html`<div class="suggestions" role="group" aria-label="${tr('常用任务')}">${list.map(t => html`
+      <button class="suggestion" type="button" data-quick="${t.id}" title="${t.send ? tr('点一下直接开始') : tr('点一下填入输入框')}：${t.text}">${ico(t.icon, 'sm')}<span>${t.label}</span></button>`)}
+      <button class="suggestion suggestion-manage" type="button" data-action="quick-manage" aria-label="${tr('管理常用任务')}" title="${tr('添加、修改、排序常用任务')}">${ico(list.length ? 'edit' : 'plus', 'sm')}${list.length ? '' : html`<span>${tr('添加常用任务')}</span>`}</button>
     </div>`;
   }
 
@@ -273,21 +275,21 @@ export function createAssistantPage(element, app) {
       ${header()}
       <div class="compose">
         <div class="compose-main">
-          <h2 class="compose-title"><span class="compose-mark" aria-hidden="true">${ico('assistant')}</span>要在服务器上做什么？</h2>
-          <p class="compose-hint">问问题、排查、动手都行；复杂的改动会先给你方案</p>
+          <h2 class="compose-title"><span class="compose-mark" aria-hidden="true">${ico('assistant')}</span>${tr('要在服务器上做什么？')}</h2>
+          <p class="compose-hint">${tr('问问题、排查、动手都行；复杂的改动会先给你方案')}</p>
           <form class="composer composer-large" data-form="start">
-            <label class="visually-hidden" for="assistant-input">任务目标</label>
-            <textarea id="assistant-input" name="prompt" rows="4" placeholder="例如：nginx 为什么 502？／用 Docker 部署 nginx，把 80 端口指向 /srv/site…" required></textarea>
+            <label class="visually-hidden" for="assistant-input">${tr('任务目标')}</label>
+            <textarea id="assistant-input" name="prompt" rows="4" placeholder="${tr('例如：nginx 为什么 502？／用 Docker 部署 nginx，把 80 端口指向 /srv/site…')}" required></textarea>
             <div class="composer-bar">
-              <button class="btn btn-sm btn-ghost" type="button" data-action="pick-hosts" aria-haspopup="menu">${ico('host', 'sm')}${composing.hostIds.length ? composing.hostIds.map(app.hostLabel).join('、') : '选择主机'}</button>
-              ${composing.attachments.map(a => html`<span class="badge badge-outline">${ico('attach', 'sm')}${a.name}<button class="btn btn-icon btn-sm btn-ghost chip-remove" type="button" data-drop="${a.id}" aria-label="移除附件 ${a.name}" title="移除">${ico('close', 'sm')}</button></span>`)}
+              <button class="btn btn-sm btn-ghost" type="button" data-action="pick-hosts" aria-haspopup="menu">${ico('host', 'sm')}${composing.hostIds.length ? composing.hostIds.map(app.hostLabel).join('、') : tr('选择主机')}</button>
+              ${composing.attachments.map(a => html`<span class="badge badge-outline">${ico('attach', 'sm')}${a.name}<button class="btn btn-icon btn-sm btn-ghost chip-remove" type="button" data-drop="${a.id}" aria-label="${tr('移除附件 {0}', a.name)}" title="${tr('移除')}">${ico('close', 'sm')}</button></span>`)}
               <span class="toolbar-spacer"></span>
               ${channelSwitch()}
-              <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="attach" aria-label="添加附件" title="添加附件">${ico('attach', 'sm')}</button>
-              <button class="btn btn-primary btn-sm" type="submit" ${!hosts.length ? raw('disabled') : ''}>${ico('send', 'sm')}发送</button>
+              <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="attach" aria-label="${tr('添加附件')}" title="${tr('添加附件')}">${ico('attach', 'sm')}</button>
+              <button class="btn btn-primary btn-sm" type="submit" ${!hosts.length ? raw('disabled') : ''}>${ico('send', 'sm')}${tr('发送')}</button>
             </div>
           </form>
-          ${!hosts.length ? html`<p class="text-muted">还没有主机，<a href="#hosts" data-action="add-host">先添加一台</a></p>`
+          ${!hosts.length ? html`<p class="text-muted">${tr('还没有主机，')}<a href="#hosts" data-action="add-host">${tr('先添加一台')}</a></p>`
             : quickTasksRow()}
         </div>
       </div>`;
@@ -298,7 +300,7 @@ export function createAssistantPage(element, app) {
     const { channels = [], activeId } = state.settings;
     if (channels.length < 2) return '';
     const active = channels.find(c => c.id === activeId);
-    return html`<button class="btn btn-sm btn-ghost channel-switch" type="button" data-action="pick-channel" aria-haspopup="menu" title="模型通道：${active ? `${active.name}（${active.model}）` : '未选择'}。切换后，之后开始的对话用它">${ico('assistant', 'sm')}<span class="truncate">${active?.name || '选择通道'}</span>${ico('chevron-down', 'sm')}</button>`;
+    return html`<button class="btn btn-sm btn-ghost channel-switch" type="button" data-action="pick-channel" aria-haspopup="menu" title="${tr('模型通道：{0}。切换后，之后开始的对话用它', active ? `${active.name}（${active.model}）` : tr('未选择'))}">${ico('assistant', 'sm')}<span class="truncate">${active?.name || tr('选择通道')}</span>${ico('chevron-down', 'sm')}</button>`;
   }
 
   function pickChannel(button) {
@@ -306,22 +308,22 @@ export function createAssistantPage(element, app) {
     menu(button, [
       ...channels.map(c => ({ label: c.name, meta: c.model, title: `${c.name}（${c.model}）`, checked: c.id === activeId, run: async () => {
         if (c.id === activeId) return;
-        try { state.settings = await api.agentConfigure({ op: 'use', id: c.id }); toast(`已切换到 ${c.name}${task?.status === 'running' ? '，这次运行仍用原来的' : ''}`, { tone: 'success' }); draw(); }
+        try { state.settings = await api.agentConfigure({ op: 'use', id: c.id }); toast(tr('已切换到 {0}{1}', c.name, task?.status === 'running' ? tr('，这次运行仍用原来的') : ''), { tone: 'success' }); draw(); }
         catch (error) { fail(error); }
       } })),
       'separator',
-      { label: '管理通道…', icon: 'settings', run: () => app.navigate('settings', { section: 'model' }) },
+      { label: tr('管理通道…'), icon: 'settings', run: () => app.navigate('settings', { section: 'model' }) },
     ]);
   }
 
   function taskView() {
     const running = task.status === 'running';
     const runningTool = running ? [...task.events].reverse().find(e => e.type === 'tool' && e.status === 'running') : null;
-    const placeholder = running ? '补充要求，例如 不要重启数据库…（立即生效）'
-      : task.status === 'awaiting_input' ? '也可以直接写回答…'
-      : task.status === 'awaiting_approval' ? '也可以直接说怎么做…'
-      : task.status === 'plan_ready' ? '想改方案就直接说…'
-      : '继续对话…';
+    const placeholder = running ? tr('补充要求，例如 不要重启数据库…（立即生效）')
+      : task.status === 'awaiting_input' ? tr('也可以直接写回答…')
+      : task.status === 'awaiting_approval' ? tr('也可以直接说怎么做…')
+      : task.status === 'plan_ready' ? tr('想改方案就直接说…')
+      : tr('继续对话…');
     return html`
       ${header()}
       <div class="assistant">
@@ -334,18 +336,18 @@ export function createAssistantPage(element, app) {
             ${task.notice && !running && task.status !== 'completed' && !task.events.some(e => (e.type === 'notice' && e.content === task.notice) || (e.type === 'result' && e.report?.headline === task.notice)) ? html`<p class="msg-step" data-tone="warning">${ico('status-warning')}${task.notice}</p>` : ''}
           </div>
           <form class="composer" data-form="${running ? 'followup' : 'resume'}">
-            <label class="visually-hidden" for="assistant-input">给助手的消息</label>
+            <label class="visually-hidden" for="assistant-input">${tr('给助手的消息')}</label>
             <textarea id="assistant-input" name="message" rows="2" placeholder="${placeholder}"></textarea>
             <div class="composer-bar">
               ${task.hostIds.map(id => html`<span class="badge badge-outline">${ico('host', 'sm')}${app.hostLabel(id)}</span>`)}
-              ${(task.pendingHostIds || []).map(id => html`<span class="badge badge-outline" title="下一轮开始时加入">${ico('clock', 'sm')}${app.hostLabel(id)}</span>`)}
-              <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="add-hosts" aria-label="给这个对话加主机" title="加主机">${ico('plus', 'sm')}</button>
+              ${(task.pendingHostIds || []).map(id => html`<span class="badge badge-outline" title="${tr('下一轮开始时加入')}">${ico('clock', 'sm')}${app.hostLabel(id)}</span>`)}
+              <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="add-hosts" aria-label="${tr('给这个对话加主机')}" title="${tr('加主机')}">${ico('plus', 'sm')}</button>
               <span class="toolbar-spacer"></span>
               ${channelSwitch()}
               ${running
-                ? html`<button class="btn btn-sm" type="button" data-action="pause">${ico('stop', 'sm')}暂停</button>
-                       <button class="btn btn-primary btn-sm" type="submit">${ico('send', 'sm')}补充</button>`
-                : html`<button class="btn btn-primary btn-sm" type="submit">${ico('send', 'sm')}${task.status === 'paused' ? '继续' : '发送'}</button>`}
+                ? html`<button class="btn btn-sm" type="button" data-action="pause">${ico('stop', 'sm')}${tr('暂停')}</button>
+                       <button class="btn btn-primary btn-sm" type="submit">${ico('send', 'sm')}${tr('补充')}</button>`
+                : html`<button class="btn btn-primary btn-sm" type="submit">${ico('send', 'sm')}${task.status === 'paused' ? tr('继续') : tr('发送')}</button>`}
             </div>
           </form>
         </div>
@@ -367,7 +369,7 @@ export function createAssistantPage(element, app) {
       if (live || group.length <= 3) out.push(html`<div class="cmd-block">${rows}</div>`);
       else {
         const failed = group.filter(e => (CONSOLE_STATE[e.status] || '') === 'failed').length;
-        out.push(html`<details class="cmd-block cmd-fold"><summary>${ico('terminal', 'sm')}<span>${group.length} 步</span><span class="text-muted">${failed ? `${failed} 步失败` : '全部成功'}</span>${ico('chevron-right', 'sm')}</summary>${rows}</details>`);
+        out.push(html`<details class="cmd-block cmd-fold"><summary>${ico('terminal', 'sm')}<span>${tr('{0} 步', group.length)}</span><span class="text-muted">${failed ? tr('{0} 步失败', failed) : tr('全部成功')}</span>${ico('chevron-right', 'sm')}</summary>${rows}</details>`);
       }
       group = [];
     };
@@ -415,11 +417,11 @@ export function createAssistantPage(element, app) {
           <summary>
             <span class="row-state">${state === 'running' ? html`<span class="glyph-spinner" aria-hidden="true"></span>` : ico({ success: 'check', waiting: 'status-warning', skipped: 'stop' }[state] || 'close', 'sm')}</span>
             <span class="console-label">${toolLabel(event)}</span>
-            <span class="console-meta">${state === 'running' ? '运行中' : state === 'waiting' ? (task.origin?.kind === 'agent' ? `等 ${task.origin.name} 决定` : '等你确认') : state === 'skipped' ? '未执行' : r.exitCode !== undefined && r.exitCode !== 0 ? `退出码 ${r.exitCode}` : elapsed}</span>
+            <span class="console-meta">${state === 'running' ? tr('运行中') : state === 'waiting' ? (task.origin?.kind === 'agent' ? tr('等 {0} 决定', task.origin.name) : tr('等你确认')) : state === 'skipped' ? tr('未执行') : r.exitCode !== undefined && r.exitCode !== 0 ? tr('退出码 {0}', r.exitCode) : elapsed}</span>
             ${ico('chevron-right', 'sm')}
           </summary>
           <div class="console-detail">
-            ${command ? html`<div class="console-command"><span>$</span><code translate="no">${command}</code><button class="btn btn-icon btn-sm btn-ghost" type="button" data-copy="${command}" aria-label="复制命令" title="复制命令">${ico('copy', 'sm')}</button></div>` : ''}
+            ${command ? html`<div class="console-command"><span>$</span><code translate="no">${command}</code><button class="btn btn-icon btn-sm btn-ghost" type="button" data-copy="${command}" aria-label="${tr('复制命令')}" title="${tr('复制命令')}">${ico('copy', 'sm')}</button></div>` : ''}
             ${output ? html`<pre class="output" translate="no">${output}</pre>` : ''}
           </div>
         </details>
@@ -433,21 +435,21 @@ export function createAssistantPage(element, app) {
     if (!live) return html`<p class="msg-step">${ico(concern ? 'status-warning' : 'question')}${event.content}：${concern ? concern.about : request.questions.map(q => q.question).join('；')}</p>`;
     return html`
       <form class="decision" data-kind="${concern ? 'concern' : 'question'}" data-form="answer" data-request="${request.id}">
-        <header class="decision-header">${ico(concern ? 'status-warning' : 'question', 'sm')}<span class="decision-kind">${concern ? '不同意见' : '提问'}</span><h3 class="decision-title">${concern ? concern.about : request.questions.length === 1 ? request.questions[0].question : '需要你确认几件事'}</h3></header>
+        <header class="decision-header">${ico(concern ? 'status-warning' : 'question', 'sm')}<span class="decision-kind">${concern ? tr('不同意见') : tr('提问')}</span><h3 class="decision-title">${concern ? concern.about : request.questions.length === 1 ? request.questions[0].question : tr('需要你确认几件事')}</h3></header>
         <div class="decision-body">
-          ${concern ? html`<dl class="concern"><dt>看到的情况</dt><dd>${concern.evidence}</dd><dt>建议</dt><dd>${concern.suggestion}</dd></dl>` : ''}
+          ${concern ? html`<dl class="concern"><dt>${tr('看到的情况')}</dt><dd>${concern.evidence}</dd><dt>${tr('建议')}</dt><dd>${concern.suggestion}</dd></dl>` : ''}
           ${request.questions.map((q, qi) => html`
             <fieldset class="question" data-question="${q.id}">
               ${request.questions.length > 1 || concern ? html`<legend class="field-label">${q.question}</legend>` : html`<legend class="visually-hidden">${q.question}</legend>`}
               ${q.options.length ? html`
                 <div class="choices">
-                  ${q.options.map((o, oi) => html`<label class="choice"><input type="radio" name="q-${q.id}" value="${oi}" ${q.recommendedOption === oi ? raw('checked') : ''} required><span class="choice-text"><span>${o.label}${q.recommendedOption === oi ? html` <span class="badge badge-accent">推荐</span>` : ''}</span><span class="choice-detail">${o.description}</span></span></label>`)}
+                  ${q.options.map((o, oi) => html`<label class="choice"><input type="radio" name="q-${q.id}" value="${oi}" ${q.recommendedOption === oi ? raw('checked') : ''} required><span class="choice-text"><span>${o.label}${q.recommendedOption === oi ? html` <span class="badge badge-accent">${tr('推荐')}</span>` : ''}</span><span class="choice-detail">${o.description}</span></span></label>`)}
                 </div>
-                <input class="input" name="t-${q.id}" placeholder="补充说明（可选）…" aria-label="补充说明" autocomplete="off">`
-              : html`<textarea class="textarea" name="t-${q.id}" rows="2" required aria-label="${q.question}" placeholder="写下你的回答…"></textarea>`}
+                <input class="input" name="t-${q.id}" placeholder="${tr('补充说明（可选）…')}" aria-label="${tr('补充说明')}" autocomplete="off">`
+              : html`<textarea class="textarea" name="t-${q.id}" rows="2" required aria-label="${q.question}" placeholder="${tr('写下你的回答…')}"></textarea>`}
             </fieldset>`)}
         </div>
-        <footer class="decision-footer"><button class="btn btn-primary" type="submit">提交回答</button></footer>
+        <footer class="decision-footer"><button class="btn btn-primary" type="submit">${tr('提交回答')}</button></footer>
       </form>`;
   }
 
@@ -457,25 +459,25 @@ export function createAssistantPage(element, app) {
     const executed = task.events.some(e => e.type === 'approval' && e.revision === p.revision);
     if (executed) return html`
       <details class="cmd-block cmd-fold plan-fold">
-        <summary>${ico('plan', 'sm')}<span>方案：${p.title}</span><span class="badge badge-success">已执行</span>${ico('chevron-right', 'sm')}</summary>
+        <summary>${ico('plan', 'sm')}<span>${tr('方案：{0}', p.title)}</span><span class="badge badge-success">${tr('已执行')}</span>${ico('chevron-right', 'sm')}</summary>
         <div class="plan-fold-body"><ol class="steps">${p.steps.map(s => html`<li><div>${s}</div></li>`)}</ol>
           ${p.checks.length ? html`<ul class="checks">${p.checks.map(c => html`<li>${ico('check')}<span>${c}</span></li>`)}</ul>` : ''}</div>
       </details>`;
-    if (!latest) return html`<p class="msg-step">${ico('plan')}方案 v${p.revision}：${p.title}（已被新版本替代）</p>`;
+    if (!latest) return html`<p class="msg-step">${ico('plan')}${tr('方案 v{0}：{1}（已被新版本替代）', p.revision, p.title)}</p>`;
     return html`
       <article class="decision" data-kind="plan">
-        <header class="decision-header">${ico('plan', 'sm')}<span class="decision-kind">方案</span><h3 class="decision-title">${p.title}</h3><span class="badge">v${p.revision}</span></header>
+        <header class="decision-header">${ico('plan', 'sm')}<span class="decision-kind">${tr('方案')}</span><h3 class="decision-title">${p.title}</h3><span class="badge">v${p.revision}</span></header>
         <div class="decision-body">
           <p>${p.summary}</p>
           <ol class="steps">${p.steps.map(s => html`<li><div>${s}</div></li>`)}</ol>
-          ${p.checks.length ? html`<h4 class="section-title">验收标准</h4><ul class="checks">${p.checks.map(c => html`<li>${ico('check')}<span>${c}</span></li>`)}</ul>` : ''}
-          ${p.risks.length ? html`<h4 class="section-title">影响和风险</h4><ul class="checks" data-tone="warning">${p.risks.map(r => html`<li>${ico('status-warning')}<span>${r}</span></li>`)}</ul>` : ''}
-          ${p.questions.length ? html`<p class="field-error">${ico('question', 'sm')}还有 ${p.questions.length} 个问题待明确，回答后助手会更新方案。</p>` : ''}
+          ${p.checks.length ? html`<h4 class="section-title">${tr('验收标准')}</h4><ul class="checks">${p.checks.map(c => html`<li>${ico('check')}<span>${c}</span></li>`)}</ul>` : ''}
+          ${p.risks.length ? html`<h4 class="section-title">${tr('影响和风险')}</h4><ul class="checks" data-tone="warning">${p.risks.map(r => html`<li>${ico('status-warning')}<span>${r}</span></li>`)}</ul>` : ''}
+          ${p.questions.length ? html`<p class="field-error">${ico('question', 'sm')}${tr('还有 {0} 个问题待明确，回答后助手会更新方案。', p.questions.length)}</p>` : ''}
         </div>
         <footer class="decision-footer">
-          <span class="hint" title="改过的文件都可以撤销">确认后助手会自己做完，危险操作仍会先问你</span>
-          <button class="btn btn-ghost" type="button" data-action="revise">修改方案</button>
-          <button class="btn btn-primary" type="button" data-action="execute" data-revision="${p.revision}" ${p.questions.length ? raw('disabled') : ''}>${ico('play', 'sm')}执行方案</button>
+          <span class="hint" title="${tr('改过的文件都可以撤销')}">${tr('确认后助手会自己做完，危险操作仍会先问你')}</span>
+          <button class="btn btn-ghost" type="button" data-action="revise">${tr('修改方案')}</button>
+          <button class="btn btn-primary" type="button" data-action="execute" data-revision="${p.revision}" ${p.questions.length ? raw('disabled') : ''}>${ico('play', 'sm')}${tr('执行方案')}</button>
         </footer>
       </article>`;
   }
@@ -494,15 +496,15 @@ export function createAssistantPage(element, app) {
     const code = html`<pre class="code" translate="no"><code>${target}</code></pre>`;
     return html`
       <article class="decision" data-kind="approval">
-        <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">${task.origin?.kind === 'agent' ? `等 ${task.origin.name} 决定` : '需要你确认'}</span><h3 class="decision-title">${r.purpose || r.reason}</h3></header>
+        <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">${task.origin?.kind === 'agent' ? tr('等 {0} 决定', task.origin.name) : tr('需要你确认')}</span><h3 class="decision-title">${r.purpose || r.reason}</h3></header>
         <div class="decision-body">
-          <p class="approval-target">${ico('host', 'sm')}${app.hostLabel(r.hostId)}${r.purpose ? html`<span class="badge badge-warning" title="由命令内容判定">${r.reason}</span>` : ''}<span class="text-muted">${r.command ? '将执行' : '将改写'}</span></p>
-          ${fold ? html`<details class="disclosure approval-command"><summary>查看命令（${lines} 行）</summary>${code}</details>` : code}
+          <p class="approval-target">${ico('host', 'sm')}${app.hostLabel(r.hostId)}${r.purpose ? html`<span class="badge badge-warning" title="${tr('由命令内容判定')}">${r.reason}</span>` : ''}<span class="text-muted">${r.command ? tr('将执行') : tr('将改写')}</span></p>
+          ${fold ? html`<details class="disclosure approval-command"><summary>${tr('查看命令（{0} 行）', lines)}</summary>${code}</details>` : code}
         </div>
         <footer class="decision-footer">
-          <span class="hint">只允许这一次</span>
-          <button class="btn btn-ghost" type="button" data-action="deny">不执行</button>
-          <button class="btn btn-danger" type="button" data-action="allow" data-request="${r.id}">${ico('play', 'sm')}允许执行</button>
+          <span class="hint">${tr('只允许这一次')}</span>
+          <button class="btn btn-ghost" type="button" data-action="deny">${tr('不执行')}</button>
+          <button class="btn btn-danger" type="button" data-action="allow" data-request="${r.id}">${ico('play', 'sm')}${tr('允许执行')}</button>
         </footer>
       </article>`;
   }
@@ -513,17 +515,17 @@ export function createAssistantPage(element, app) {
     const s = r.scope || { summary: '', change: [], keep: [] };
     return html`
       <article class="decision" data-kind="approval">
-        <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">${task.origin?.kind === 'agent' ? `等 ${task.origin.name} 认可` : '需要你认可'}</span><h3 class="decision-title">要动手了：改动范围</h3></header>
+        <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">${task.origin?.kind === 'agent' ? tr('等 {0} 认可', task.origin.name) : tr('需要你认可')}</span><h3 class="decision-title">${tr('要动手了：改动范围')}</h3></header>
         <div class="decision-body">
           ${s.summary ? prose(s.summary) : ''}
-          <h4 class="section-title">会改动</h4>
-          ${s.change.length ? html`<ul class="checks scope-list">${s.change.map(p => html`<li>${ico('edit')}<span class="mono" translate="no">${p}</span></li>`)}</ul>` : html`<p class="text-xs text-muted">不改动服务器上的文件</p>`}
-          ${s.keep.length ? html`<h4 class="section-title">不碰</h4><ul class="checks scope-list">${s.keep.map(p => html`<li>${ico('lock')}<span>${p}</span></li>`)}</ul>` : ''}
+          <h4 class="section-title">${tr('会改动')}</h4>
+          ${s.change.length ? html`<ul class="checks scope-list">${s.change.map(p => html`<li>${ico('edit')}<span class="mono" translate="no">${p}</span></li>`)}</ul>` : html`<p class="text-xs text-muted">${tr('不改动服务器上的文件')}</p>`}
+          ${s.keep.length ? html`<h4 class="section-title">${tr('不碰')}</h4><ul class="checks scope-list">${s.keep.map(p => html`<li>${ico('lock')}<span>${p}</span></li>`)}</ul>` : ''}
         </div>
         <footer class="decision-footer">
-          <span class="hint">范围内自己做完，越出范围会再问</span>
-          <button class="btn btn-ghost" type="button" data-action="deny">不认可</button>
-          <button class="btn btn-primary" type="button" data-action="allow" data-request="${r.id}">${ico('check', 'sm')}认可范围</button>
+          <span class="hint">${tr('范围内自己做完，越出范围会再问')}</span>
+          <button class="btn btn-ghost" type="button" data-action="deny">${tr('不认可')}</button>
+          <button class="btn btn-primary" type="button" data-action="allow" data-request="${r.id}">${ico('check', 'sm')}${tr('认可范围')}</button>
         </footer>
       </article>`;
   }
@@ -533,11 +535,11 @@ export function createAssistantPage(element, app) {
     const done = r.outcome === 'completed';
     return html`
       <article class="decision" data-kind="result" data-outcome="${done ? 'done' : 'incomplete'}">
-        <header class="decision-header">${ico(done ? 'status-success' : 'status-warning', 'sm')}<span class="decision-kind">结果</span><h3 class="decision-title">${r.headline}</h3><span class="badge ${done ? 'badge-success' : 'badge-warning'}">${done ? '已完成' : '需要补充'}</span></header>
+        <header class="decision-header">${ico(done ? 'status-success' : 'status-warning', 'sm')}<span class="decision-kind">${tr('结果')}</span><h3 class="decision-title">${r.headline}</h3><span class="badge ${done ? 'badge-success' : 'badge-warning'}">${done ? tr('已完成') : tr('需要补充')}</span></header>
         <div class="decision-body">
           ${r.checks.length ? html`<ul class="checks">${r.checks.map(c => html`<li ${c.status !== 'passed' ? raw(`data-state="fail"`) : ''}>${ico(c.status === 'passed' ? 'check' : c.status === 'failed' ? 'close' : 'question')}<span>${c.label}</span></li>`)}</ul>` : ''}
-          ${r.artifacts?.map(a => html`<div class="deliverable">${ico('link', 'sm')}<span class="deliverable-label">${a.label}</span><span class="mono truncate" translate="no">${a.value}</span><button class="btn btn-icon btn-sm btn-ghost" type="button" data-copy="${a.value}" aria-label="复制 ${a.label}" title="复制">${ico('copy', 'sm')}</button></div>`)}
-          <details class="disclosure"><summary>完整报告</summary>${prose(r.summary)}</details>
+          ${r.artifacts?.map(a => html`<div class="deliverable">${ico('link', 'sm')}<span class="deliverable-label">${a.label}</span><span class="mono truncate" translate="no">${a.value}</span><button class="btn btn-icon btn-sm btn-ghost" type="button" data-copy="${a.value}" aria-label="${tr('复制 {0}', a.label)}" title="${tr('复制')}">${ico('copy', 'sm')}</button></div>`)}
+          <details class="disclosure"><summary>${tr('完整报告')}</summary>${prose(r.summary)}</details>
         </div>
       </article>`;
   }
@@ -561,60 +563,60 @@ export function createAssistantPage(element, app) {
       total.files += r.files.length + r.dirs.length; total.processes += r.processes.length;
       work += r.workdir?.kib || 0;
     }
-    const names = { packages: '软件包', services: '服务', cron: '定时任务', ports: '端口', docker: 'Docker', users: '账户', files: '文件', processes: '后台进程' };
-    const parts = Object.entries(total).filter(([, v]) => v).map(([k, v]) => `${v} 个${names[k]}`);
-    if (work) parts.push(`工作目录 ${bytes(work * 1024)}`);
+    const names = { packages: tr('软件包'), services: tr('服务'), cron: tr('定时任务'), ports: tr('list::端口'), docker: 'Docker', users: tr('账户'), files: tr('文件'), processes: tr('后台进程') };
+    const parts = Object.entries(total).filter(([, v]) => v).map(([k, v]) => tr('{0} 个{1}', v, names[k]));
+    if (work) parts.push(tr('工作目录 {0}', bytes(work * 1024)));
     const latest = records.map(([, record]) => record.scannedAt).filter(Boolean).sort().at(-1);
-    const summary = !scanned ? (running ? '执行完会统计' : '还没有统计结果') : parts.length ? parts.join(' · ') : '没有发现改动';
+    const summary = !scanned ? (running ? tr('执行完会统计') : tr('还没有统计结果')) : parts.length ? parts.join(' · ') : tr('没有发现改动');
     return html`
       <details class="cmd-block cmd-fold footprint" data-key="footprint">
-        <summary>${ico('clipboard', 'sm')}<span>留在服务器上的改动</span><span class="footprint-summary truncate">${summary}</span>${ico('chevron-right', 'sm')}</summary>
+        <summary>${ico('clipboard', 'sm')}<span>${tr('留在服务器上的改动')}</span><span class="footprint-summary truncate">${summary}</span>${ico('chevron-right', 'sm')}</summary>
         <div class="footprint-body">
           ${records.map(([hostId, record]) => footprintHost(hostId, record, records.length > 1))}
-          <p class="footprint-note">${latest ? `统计于 ${when(latest)} · ` : ''}Opsyn 对比第一次改动前后得出，包含这段时间里这台主机上所有人的改动</p>
-          ${scanned && !running && parts.length ? html`<div class="footprint-actions"><button class="btn btn-sm" type="button" data-action="cleanup" title="助手按这份记录删掉临时的东西，保留你要的结果">${ico('trash', 'sm')}让助手清理</button></div>` : ''}
+          <p class="footprint-note">${latest ? tr('统计于 {0} · ', when(latest)) : ''}${tr('Opsyn 对比第一次改动前后得出，包含这段时间里这台主机上所有人的改动')}</p>
+          ${scanned && !running && parts.length ? html`<div class="footprint-actions"><button class="btn btn-sm" type="button" data-action="cleanup" title="${tr('助手按这份记录删掉临时的东西，保留你要的结果')}">${ico('trash', 'sm')}${tr('让助手清理')}</button></div>` : ''}
         </div>
       </details>`;
   }
 
   function footprintHost(hostId, record, named) {
     const r = record.result;
-    const list = (label, items) => items?.length ? html`<div class="footprint-row"><span class="footprint-label">${label}</span><ul class="footprint-items">${items.slice(0, 30).map(item => html`<li class="mono" translate="no">${item}</li>`)}${items.length > 30 ? html`<li class="footprint-note">另有 ${items.length - 30} 项</li>` : ''}</ul></div>` : '';
-    const both = (label, entry) => html`${list(label, entry?.added)}${list(label + '（已移除）', entry?.removed)}`;
+    const list = (label, items) => items?.length ? html`<div class="footprint-row"><span class="footprint-label">${label}</span><ul class="footprint-items">${items.slice(0, 30).map(item => html`<li class="mono" translate="no">${item}</li>`)}${items.length > 30 ? html`<li class="footprint-note">${tr('另有 {0} 项', items.length - 30)}</li>` : ''}</ul></div>` : '';
+    const both = (label, entry) => html`${list(label, entry?.added)}${list(label + tr('（已移除）'), entry?.removed)}`;
     const merge = (...entries) => ({ added: entries.flatMap(e => e?.added || []), removed: entries.flatMap(e => e?.removed || []) });
     const notes = [
       record.error && html`<p class="msg-step" data-tone="warning">${ico('status-warning')}${record.error}</p>`,
-      record.missing && html`<p class="msg-step" data-tone="warning">${ico('status-warning')}改动前的记录已不在服务器上（可能重启过），这次没法对比。</p>`,
-      record.restarted && html`<p class="footprint-note">改动前的记录丢失过，从 ${when(record.restarted)} 起重新记录。</p>`,
+      record.missing && html`<p class="msg-step" data-tone="warning">${ico('status-warning')}${tr('改动前的记录已不在服务器上（可能重启过），这次没法对比。')}</p>`,
+      record.restarted && html`<p class="footprint-note">${tr('改动前的记录丢失过，从 {0} 起重新记录。', when(record.restarted))}</p>`,
     ].filter(Boolean);
     return html`
       <section class="footprint-host">
         ${named ? html`<h4 class="section-title">${ico('host', 'sm')}${app.hostLabel(hostId)}</h4>` : ''}
         ${notes}
         ${r ? html`
-          ${both('软件包', merge(r.packages, r.pip, r.npm))}
-          ${list('新服务', r.units.added)}${list('开机自启', r.enabled.added)}${list('新运行的服务', r.running.added)}${list('停止的服务', r.running.removed)}
-          ${both('定时任务', r.cron)}
-          ${both('监听端口', r.ports)}
+          ${both(tr('软件包'), merge(r.packages, r.pip, r.npm))}
+          ${list(tr('新服务'), r.units.added)}${list(tr('开机自启'), r.enabled.added)}${list(tr('新运行的服务'), r.running.added)}${list(tr('停止的服务'), r.running.removed)}
+          ${both(tr('定时任务'), r.cron)}
+          ${both(tr('监听端口'), r.ports)}
           ${both('Docker', merge(r.containers, r.images, r.volumes))}
-          ${both('账户', r.users)}
-          ${list('新文件夹', r.dirs.map(d => `${d.path}  ${bytes(d.kib * 1024)}`))}
-          ${r.existing ? html`${list('新建的文件', r.files.filter(f => !r.existing.includes(f) && !r.uncertain?.includes(f)))}${list('改过的已有文件', r.existing)}${list('改过的文件', r.uncertain)}` : list('改过的文件', r.files)}
-          ${r.moreFiles ? html`<p class="footprint-note">文件太多，只列出前 ${r.files.length} 个</p>` : ''}
-          ${list('后台进程', r.processes.map(p => `${p.command}  (pid ${p.pid})`))}
-          ${r.workdir?.files ? list('工作目录', [`${r.workdir.files} 个文件 · ${bytes(r.workdir.kib * 1024)}`]) : ''}` : ''}
+          ${both(tr('账户'), r.users)}
+          ${list(tr('新文件夹'), r.dirs.map(d => `${d.path}  ${bytes(d.kib * 1024)}`))}
+          ${r.existing ? html`${list(tr('新建的文件'), r.files.filter(f => !r.existing.includes(f) && !r.uncertain?.includes(f)))}${list(tr('改过的已有文件'), r.existing)}${list(tr('改过的文件'), r.uncertain)}` : list(tr('改过的文件'), r.files)}
+          ${r.moreFiles ? html`<p class="footprint-note">${tr('文件太多，只列出前 {0} 个', r.files.length)}</p>` : ''}
+          ${list(tr('后台进程'), r.processes.map(p => `${p.command}  (pid ${p.pid})`))}
+          ${r.workdir?.files ? list(tr('工作目录'), [tr('{0} 个文件 · {1}', r.workdir.files, bytes(r.workdir.kib * 1024))]) : ''}` : ''}
       </section>`;
   }
 
   function recoveryCard() {
     return html`
       <article class="decision" data-kind="recovery">
-        <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">恢复</span><h3 class="decision-title">${task.status === 'failed' ? '任务出错，已停止' : '任务已停止'}</h3></header>
-        <div class="decision-body"><p class="text-muted">本次任务改过 ${task.recovery.count} 个文件或暂存目录。可以撤销这些改动，回到执行前的状态；通过命令做的其他改动（安装软件、启动服务等）不在撤销范围内。</p></div>
+        <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">${tr('恢复')}</span><h3 class="decision-title">${task.status === 'failed' ? tr('任务出错，已停止') : tr('任务已停止')}</h3></header>
+        <div class="decision-body"><p class="text-muted">${tr('本次任务改过 {0} 个文件或暂存目录。可以撤销这些改动，回到执行前的状态；通过命令做的其他改动（安装软件、启动服务等）不在撤销范围内。', task.recovery.count)}</p></div>
         <footer class="decision-footer">
-          <button class="btn btn-ghost" type="button" data-action="keep">保持现状</button>
-          <button class="btn" type="button" data-action="undo">${ico('undo', 'sm')}撤销改动</button>
-          <button class="btn btn-primary" type="button" data-action="continue">继续排查</button>
+          <button class="btn btn-ghost" type="button" data-action="keep">${tr('保持现状')}</button>
+          <button class="btn" type="button" data-action="undo">${ico('undo', 'sm')}${tr('撤销改动')}</button>
+          <button class="btn btn-primary" type="button" data-action="continue">${tr('继续排查')}</button>
         </footer>
       </article>`;
   }
@@ -634,7 +636,7 @@ export function createAssistantPage(element, app) {
   async function start(form) { return begin(form.prompt.value.trim()); }
   async function begin(prompt) {
     if (!prompt) return;
-    if (!composing.hostIds.length) { toast('请先选择主机', { tone: 'warning' }); return $('[data-action="pick-hosts"]', root)?.focus(); }
+    if (!composing.hostIds.length) { toast(tr('请先选择主机'), { tone: 'warning' }); return $('[data-action="pick-hosts"]', root)?.focus(); }
     const credentials = await secrets(composing.hostIds);
     if (!credentials) return;
     try {
@@ -676,10 +678,10 @@ export function createAssistantPage(element, app) {
   async function pickHosts(button) {
     const { hosts, preferences } = store.get();
     const { value, form } = await dialog({
-      title: '选择主机',
-      body: html`<p class="text-muted">助手只能操作这里选中的主机。</p><ul class="list import-list">${sectionRows(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => html`
+      title: tr('选择主机'),
+      body: html`<p class="text-muted">${tr('助手只能操作这里选中的主机。')}</p><ul class="list import-list">${sectionRows(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => html`
         <li class="row"><label class="check import-check"><input type="checkbox" name="host" value="${h.id}" ${composing.hostIds.includes(h.id) ? raw('checked') : ''}><span class="row-main"><span class="row-title">${h.name}</span><span class="row-meta mono">${h.username}@${h.address}</span></span></label></li>`)}</ul>`,
-      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: '确定', value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('确定'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return false;
     composing.hostIds = [...form.querySelectorAll('input[name="host"]:checked')].map(i => i.value);
@@ -710,30 +712,30 @@ export function createAssistantPage(element, app) {
     } catch (error) { fail(error); }
   }
 
-  const ICON_NAMES = { activity: '状况', shield: '安全', link: '网络', 'status-warning': '故障', trash: '清理', search: '查找', eye: '查看', clock: '定时', key: '密钥', file: '文件', terminal: '命令', refresh: '更新', download: '下载', play: '运行' };
+  const ICON_NAMES = { activity: tr('状况'), shield: tr('安全'), link: tr('网络'), 'status-warning': tr('故障'), trash: tr('清理'), search: tr('查找'), eye: tr('查看'), clock: tr('定时'), key: tr('密钥'), file: tr('文件'), terminal: tr('命令'), refresh: tr('更新'), download: tr('下载'), play: tr('运行') };
   // Add (no task given) or edit one quick task. Resolves true when something was saved.
   async function editQuick(task) {
     const v = task || { icon: 'activity', label: '', text: '', send: true };
     const { value, form } = await dialog({
-      title: task ? '修改常用任务' : '添加常用任务',
+      title: task ? tr('修改常用任务') : tr('添加常用任务'),
       body: html`
         <div class="field">
-          <label class="field-label" for="q-label">名称</label>
-          <input class="input" id="q-label" name="label" value="${v.label}" maxlength="${QUICK_TASK_LIMITS.label}" placeholder="例如 IP 纯净度…" autocomplete="off" required>
+          <label class="field-label" for="q-label">${tr('名称')}</label>
+          <input class="input" id="q-label" name="label" value="${v.label}" maxlength="${QUICK_TASK_LIMITS.label}" placeholder="${tr('例如 IP 纯净度…')}" autocomplete="off" required>
         </div>
         <div class="field">
-          <label class="field-label" for="q-text">让助手做什么</label>
-          <textarea class="textarea" id="q-text" name="text" rows="4" maxlength="${QUICK_TASK_LIMITS.text}" placeholder="例如：检查这台服务器出口 IP 是否在常见黑名单上，给出结论…" required>${v.text}</textarea>
+          <label class="field-label" for="q-text">${tr('让助手做什么')}</label>
+          <textarea class="textarea" id="q-text" name="text" rows="4" maxlength="${QUICK_TASK_LIMITS.text}" placeholder="${tr('例如：检查这台服务器出口 IP 是否在常见黑名单上，给出结论…')}" required>${v.text}</textarea>
         </div>
         <div class="field">
-          <span class="field-label" id="q-icon-label">图标</span>
+          <span class="field-label" id="q-icon-label">${tr('图标')}</span>
           <div class="chips" role="radiogroup" aria-labelledby="q-icon-label" id="q-icon">${QUICK_TASK_ICONS.map(name => html`
             <button class="chip chip-icon" type="button" role="radio" data-icon="${name}" aria-checked="${v.icon === name}" aria-label="${ICON_NAMES[name] || name}" title="${ICON_NAMES[name] || name}">${ico(name, 'sm')}</button>`)}</div>
           <input type="hidden" name="icon" value="${v.icon}">
         </div>
-        <label class="check"><input type="checkbox" name="send" ${v.send ? raw('checked') : ''}><span>点一下直接开始</span></label>
-        <p class="field-help">不勾则只填入输入框，适合还要补一句的任务。</p>`,
-      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: task ? '保存' : '添加', value: 'ok', tone: 'primary' }],
+        <label class="check"><input type="checkbox" name="send" ${v.send ? raw('checked') : ''}><span>${tr('点一下直接开始')}</span></label>
+        <p class="field-help">${tr('不勾则只填入输入框，适合还要补一句的任务。')}</p>`,
+      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: task ? tr('保存') : tr('添加'), value: 'ok', tone: 'primary' }],
       onOpen(element) {
         selectable($('#q-icon', element), '[role="radio"]', 'aria-checked', chip => { $('input[name="icon"]', element).value = chip.dataset.icon; });
         $('#q-label', element).focus();
@@ -751,18 +753,18 @@ export function createAssistantPage(element, app) {
   async function removeQuick(task) {
     const before = quickList();
     await saveQuick(before.filter(q => q.id !== task.id));
-    toast(`已删除“${task.label}”`, { action: '撤销', onAction: () => saveQuick(before), timeout: 6000 });
+    toast(tr('已删除“{0}”', task.label), { action: tr('撤销'), onAction: () => saveQuick(before), timeout: 6000 });
   }
 
   function quickMenu(event, task) {
     const list = quickList();
     const index = list.findIndex(q => q.id === task.id);
     contextMenu(event, [
-      { label: '修改…', icon: 'edit', run: () => editQuick(task) },
-      ...(index > 0 ? [{ label: '往前移', icon: 'chevron-left', run: () => saveQuick(moveQuickTask(list, task.id, -1)) }] : []),
-      ...(index < list.length - 1 ? [{ label: '往后移', icon: 'chevron-right', run: () => saveQuick(moveQuickTask(list, task.id, 1)) }] : []),
+      { label: tr('修改…'), icon: 'edit', run: () => editQuick(task) },
+      ...(index > 0 ? [{ label: tr('往前移'), icon: 'chevron-left', run: () => saveQuick(moveQuickTask(list, task.id, -1)) }] : []),
+      ...(index < list.length - 1 ? [{ label: tr('往后移'), icon: 'chevron-right', run: () => saveQuick(moveQuickTask(list, task.id, 1)) }] : []),
       'separator',
-      { label: '删除', icon: 'trash', danger: true, run: () => removeQuick(task) },
+      { label: tr('删除'), icon: 'trash', danger: true, run: () => removeQuick(task) },
     ]);
   }
 
@@ -773,25 +775,25 @@ export function createAssistantPage(element, app) {
       render($('#q-list', element), html`${list.length ? html`<ul class="list quick-list">${list.map((t, i) => html`
         <li class="row" data-id="${t.id}">
           <span class="quick-icon">${ico(t.icon, 'sm')}</span>
-          <span class="row-main"><span class="row-title">${t.label}</span><span class="row-meta truncate" title="${t.text}">${t.send ? '直接开始' : '填入输入框'} · ${t.text}</span></span>
+          <span class="row-main"><span class="row-title">${t.label}</span><span class="row-meta truncate" title="${t.text}">${t.send ? tr('直接开始') : tr('填入输入框')} · ${t.text}</span></span>
           <span class="quick-actions">
-            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="edit" data-id="${t.id}" aria-label="修改 ${t.label}" title="修改">${ico('edit', 'sm')}</button>
-            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="up" data-id="${t.id}" aria-label="往前移 ${t.label}" title="往前移" ${i === 0 ? raw('disabled') : ''}>${ico('chevron-up', 'sm')}</button>
-            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="down" data-id="${t.id}" aria-label="往后移 ${t.label}" title="往后移" ${i === list.length - 1 ? raw('disabled') : ''}>${ico('chevron-down', 'sm')}</button>
-            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="remove" data-id="${t.id}" aria-label="删除 ${t.label}" title="删除">${ico('trash', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="edit" data-id="${t.id}" aria-label="${tr('修改 {0}', t.label)}" title="${tr('修改')}">${ico('edit', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="up" data-id="${t.id}" aria-label="${tr('往前移 {0}', t.label)}" title="${tr('往前移')}" ${i === 0 ? raw('disabled') : ''}>${ico('chevron-up', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="down" data-id="${t.id}" aria-label="${tr('往后移 {0}', t.label)}" title="${tr('往后移')}" ${i === list.length - 1 ? raw('disabled') : ''}>${ico('chevron-down', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="remove" data-id="${t.id}" aria-label="${tr('删除 {0}', t.label)}" title="${tr('删除')}">${ico('trash', 'sm')}</button>
           </span>
-        </li>`)}</ul>` : html`<p class="text-muted">还没有常用任务。</p>`}
+        </li>`)}</ul>` : html`<p class="text-muted">${tr('还没有常用任务。')}</p>`}
         <div class="quick-manage-bar">
-          <button class="btn btn-sm" type="button" data-q="add" ${list.length >= QUICK_TASK_LIMITS.count ? raw('disabled') : ''}>${ico('plus', 'sm')}添加</button>
+          <button class="btn btn-sm" type="button" data-q="add" ${list.length >= QUICK_TASK_LIMITS.count ? raw('disabled') : ''}>${ico('plus', 'sm')}${tr('添加')}</button>
           <span class="toolbar-spacer"></span>
-          <button class="btn btn-sm btn-ghost" type="button" data-q="reset">恢复默认</button>
+          <button class="btn btn-sm btn-ghost" type="button" data-q="reset">${tr('恢复默认')}</button>
         </div>`);
     };
     await dialog({
-      title: '常用任务',
+      title: tr('常用任务'),
       wide: true,
-      body: html`<p class="field-help">显示在助手输入框下方。右键某个任务也能修改、移动、删除。</p><div id="q-list"></div>`,
-      actions: [{ label: '完成', value: 'ok', tone: 'primary' }],
+      body: html`<p class="field-help">${tr('显示在助手输入框下方。右键某个任务也能修改、移动、删除。')}</p><div id="q-list"></div>`,
+      actions: [{ label: tr('完成'), value: 'ok', tone: 'primary' }],
       onOpen(element) {
         body(element);
         on(element, 'click', '[data-q]', async (_e, button) => {
@@ -803,7 +805,7 @@ export function createAssistantPage(element, app) {
           else if (action === 'up' || action === 'down') await saveQuick(moveQuickTask(list, task.id, action === 'up' ? -1 : 1));
           else if (action === 'remove' && task) await removeQuick(task);
           else if (action === 'reset') {
-            if (!await confirm({ title: '恢复默认的常用任务？', text: '你添加和修改过的常用任务会被替换成内置的几项。', action: '恢复默认' })) return;
+            if (!await confirm({ title: tr('恢复默认的常用任务？'), text: tr('你添加和修改过的常用任务会被替换成内置的几项。'), action: tr('恢复默认') })) return;
             await saveQuick(DEFAULT_QUICK_TASKS);
           }
           body(element);
@@ -817,19 +819,19 @@ export function createAssistantPage(element, app) {
   async function addHosts() {
     const taken = new Set([...task.hostIds, ...(task.pendingHostIds || [])]);
     const hosts = store.get().hosts.filter(h => !taken.has(h.id));
-    if (!hosts.length) return toast('所有主机都已在这个对话里');
+    if (!hosts.length) return toast(tr('所有主机都已在这个对话里'));
     const { value, form } = await dialog({
-      title: '给这个对话加主机',
-      body: html`<p class="text-muted">加入后助手也能操作它们。已在对话里的主机不会被移除。</p><ul class="list import-list">${sectionRows(groupHosts(hosts, store.get().preferences.hostOrder, store.get().preferences.groupOrder), h => html`
+      title: tr('给这个对话加主机'),
+      body: html`<p class="text-muted">${tr('加入后助手也能操作它们。已在对话里的主机不会被移除。')}</p><ul class="list import-list">${sectionRows(groupHosts(hosts, store.get().preferences.hostOrder, store.get().preferences.groupOrder), h => html`
         <li class="row"><label class="check import-check"><input type="checkbox" name="host" value="${h.id}"><span class="row-main"><span class="row-title">${h.name}</span><span class="row-meta mono">${h.username}@${h.address}</span></span></label></li>`)}</ul>`,
-      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: '加入对话', value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('加入对话'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return;
     const hostIds = [...form.querySelectorAll('input[name="host"]:checked')].map(i => i.value);
     if (!hostIds.length) return;
     try {
       const result = await api.agentAddHosts({ id: task.id, hostIds });
-      toast(result.pending ? '已加入，下一轮开始时生效' : `已加入 ${result.added.length} 台主机`, { tone: 'success' });
+      toast(result.pending ? tr('已加入，下一轮开始时生效') : tr('已加入 {0} 台主机', result.added.length), { tone: 'success' });
     } catch (error) { fail(error); }
     scheduleRefresh();
   }
@@ -837,7 +839,7 @@ export function createAssistantPage(element, app) {
   async function archiveTask(id, archived) {
     try {
       state = await api.agentArchive({ id, archived });
-      toast(archived ? '已归档，可以在列表底部的"已归档"里找回' : '已移回对话列表', { tone: 'success' });
+      toast(archived ? tr('已归档，可以在列表底部的"已归档"里找回') : tr('已移回对话列表'), { tone: 'success' });
       if (archived && id === currentId) newConversation([]);
       else draw();
     } catch (error) { fail(error); }
@@ -845,7 +847,7 @@ export function createAssistantPage(element, app) {
 
   // Clean what the conversation left: an ordinary request. The assistant has the record (footprint)
   // in its state and decides itself; the user is asked only where the risk gate asks anyway.
-  const CLEAN_REQUEST = '清理这个对话在服务器上留下的临时东西，保留我要的结果。';
+  const CLEAN_REQUEST = tr('清理这个对话在服务器上留下的临时东西，保留我要的结果。');
   async function cleanupTask() {
     const credentials = await secrets(task.hostIds);
     if (!credentials) return;
@@ -859,24 +861,24 @@ export function createAssistantPage(element, app) {
     let clean = false;
     if (summary.recoverable || summary.traces) {
       const { value } = await dialog({
-        title: `删除「${summary.title}」？`,
+        title: tr('删除「{0}」？', summary.title),
         body: html`
-          <p>这个对话在服务器上还留有${summary.recoverable ? ` ${summary.recoverable} 项撤销备份或附件暂存文件` : ''}${summary.recoverable && summary.traces ? '，以及' : ''}${summary.traces ? ' Opsyn 的工作目录和改动记录' : ''}。</p>
-          <p class="text-muted">清理只删掉这些 Opsyn 自己的文件，任务做过的改动保持不变（之后不能再撤销）；只删除记录则服务器上原样保留。</p>`,
+          <p>${summary.recoverable && summary.traces ? tr('这个对话在服务器上还留有 {0} 项撤销备份或附件暂存文件，以及 Opsyn 的工作目录和改动记录。', summary.recoverable) : summary.recoverable ? tr('这个对话在服务器上还留有 {0} 项撤销备份或附件暂存文件。', summary.recoverable) : tr('这个对话在服务器上还留有 Opsyn 的工作目录和改动记录。')}</p>
+          <p class="text-muted">${tr('清理只删掉这些 Opsyn 自己的文件，任务做过的改动保持不变（之后不能再撤销）；只删除记录则服务器上原样保留。')}</p>`,
         actions: [
-          { label: '取消', value: 'cancel', tone: 'ghost' },
-          { label: '只删除记录', value: 'local' },
-          { label: '清理服务器并删除', value: 'clean', tone: 'primary' },
+          { label: tr('取消'), value: 'cancel', tone: 'ghost' },
+          { label: tr('只删除记录'), value: 'local' },
+          { label: tr('清理服务器并删除'), value: 'clean', tone: 'primary' },
         ],
       });
       if (value !== 'clean' && value !== 'local') return false;
       clean = value === 'clean';
-    } else if (!(await confirm({ title: `删除「${summary.title}」？`, text: '只删除本机上的对话记录，不影响服务器。', action: '删除对话' }))) return false;
+    } else if (!(await confirm({ title: tr('删除「{0}」？', summary.title), text: tr('只删除本机上的对话记录，不影响服务器。'), action: tr('删除对话') }))) return false;
     const credentials = clean ? await secrets(summary.hostIds) : {};
     if (!credentials) return false;
     try {
       const result = await api.agentRemove({ id, clean, credentials });
-      toast(clean ? `已清理 ${result.cleaned} 项并删除对话` : '已删除对话', { tone: 'success' });
+      toast(clean ? tr('已清理 {0} 项并删除对话', result.cleaned) : tr('已删除对话'), { tone: 'success' });
       if (id === currentId) { currentId = null; task = null; }
       await refresh();
       return true;
@@ -915,13 +917,13 @@ export function createAssistantPage(element, app) {
     const id = button.dataset.task;
     const summary = state.tasks.find(t => t.id === id);
     contextMenu(event, [
-      { label: '打开', icon: 'assistant', run: () => openTask(id) },
-      { label: '在新对话里继续这台主机', icon: 'plus', run: () => newConversation(summary?.hostIds || []) },
+      { label: tr('打开'), icon: 'assistant', run: () => openTask(id) },
+      { label: tr('在新对话里继续这台主机'), icon: 'plus', run: () => newConversation(summary?.hostIds || []) },
       'separator',
       ...(state.runningIds?.includes(id) ? [] : [summary?.archived
-        ? { label: '移回对话列表', icon: 'undo', run: () => archiveTask(id, false) }
-        : { label: '归档', icon: 'folder', run: () => archiveTask(id, true) }]),
-      { label: '删除对话…', icon: 'trash', danger: true, run: () => removeTask(id) },
+        ? { label: tr('移回对话列表'), icon: 'undo', run: () => archiveTask(id, false) }
+        : { label: tr('归档'), icon: 'folder', run: () => archiveTask(id, true) }]),
+      { label: tr('删除对话…'), icon: 'trash', danger: true, run: () => removeTask(id) },
     ]);
   });
   // Drop files on the new-task composer to attach them.
@@ -989,23 +991,23 @@ export function createAssistantPage(element, app) {
       }
       if (action === 'cleanup') return cleanupTask();
       if (action === 'undo') {
-        if (!(await confirm({ title: '撤销本任务的文件改动？', text: '被修改过的文件会恢复成任务开始前的内容；如果文件在任务之后又被改过，会跳过它并告诉你。', action: '撤销改动', tone: 'primary' }))) return;
+        if (!(await confirm({ title: tr('撤销本任务的文件改动？'), text: tr('被修改过的文件会恢复成任务开始前的内容；如果文件在任务之后又被改过，会跳过它并告诉你。'), action: tr('撤销改动'), tone: 'primary' }))) return;
         const credentials = await secrets(task.hostIds);
         if (!credentials) return;
         const result = await api.agentRecover({ id: task.id, action: 'undo', credentials });
-        toast(result.failed ? `已撤销 ${result.restored} 项，${result.failed} 项未能撤销` : `已撤销 ${result.restored} 项`, { tone: result.failed ? 'warning' : 'success' });
+        toast(result.failed ? tr('已撤销 {0} 项，{1} 项未能撤销', result.restored, result.failed) : tr('已撤销 {0} 项', result.restored), { tone: result.failed ? 'warning' : 'success' });
         return scheduleRefresh();
       }
       if (action === 'task-more') {
         return menu(button, [
-          { label: '在新对话里继续这台主机', icon: 'plus', run: () => newConversation() },
-          { label: '复制第一句话', icon: 'copy', run: () => api.writeClipboard(task.prompt).then(() => toast('已复制')).catch(fail) },
-          { label: '加主机…', icon: 'host', run: addHosts },
+          { label: tr('在新对话里继续这台主机'), icon: 'plus', run: () => newConversation() },
+          { label: tr('复制第一句话'), icon: 'copy', run: () => api.writeClipboard(task.prompt).then(() => toast(tr('已复制'))).catch(fail) },
+          { label: tr('加主机…'), icon: 'host', run: addHosts },
           'separator',
           ...(task.status === 'running' ? [] : [task.archived
-            ? { label: '移回对话列表', icon: 'undo', run: () => archiveTask(task.id, false) }
-            : { label: '归档', icon: 'folder', run: () => archiveTask(task.id, true) }]),
-          { label: '删除对话…', icon: 'trash', danger: true, run: () => removeTask(task.id) },
+            ? { label: tr('移回对话列表'), icon: 'undo', run: () => archiveTask(task.id, false) }
+            : { label: tr('归档'), icon: 'folder', run: () => archiveTask(task.id, true) }]),
+          { label: tr('删除对话…'), icon: 'trash', danger: true, run: () => removeTask(task.id) },
         ]);
       }
     } catch (error) { fail(error); scheduleRefresh(); }
@@ -1017,11 +1019,11 @@ export function createAssistantPage(element, app) {
     const since = Date.parse(task.events.at(-1)?.at || '') || Date.now();
     const preview = thinking?.taskId === task.id && thinking.events === task.events.length ? thinking.text : '';
     return html`<div class="msg-step thinking-step" data-thinking data-since="${since}">
-      <span class="glyph-spinner" aria-hidden="true"></span><span><span class="shimmer">思考中…</span><span class="text-muted" data-elapsed>${elapsed(since)}</span></span>
+      <span class="glyph-spinner" aria-hidden="true"></span><span><span class="shimmer">${tr('思考中…')}</span><span class="text-muted" data-elapsed>${elapsed(since)}</span></span>
       <span class="thinking-preview text-muted truncate" data-thinking-preview>${preview}</span>
     </div>`;
   }
-  const elapsed = since => { const s = Math.floor((Date.now() - since) / 1000); return s >= 3 ? ` ${s} 秒` : ''; };
+  const elapsed = since => { const s = Math.floor((Date.now() - since) / 1000); return s >= 3 ? tr(' {0} 秒', s) : ''; };
   setInterval(() => {
     const step = $('[data-thinking]', root);
     if (step) $('[data-elapsed]', step).textContent = elapsed(Number(step.dataset.since));

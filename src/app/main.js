@@ -1,4 +1,5 @@
 // Opsyn 2.0 renderer entry: app shell, navigation, theme, prompts, command palette.
+import { tr, LOCALE } from './i18n.mjs';
 import { hydrateIcons, icon } from '../ui/icons.js';
 import { api, html, raw, ico, render, $, $$, on, dialog, toast, fail, createStore, escape, setCollapsedGroups, brandMark, brandWordmark } from './ui.js';
 import { createHostsPage } from './hosts.js';
@@ -10,10 +11,10 @@ import { createTelemetry } from './telemetry.js';
 import { openHelp } from './guide.js';
 
 const PAGES = [
-  { id: 'hosts', label: '主机', icon: 'host' },
-  { id: 'terminal', label: '终端', icon: 'terminal' },
-  { id: 'files', label: '文件', icon: 'folder' },
-  { id: 'assistant', label: '助手', icon: 'assistant' },
+  { id: 'hosts', label: tr('主机'), icon: 'host' },
+  { id: 'terminal', label: tr('终端'), icon: 'terminal' },
+  { id: 'files', label: tr('文件'), icon: 'folder' },
+  { id: 'assistant', label: tr('助手'), icon: 'assistant' },
 ];
 
 const store = createStore({ hosts: [], preferences: {}, page: 'hosts' });
@@ -30,28 +31,32 @@ const app = {
 };
 app.telemetry = createTelemetry(app);
 
+// The page's own static text (index.html) and language.
+document.documentElement.lang = LOCALE;
+for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = tr(node.textContent.trim());
+
 // ---- shell ----------------------------------------------------------------------
 function renderShell() {
   render($('#app'), html`
-    <nav class="rail" aria-label="主导航">
-      <div class="rail-brand"><a href="#hosts" data-page="hosts" title="Opsyn · 回到主机">${brandMark(28, 'Opsyn')}</a></div>
+    <nav class="rail" aria-label="${tr('主导航')}">
+      <div class="rail-brand"><a href="#hosts" data-page="hosts" title="${tr('Opsyn · 回到主机')}">${brandMark(28, 'Opsyn')}</a></div>
       <div class="rail-nav">
         ${PAGES.map(p => html`<a class="rail-item" href="#${p.id}" data-page="${p.id}">${ico(p.icon)}${p.label}</a>`)}
       </div>
       <div class="rail-bottom">
-        <a class="rail-item" href="#settings" data-page="settings">${ico('settings')}设置</a>
+        <a class="rail-item" href="#settings" data-page="settings">${ico('settings')}${tr('设置')}</a>
       </div>
     </nav>
     <header class="topbar">
       <span class="topbar-brand" translate="no">${brandWordmark(15)}</span>
-      <h1 class="visually-hidden" id="page-title">主机</h1>
+      <h1 class="visually-hidden" id="page-title">${tr('主机')}</h1>
       <span class="toolbar-spacer"></span>
       <div class="global-search" id="global-search-box">
         ${ico('search', 'sm')}
-        <input id="global-search" type="text" role="combobox" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list" aria-keyshortcuts="Control+K" aria-label="搜索主机或操作" placeholder="搜索主机或操作…" autocomplete="off" spellcheck="false">
+        <input id="global-search" type="text" role="combobox" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list" aria-keyshortcuts="Control+K" aria-label="${tr('搜索主机或操作')}" placeholder="${tr('搜索主机或操作…')}" autocomplete="off" spellcheck="false">
         <kbd class="kbd">Ctrl K</kbd>
       </div>
-      <button class="btn btn-ghost btn-icon" type="button" id="help-button" aria-label="使用说明" title="使用说明">${ico('question')}</button>
+      <button class="btn btn-ghost btn-icon" type="button" id="help-button" aria-label="${tr('使用说明')}" title="${tr('使用说明')}">${ico('question')}</button>
       <button class="btn btn-ghost btn-icon" type="button" id="theme-toggle"></button>
     </header>
     <main class="content" id="main" tabindex="-1">
@@ -70,7 +75,7 @@ function navigate(page, params) {
     if (item.dataset.page === page) item.setAttribute('aria-current', 'page');
     else item.removeAttribute('aria-current');
   }
-  $('#page-title').textContent = page === 'settings' ? '设置' : PAGES.find(p => p.id === page).label;
+  $('#page-title').textContent = page === 'settings' ? tr('设置') : PAGES.find(p => p.id === page).label;
   search.reset(page, previous !== page);
   store.set({ page });
   if (location.hash !== '#' + page) history.replaceState(null, '', '#' + page);
@@ -84,7 +89,7 @@ function applyTheme() {
   const palette = store.get().preferences.palette;
   if (palette && palette !== 'opsyn') document.documentElement.dataset.palette = palette; else delete document.documentElement.dataset.palette;
   const toggle = $('#theme-toggle');
-  const label = light ? '切换到暗色主题' : '切换到亮色主题';
+  const label = light ? tr('切换到暗色主题') : tr('切换到亮色主题');
   toggle.innerHTML = icon(light ? 'moon' : 'sun');
   toggle.setAttribute('aria-label', label);
   toggle.title = label;
@@ -101,7 +106,7 @@ async function setPreferences(patch) {
 // ---- hosts & credentials -----------------------------------------------------------
 function hostLabel(id) {
   const host = store.get().hosts.find(h => h.id === id);
-  return host ? host.name : '已删除的主机';
+  return host ? host.name : tr('已删除的主机');
 }
 
 function route(hostId) {
@@ -126,9 +131,9 @@ async function credentials(hostId, { force = false, reason = '' } = {}) {
     const needsPassword = host.auth === 'password' && (force || !host.hasPassword);
     const needsPassphrase = host.auth === 'key' && force;
     if (!needsPassword && !needsPassphrase) continue;
-    const label = needsPassword ? '密码' : '私钥口令';
+    const label = needsPassword ? tr('密码') : tr('私钥口令');
     const { value, data } = await dialog({
-      title: `连接 ${host.name}`,
+      title: tr('连接 {0}', host.name),
       body: html`
         ${reason ? html`<p class="field-error">${ico('status-error', 'sm')}${reason}</p>` : ''}
         <p class="text-muted mono">${host.username}@${host.address}${host.port !== 22 ? ':' + host.port : ''}</p>
@@ -136,8 +141,8 @@ async function credentials(hostId, { force = false, reason = '' } = {}) {
           <label class="field-label" for="cred-secret">${label}</label>
           <input class="input" id="cred-secret" name="secret" type="password" autocomplete="off" ${needsPassword ? raw('required') : ''} autofocus>
         </div>
-        ${needsPassword ? html`<label class="check"><input type="checkbox" name="remember" ${store.get().delegateOn ? raw('checked') : ''}><span title="用系统加密保存在本机，不会上传。其他智能体派来的活要用保存的密码连接">记住密码</span></label>` : ''}`,
-      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: '连接', value: 'ok', tone: 'primary' }],
+        ${needsPassword ? html`<label class="check"><input type="checkbox" name="remember" ${store.get().delegateOn ? raw('checked') : ''}><span title="${tr('用系统加密保存在本机，不会上传。其他智能体派来的活要用保存的密码连接')}">${tr('记住密码')}</span></label>` : ''}`,
+      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('连接'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return null;
     if (needsPassword) {
@@ -161,7 +166,7 @@ async function credentials(hostId, { force = false, reason = '' } = {}) {
 // ---- prompts from the main process (host keys, destructive confirmations) ----------
 const openPrompts = new Map();
 async function showPrompt({ id, options }) {
-  const buttons = options.buttons || ['取消', '确定'];
+  const buttons = options.buttons || [tr('取消'), tr('确定')];
   const tone = options.type === 'warning' || options.type === 'error' ? 'danger' : 'primary';
   const { value } = await dialog({
     title: options.message,
@@ -188,15 +193,15 @@ const search = (() => {
   const input = () => $('#global-search');
   const actions = () => [
     ...store.get().hosts.flatMap(h => [
-      { label: h.name, verb: '终端', hint: h.address, icon: 'terminal', run: () => navigate('terminal', { hostId: h.id }) },
-      { label: h.name, verb: '文件', hint: h.address, icon: 'folder', run: () => navigate('files', { hostId: h.id }) },
-      { label: h.name, verb: '助手', hint: h.address, icon: 'assistant', run: () => navigate('assistant', { hostIds: [h.id] }) },
+      { label: h.name, verb: tr('终端'), hint: h.address, icon: 'terminal', run: () => navigate('terminal', { hostId: h.id }) },
+      { label: h.name, verb: tr('文件'), hint: h.address, icon: 'folder', run: () => navigate('files', { hostId: h.id }) },
+      { label: h.name, verb: tr('助手'), hint: h.address, icon: 'assistant', run: () => navigate('assistant', { hostIds: [h.id] }) },
     ]),
-    { label: '添加主机', icon: 'plus', run: () => navigate('hosts', { add: true }) },
-    { label: '新建助手任务', icon: 'assistant', run: () => navigate('assistant', { compose: true }) },
-    { label: '模型设置', icon: 'settings', run: () => navigate('settings', { section: 'model' }) },
-    { label: '使用说明', icon: 'question', run: () => openHelp() },
-    { label: '切换主题', icon: store.get().preferences.theme === 'light' ? 'moon' : 'sun', run: () => setPreferences({ theme: store.get().preferences.theme === 'light' ? 'dark' : 'light' }) },
+    { label: tr('添加主机'), icon: 'plus', run: () => navigate('hosts', { add: true }) },
+    { label: tr('新建助手任务'), icon: 'assistant', run: () => navigate('assistant', { compose: true }) },
+    { label: tr('模型设置'), icon: 'settings', run: () => navigate('settings', { section: 'model' }) },
+    { label: tr('使用说明'), icon: 'question', run: () => openHelp() },
+    { label: tr('切换主题'), icon: store.get().preferences.theme === 'light' ? 'moon' : 'sun', run: () => setPreferences({ theme: store.get().preferences.theme === 'light' ? 'dark' : 'light' }) },
   ];
   const filtering = () => store.get().page === 'hosts';
   function close() {
@@ -216,7 +221,7 @@ const search = (() => {
       panel.className = 'search-results';
       panel.id = 'search-results';
       panel.setAttribute('role', 'listbox');
-      panel.setAttribute('aria-label', '搜索结果');
+      panel.setAttribute('aria-label', tr('搜索结果'));
       panel.popover = 'manual';
       document.body.append(panel);
       panel.showPopover?.();
@@ -228,7 +233,7 @@ const search = (() => {
     Object.assign(panel.style, { left: rect.left + 'px', top: rect.bottom + 6 + 'px', width: rect.width + 'px' });
     render(panel, matches.length
       ? html`${matches.map((a, i) => html`<li class="search-result" role="option" id="search-option-${i}" data-index="${i}" aria-selected="${i === active}">${ico(a.icon, 'sm')}<span class="search-result-label truncate">${a.label}</span>${a.verb ? html`<span class="search-result-verb">${a.verb}</span>` : ''}<span class="search-result-hint mono truncate">${a.hint || ''}</span></li>`)}`
-      : html`<li class="search-empty">没有匹配的结果</li>`);
+      : html`<li class="search-empty">${tr('没有匹配的结果')}</li>`);
     if (matches.length) box.setAttribute('aria-activedescendant', 'search-option-' + active);
   }
   function pick(index) {
@@ -267,7 +272,7 @@ const search = (() => {
       close();
       if (store.get().hostQuery) store.set({ hostQuery: '' });
     }
-    box.placeholder = page === 'hosts' ? '搜索主机…' : '搜索主机或操作…';
+    box.placeholder = page === 'hosts' ? tr('搜索主机…') : tr('搜索主机或操作…');
   }
   return { bind, reset, focus: () => { input().focus(); input().select(); } };
 })();
@@ -281,7 +286,7 @@ function updateArrived(update) {
   if (rail) rail.dataset.update = String(!!result?.newer);
   if (!result?.newer || store.get().preferences.updateSeen === result.latest) return;
   setPreferences({ updateSeen: result.latest });
-  toast(`Opsyn ${result.latest} 可以更新了`, { action: '查看', onAction: () => api.openRelease(result.url).catch(fail), timeout: 15000 });
+  toast(tr('Opsyn {0} 可以更新了', result.latest), { action: tr('查看'), onAction: () => api.openRelease(result.url).catch(fail), timeout: 15000 });
 }
 
 // ---- delegated work ---------------------------------------------------------------------
@@ -294,7 +299,7 @@ function showDelegateActivity(list = []) {
   if (!rail) return;
   if (!list.length) { delete rail.dataset.working; rail.removeAttribute('title'); return; }
   rail.dataset.working = working.length ? 'true' : 'waiting';
-  rail.title = list.map(a => `${a.waiting ? `等 ${a.by} 决定` : `${a.by} 发起`}：${a.title}（${a.hosts.join('、')}）`).join('\n');
+  rail.title = list.map(a => `${a.waiting ? tr('等 {0} 决定', a.by) : tr('{0} 发起', a.by)}：${a.title}（${a.hosts.join('、')}）`).join('\n');
 }
 
 // ---- boot -----------------------------------------------------------------------------
@@ -302,7 +307,7 @@ async function boot() {
   renderShell();
   const initial = await api.init();
   setCollapsedGroups(initial.preferences.collapsedGroups);
-  store.set({ hosts: initial.hosts, preferences: initial.preferences, version: initial.version, update: initial.update });
+  store.set({ hosts: initial.hosts, preferences: initial.preferences, version: initial.version, update: initial.update, language: initial.language });
   document.documentElement.dataset.platform = initial.platform;   // window buttons sit in our top bar
   for (const metrics of initial.metrics || []) app.telemetry.accept(metrics);
   api.delegateInfo().then(info => { store.set({ delegateOn: info.enabled }); showDelegateActivity(info.activity); }).catch(() => {});
@@ -323,7 +328,7 @@ async function boot() {
     if (event.type === 'delegate') api.delegateInfo().then(info => store.set({ delegateOn: info.enabled })).catch(() => {});
     // Another agent added a host: it waits for the person's password and first connection.
     if (event.type === 'delegate-activity') showDelegateActivity(event.activity);
-    if (event.type === 'delegate-host') toast(`${event.by} 添加了主机 ${event.name}：填写密码并连接一次就能用`, { action: '去连接', onAction: () => navigate('terminal', { hostId: event.hostId }), timeout: 15000 });
+    if (event.type === 'delegate-host') toast(tr('{0} 添加了主机 {1}：填写密码并连接一次就能用', event.by, event.name), { action: tr('去连接'), onAction: () => navigate('terminal', { hostId: event.hostId }), timeout: 15000 });
     if (event.type === 'app-prompt') showPrompt(event);
     if (event.type === 'app-prompt-closed') { const element = openPrompts.get(event.id); openPrompts.delete(event.id); element?.close(); }
     for (const handler of listeners.get(event.type) || []) handler(event);
@@ -339,7 +344,7 @@ async function boot() {
 
   const migrated = initial.migration;
   if (migrated) {
-    toast(`已从旧版本导入${migrated.hosts ? ` ${migrated.hosts} 台其他项目的主机` : ''}${migrated.settings ? '和模型设置' : ''}。`, { tone: 'success', timeout: 8000 });
+    toast(tr('已从旧版本导入{0}{1}。', migrated.hosts ? tr(' {0} 台其他项目的主机', migrated.hosts) : '', migrated.settings ? tr('和模型设置') : ''), { tone: 'success', timeout: 8000 });
   }
 
   if (initial.update?.result) updateArrived(initial.update);
@@ -348,7 +353,7 @@ async function boot() {
 }
 
 boot().catch(error => {
-  document.body.textContent = '启动失败：' + (error?.message || error);
+  document.body.textContent = tr('启动失败：') + (error?.message || error);
 });
 
 export { escape };

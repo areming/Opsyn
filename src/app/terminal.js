@@ -1,4 +1,5 @@
 // Terminal: tabs of SSH shells (xterm.js), search, copy/paste, "ask the assistant".
+import { tr } from './i18n.mjs';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
@@ -13,9 +14,9 @@ const PASTE_KEYS = !/Mac/.test(navigator.platform);
 
 // Terminal fonts offered in settings. JetBrains Mono ships with the app.
 export const TERMINAL_FONTS = {
-  jetbrains: { label: 'JetBrains Mono（内置）', short: 'JetBrains', family: '"JetBrains Mono", "Cascadia Code", Consolas, monospace' },
+  jetbrains: { label: tr('JetBrains Mono（内置）'), short: 'JetBrains', family: '"JetBrains Mono", "Cascadia Code", Consolas, monospace' },
   cascadia: { label: 'Cascadia Code', short: 'Cascadia', family: '"Cascadia Code", "Cascadia Mono", Consolas, monospace' },
-  system: { label: '系统等宽字体', short: '系统', family: 'Consolas, "SF Mono", Menlo, monospace' },
+  system: { label: tr('系统等宽字体'), short: tr('系统'), family: 'Consolas, "SF Mono", Menlo, monospace' },
 };
 const fontFamily = key => (TERMINAL_FONTS[key] || TERMINAL_FONTS.jetbrains).family;
 const fontsReady = document.fonts.load('14px "JetBrains Mono"').catch(() => {});
@@ -45,19 +46,19 @@ export function createTerminalPage(element, app) {
   let active = null;
   // Split view (page layout only): 1, 2 or 4 panes. slots[i] is the tab shown in pane i (or null).
   // The focused pane is the active tab's; picking a tab that is not shown puts it there.
-  const LAYOUTS = [[1, '整屏', 'layout-single'], [2, '左右两屏', 'columns'], [4, '四屏', 'layout-quad']];
+  const LAYOUTS = [[1, tr('整屏'), 'layout-single'], [2, tr('左右两屏'), 'columns'], [4, tr('四屏'), 'layout-quad']];
   let layout = [1, 2, 4].includes(store.get().preferences.terminalLayout) ? store.get().preferences.terminalLayout : 1;
   let slots = [];
   const blanks = [];   // placeholders for empty panes
 
   render(element, html`
     <div class="terminal-page">
-      <div class="terminal-tabs" role="tablist" aria-label="终端" id="term-tabs"></div>
+      <div class="terminal-tabs" role="tablist" aria-label="${tr('终端')}" id="term-tabs"></div>
       <div class="terminal-search" id="term-search" hidden>
-        <div class="input-group">${ico('search', 'sm')}<input class="input" id="term-search-input" type="text" placeholder="在终端中查找…" aria-label="在终端中查找" autocomplete="off"></div>
-        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="prev" aria-label="上一个" title="上一个 (Shift+Enter)">${ico('chevron-up', 'sm')}</button>
-        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="next" aria-label="下一个" title="下一个 (Enter)">${ico('chevron-down', 'sm')}</button>
-        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="close" aria-label="关闭查找" title="关闭查找 (Esc)">${ico('close', 'sm')}</button>
+        <div class="input-group">${ico('search', 'sm')}<input class="input" id="term-search-input" type="text" placeholder="${tr('在终端中查找…')}" aria-label="${tr('在终端中查找')}" autocomplete="off"></div>
+        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="prev" aria-label="${tr('上一个')}" title="${tr('上一个 (Shift+Enter)')}">${ico('chevron-up', 'sm')}</button>
+        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="next" aria-label="${tr('下一个')}" title="${tr('下一个 (Enter)')}">${ico('chevron-down', 'sm')}</button>
+        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="close" aria-label="${tr('关闭查找')}" title="${tr('关闭查找 (Esc)')}">${ico('close', 'sm')}</button>
       </div>
       <div class="terminal-panes" id="term-panes"></div>
       <div class="terminal-status" id="term-status" hidden></div>
@@ -77,7 +78,7 @@ export function createTerminalPage(element, app) {
     if (!active) return;
     const host = store.get().hosts.find(h => h.id === active.hostId);
     const state = { ready: 'connected', connecting: 'connecting', closed: 'disconnected', failed: 'failed' }[active.status] || 'connecting';
-    const label = { connected: '已连接', connecting: '连接中…', disconnected: '已断开', failed: '连接失败' }[state];
+    const label = { connected: tr('已连接'), connecting: tr('连接中…'), disconnected: tr('已断开'), failed: tr('连接失败') }[state];
     render(statusBar, html`
       <span class="status" data-state="${state}"><span class="dot"></span>${label}</span>
       ${host?.operatingSystem?.name ? html`<span class="terminal-status-os truncate">${host.operatingSystem.name}</span>` : ''}
@@ -96,11 +97,11 @@ export function createTerminalPage(element, app) {
         <div class="terminal-tab" role="tab" tabindex="${t === active ? 0 : -1}" aria-selected="${t === active}" data-tab="${t.id}" data-shown="${layout > 1 && slots.includes(t)}" title="${app.hostLabel(t.hostId)}">
           <span class="status" data-state="${{ ready: 'connected', connecting: 'connecting', closed: 'disconnected', failed: 'failed' }[t.status] || 'connecting'}"><span class="dot"></span></span>
           <span class="truncate">${app.hostLabel(t.hostId)}</span>
-          <button class="tab-close" type="button" data-close="${t.id}" aria-label="关闭 ${app.hostLabel(t.hostId)}" title="关闭">${ico('close', 'sm')}</button>
+          <button class="tab-close" type="button" data-close="${t.id}" aria-label="${tr('关闭 {0}', app.hostLabel(t.hostId))}" title="${tr('关闭')}">${ico('close', 'sm')}</button>
         </div>`)}
-      <button class="btn btn-icon btn-sm btn-ghost terminal-new" type="button" data-new aria-label="新建终端" title="新建终端">${ico('plus', 'sm')}</button>
-      ${tabs.length ? html`<button class="btn btn-sm btn-ghost terminal-ask" type="button" data-ask-open title="在命令行输入 # 加一句话，回车">${ico('assistant', 'sm')}问 AI</button>
-        <div class="segmented terminal-layout" role="radiogroup" aria-label="分屏" id="term-layout">
+      <button class="btn btn-icon btn-sm btn-ghost terminal-new" type="button" data-new aria-label="${tr('新建终端')}" title="${tr('新建终端')}">${ico('plus', 'sm')}</button>
+      ${tabs.length ? html`<button class="btn btn-sm btn-ghost terminal-ask" type="button" data-ask-open title="${tr('在命令行输入 # 加一句话，回车')}">${ico('assistant', 'sm')}${tr('问 AI')}</button>
+        <div class="segmented terminal-layout" role="radiogroup" aria-label="${tr('分屏')}" id="term-layout">
           ${LAYOUTS.map(([n, label, icon]) => html`<button type="button" role="radio" data-layout="${n}" aria-checked="${layout === n}" aria-label="${label}" title="${label}">${ico(icon, 'sm')}</button>`)}
         </div>` : ''}`);
     empty.hidden = tabs.length > 0;
@@ -114,12 +115,12 @@ export function createTerminalPage(element, app) {
     render(empty, html`
       <div class="card empty empty-page">
         <span class="empty-icon">${ico('terminal', 'lg')}</span>
-        <h2 class="empty-title">打开一个终端</h2>
+        <h2 class="empty-title">${tr('打开一个终端')}</h2>
         ${hosts.length ? html`
 
           <ul class="list pick-list">${sectionRows(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => html`
             <li class="row"><button class="row-button" type="button" data-open="${h.id}">${ico('host', 'sm')}<span class="row-main"><span class="row-title">${h.name}</span><span class="row-meta mono">${h.username}@${h.address}</span></span>${ico('arrow-right', 'sm')}</button></li>`)}</ul>`
-        : html`<button class="btn btn-primary" type="button" data-add>${ico('plus')}添加主机</button>`}
+        : html`<button class="btn btn-primary" type="button" data-add>${ico('plus')}${tr('添加主机')}</button>`}
       </div>`);
   }
 
@@ -155,7 +156,7 @@ export function createTerminalPage(element, app) {
     while (blanks.length < empty.length) {
       const blank = document.createElement('div');
       blank.className = 'terminal-blank';
-      blank.innerHTML = '<span>点上方的 + 新建终端，会放在这里</span>';
+      blank.innerHTML = tr('<span>点上方的 + 新建终端，会放在这里</span>');
       panes.append(blank);
       blanks.push(blank);
     }
@@ -183,7 +184,7 @@ export function createTerminalPage(element, app) {
 
   async function connect(tab, { force = false, reason = '' } = {}) {
     const credentials = await app.credentials(tab.hostId, { force, reason });
-    if (!credentials) { tab.status = 'closed'; tab.term.writeln('\r\n\x1b[2m已取消连接。按 Enter 重新连接。\x1b[0m'); drawTabs(); publish(); return; }
+    if (!credentials) { tab.status = 'closed'; tab.term.writeln(tr('\r\n[2m已取消连接。按 Enter 重新连接。[0m')); drawTabs(); publish(); return; }
     tab.status = 'connecting';
     drawTabs(); publish();
     tab.id = uid('t');
@@ -198,9 +199,9 @@ export function createTerminalPage(element, app) {
       const text = message(error);
       tab.status = 'failed';
       drawTabs(); publish();
-      if (AUTH_FAILURE.test(text)) return connect(tab, { force: true, reason: '登录失败，请检查后重试。' });
-      tab.term.writeln(`\r\n\x1b[31m连接失败：${text}\x1b[0m`);
-      tab.term.writeln('\x1b[2m按 Enter 重新连接。\x1b[0m');
+      if (AUTH_FAILURE.test(text)) return connect(tab, { force: true, reason: tr('登录失败，请检查后重试。') });
+      tab.term.writeln(tr('\r\n[31m连接失败：{0}[0m', text));
+      tab.term.writeln(tr('[2m按 Enter 重新连接。[0m'));
     }
   }
 
@@ -264,14 +265,14 @@ export function createTerminalPage(element, app) {
     pane.addEventListener('contextmenu', event => {
       const selection = term.getSelection();
       contextMenu(event, [
-        { label: '复制', icon: 'copy', hint: PASTE_KEYS ? 'Ctrl C' : 'Ctrl Shift C', run: () => copySelection(tab) },
-        { label: '粘贴', icon: 'clipboard', hint: PASTE_KEYS ? 'Ctrl V' : 'Ctrl Shift V', run: () => paste(tab) },
+        { label: tr('复制'), icon: 'copy', hint: PASTE_KEYS ? 'Ctrl C' : 'Ctrl Shift C', run: () => copySelection(tab) },
+        { label: tr('粘贴'), icon: 'clipboard', hint: PASTE_KEYS ? 'Ctrl V' : 'Ctrl Shift V', run: () => paste(tab) },
         ...(tab.ai || tab.status !== 'ready' ? [] : [selection.trim()
-          ? { label: '问 AI', icon: 'assistant', run: () => ai.prompt(tab, { question: '看看选中的这段输出是什么情况，有问题就处理', context: selection.trim().slice(-6000) }) }
-          : { label: '问 AI', icon: 'assistant', hint: '# 问题 ↵', run: () => ai.prompt(tab) }]),
+          ? { label: tr('问 AI'), icon: 'assistant', run: () => ai.prompt(tab, { question: tr('看看选中的这段输出是什么情况，有问题就处理'), context: selection.trim().slice(-6000) }) }
+          : { label: tr('问 AI'), icon: 'assistant', hint: tr('# 问题 ↵'), run: () => ai.prompt(tab) }]),
         'separator',
-        { label: '查找', icon: 'search', hint: 'Ctrl F', run: openSearch },
-        { label: '清屏', icon: 'refresh', run: () => term.clear() },
+        { label: tr('查找'), icon: 'search', hint: 'Ctrl F', run: openSearch },
+        { label: tr('清屏'), icon: 'refresh', run: () => term.clear() },
       ], term.textarea);
     });
 
@@ -374,7 +375,7 @@ export function createTerminalPage(element, app) {
     if (!tab || event.status !== 'closed' || tab.status !== 'ready') return;
     ai.detach(tab);
     tab.status = 'closed';
-    tab.term.writeln('\r\n\x1b[2m连接已断开。按 Enter 重新连接。\x1b[0m');
+    tab.term.writeln(tr('\r\n[2m连接已断开。按 Enter 重新连接。[0m'));
     drawTabs(); publish();
   });
 

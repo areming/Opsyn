@@ -7,6 +7,7 @@
 // Risky operations stop at the same risk gate (↑↓ ↵ to allow or not), plans wait for "执行方案".
 // While a session is open, shell output is held and keystrokes go to the session; Esc on the
 // reply prompt hands the shell back. The conversation also shows on the assistant page.
+import { tr } from './i18n.mjs';
 import { api } from './ui.js';
 import { cellWidth, row, hang, questionOnScreen, editLine, inputWindow } from './term-text.mjs';
 
@@ -78,14 +79,14 @@ const basename = path => String(path || '').split('/').filter(Boolean).pop() || 
 function toolLabel(event) {
   const a = event.args || {};
   switch (event.name) {
-    case 'run': return a.purpose ? `${shorten(a.purpose, 60)}  ${shorten(a.command, 40)}` : `运行 ${shorten(a.command, 80)}`;
-    case 'inspect': return { overview: '检查系统概况', docker: '查看 Docker 容器', service: `检查服务 ${a.target || ''}`, process: `查找进程 ${a.target || ''}` }[a.topic] || '只读检查';
-    case 'read_file': return `读取 ${a.path || ''}`;
-    case 'write_file': return `${a.purpose ? shorten(a.purpose, 60) + '  ' : '修改 '}${a.path || ''}（可撤销）`;
-    case 'upload': return '上传附件';
-    case 'wait': return '等待后台命令';
-    case 'cancel': return '停止后台命令';
-    case 'web': return a.query ? `搜索 ${shorten(a.query, 50)}` : `读取网页 ${shorten(a.url, 50)}`;
+    case 'run': return a.purpose ? `${shorten(a.purpose, 60)}  ${shorten(a.command, 40)}` : tr('运行 {0}', shorten(a.command, 80));
+    case 'inspect': return { overview: tr('检查系统概况'), docker: tr('查看 Docker 容器'), service: tr('检查服务 {0}', a.target || ''), process: tr('查找进程 {0}', a.target || '') }[a.topic] || tr('只读检查');
+    case 'read_file': return tr('读取 {0}', a.path || '');
+    case 'write_file': return tr('{0}{1}（可撤销）', a.purpose ? shorten(a.purpose, 60) + '  ' : tr('修改 '), a.path || '');
+    case 'upload': return tr('上传附件');
+    case 'wait': return tr('等待后台命令');
+    case 'cancel': return tr('停止后台命令');
+    case 'web': return a.query ? tr('搜索 {0}', shorten(a.query, 50)) : tr('读取网页 {0}', shorten(a.url, 50));
     default: return '';   // ask / plan / finish show as their own blocks
   }
 }
@@ -146,14 +147,14 @@ class Session {
     if (this.phase === 'ended') return;
     if (!echoed) { this.echoing = false; this.write('\r\n'); }   // a silent shell: move on ourselves
     this.write(HIDE_CURSOR);
-    this.spin('准备中');
+    this.spin(tr('准备中'));
     try {
       const { settings } = await api.agentState();
       if (!settings?.baseUrl || !settings?.model || settings?.keyBroken) {   // same as the assistant page: a local model may need no key
-        return this.close(sgr('33', '! 还没有配置模型。') + dim('在 设置 › 模型 里填好地址、模型和密钥后再试。') + '\r\n');
+        return this.close(sgr('33', tr('! 还没有配置模型。')) + dim(tr('在 设置 › 模型 里填好地址、模型和密钥后再试。')) + '\r\n');
       }
       this.credentials = await this.app.credentials(this.tab.hostId);
-      if (!this.credentials) return this.close(dim('已取消') + '\r\n');
+      if (!this.credentials) return this.close(dim(tr('已取消')) + '\r\n');
       // Follow-up questions in the same tab continue the same conversation for a while.
       const previous = this.tab.aiTask && Date.now() - this.tab.aiTask.at < 30 * 60000 ? this.tab.aiTask.id : null;
       let id;
@@ -256,11 +257,11 @@ class Session {
     if (this.phase === 'running' || this.phase === 'starting') {
       const glyph = SPIN[this.frame % SPIN.length];
       const seconds = Math.floor((Date.now() - this.since) / 1000);
-      rows.push(row(width, ['36', glyph + ' '], ...shimmer(this.label || '思考中', this.frame), ['2', `  ${seconds}s · Esc 中断`]));
-      if (this.preview && !this.label.startsWith('运行')) rows.push(row(width, ['2', '  ⎿ ' + this.preview]));
+      rows.push(row(width, ['36', glyph + ' '], ...shimmer(this.label || tr('思考中'), this.frame), ['2', tr('  {0}s · Esc 中断', seconds)]));
+      if (this.preview && !this.label.startsWith(tr('运行'))) rows.push(row(width, ['2', '  ⎿ ' + this.preview]));
       // Typed while it works: Enter sends it as an instruction that applies at once (like 补充 in the assistant page).
       if (this.ahead?.text) {
-        rows.push(row(width, ['2', '  ↵ 作为补充要求发送 · Ctrl+C 清空 · Esc 中断']));
+        rows.push(row(width, ['2', tr('  ↵ 作为补充要求发送 · Ctrl+C 清空 · Esc 中断')]));
         const { shown, back } = inputWindow(this.ahead.text, this.ahead.cursor, width - 4);
         rows.push(sgr('36;1', '› ') + shown);
         this.write(SHOW_CURSOR + rows.join('\r\n') + (back ? `\x1b[${back}D` : ''));
@@ -272,7 +273,7 @@ class Session {
       options.forEach((option, i) => rows.push(i === index
         ? row(width, ['36;1', `❯ ${i + 1}. ${option.label}`], ['2', option.hint ? '  ' + option.hint : ''])
         : row(width, ['', `  ${i + 1}. ${option.label}`], ['2', option.hint ? '  ' + option.hint : ''])));
-      rows.push(row(width, ['2', `  ↑↓ 选择 · ↵ 确认 · Esc ${this.menu.escLabel || '取消'}`]));
+      rows.push(row(width, ['2', tr('  ↑↓ 选择 · ↵ 确认 · Esc {0}', this.menu.escLabel || tr('取消'))]));
     } else if (this.phase === 'input') {
       rows.push(row(width, ['2', this.input.hint]));
       const { shown, back } = inputWindow(this.input.text, this.input.cursor, width - 4);
@@ -325,7 +326,7 @@ class Session {
       const tool = [...task.events].reverse().find(e => e.type === 'tool' && e.status === 'running');
       const streaming = task.events.at(-1)?.streaming;
       if (this.phase !== 'running') { this.phase = 'running'; }
-      this.label = tool ? toolLabel(tool) || '执行中' : streaming ? '回答中' : '思考中';
+      this.label = tool ? toolLabel(tool) || tr('执行中') : streaming ? tr('回答中') : tr('思考中');
       if (!this.timer) this.spin(this.label); else this.redraw();
       return;
     }
@@ -356,14 +357,14 @@ class Session {
       }
       case 'approval-request': {
         const r = event.request;
-        return sgr('33', '⚠  需要确认：' + (r.purpose ? `${r.purpose}（${r.reason}）` : r.reason)) + '\r\n' + (r.command ? sgr('36', '  $ ' + r.command.replace(/\n/g, '\r\n    ')) : sgr('36', '  写入 ' + r.path)) + '\r\n';
+        return sgr('33', tr('⚠  需要确认：') + (r.purpose ? `${r.purpose}（${r.reason}）` : r.reason)) + '\r\n' + (r.command ? sgr('36', '  $ ' + r.command.replace(/\n/g, '\r\n    ')) : sgr('36', tr('  写入 ') + r.path)) + '\r\n';
       }
       case 'proposal': {
         const p = event.proposal;
-        const lines = [sgr('1', '◆ 方案：' + p.title), dim('  ' + p.summary)];
+        const lines = [sgr('1', tr('◆ 方案：') + p.title), dim('  ' + p.summary)];
         p.steps.forEach((step, i) => lines.push(`  ${i + 1}. ${step}`));
-        if (p.checks?.length) lines.push(dim('  验收：' + p.checks.join('；')));
-        if (p.risks?.length) lines.push(sgr('33', '  风险：' + p.risks.join('；')));
+        if (p.checks?.length) lines.push(dim(tr('  验收：') + p.checks.join('；')));
+        if (p.risks?.length) lines.push(sgr('33', tr('  风险：') + p.risks.join('；')));
         return lines.join('\r\n') + '\r\n';
       }
       case 'result': {
@@ -382,16 +383,16 @@ class Session {
     const r = event.result || {};
     const width = Math.max(20, this.term.cols);
     const ran = (event.name === 'run' || event.name === 'wait') && !r.error && r.exitCode !== undefined;   // ran and exited non-zero: its output says why
-    if (failed && !ran) return row(width, ['2', '  ⎿ '], ['31', r.error || r.warning || { interrupted: '已中断，结果未知', timeout: '超时，结果未知' }[event.status] || '失败']) + '\r\n';
+    if (failed && !ran) return row(width, ['2', '  ⎿ '], ['31', r.error || r.warning || { interrupted: tr('已中断，结果未知'), timeout: tr('超时，结果未知') }[event.status] || tr('失败')]) + '\r\n';
     if (event.name === 'run' || event.name === 'wait') {
       const lines = String(r.output || '').replace(/\r/g, '').split('\n').filter(l => l.trim());
       const shown = lines.slice(0, 3).map((l, i) => row(width, ['2', (i ? '    ' : '  ⎿ ') + l]));
-      if (lines.length > 3) shown.push(row(width, ['2', `    … 另 ${lines.length - 3} 行`]));
-      if (!lines.length) shown.push(row(width, ['2', '  ⎿ ' + (r.exitCode ? `退出码 ${r.exitCode}` : '完成，无输出')]));
-      else if (r.exitCode) shown.push(row(width, ['33', `    退出码 ${r.exitCode}`]));
+      if (lines.length > 3) shown.push(row(width, ['2', tr('    … 另 {0} 行', lines.length - 3)]));
+      if (!lines.length) shown.push(row(width, ['2', '  ⎿ ' + (r.exitCode ? tr('退出码 {0}', r.exitCode) : tr('完成，无输出'))]));
+      else if (r.exitCode) shown.push(row(width, ['33', tr('    退出码 {0}', r.exitCode)]));
       return shown.join('\r\n') + '\r\n';
     }
-    if (event.name === 'write_file') return row(width, ['2', '  ⎿ 已写入，可在助手页撤销']) + '\r\n';
+    if (event.name === 'write_file') return row(width, ['2', tr('  ⎿ 已写入，可在助手页撤销')]) + '\r\n';
     return '';
   }
 
@@ -413,7 +414,7 @@ class Session {
     this.menu = null;
     this.phase = 'running';
     this.since = Date.now();
-    this.spin('思考中');
+    this.spin(tr('思考中'));
     const result = option.run();
     if (result?.then) this.act(result);
   }
@@ -437,17 +438,17 @@ class Session {
   approvalMenu(request) {
     const answer = allow => () => api.agentApprove({ id: this.taskId, requestId: request.id, allow, credentials: this.credentials });
     this.showMenu('approval:' + request.id, [
-      { label: '允许执行', hint: '只放行这一次', run: answer(true) },
-      { label: '不执行', hint: '助手会换别的办法或说明情况', run: answer(false) },
-    ], { escLabel: '不执行', onEsc: 1 });
+      { label: tr('允许执行'), hint: tr('只放行这一次'), run: answer(true) },
+      { label: tr('不执行'), hint: tr('助手会换别的办法或说明情况'), run: answer(false) },
+    ], { escLabel: tr('不执行'), onEsc: 1 });
   }
 
   planMenu(proposal) {
     this.showMenu('plan:' + proposal.revision, [
-      { label: '执行方案', run: () => api.agentExecutePlan({ id: this.taskId, revision: proposal.revision, credentials: this.credentials }) },
-      { label: '修改方案…', hint: '说说要改哪里', run: () => this.askReply(this.task, '说说方案要改哪里，↵ 发送 · Esc 回到命令行') },
-      { label: '先不做', run: () => this.close() },
-    ], { escLabel: '先不做', onEsc: 2 });
+      { label: tr('执行方案'), run: () => api.agentExecutePlan({ id: this.taskId, revision: proposal.revision, credentials: this.credentials }) },
+      { label: tr('修改方案…'), hint: tr('说说要改哪里'), run: () => this.askReply(this.task, tr('说说方案要改哪里，↵ 发送 · Esc 回到命令行')) },
+      { label: tr('先不做'), run: () => this.close() },
+    ], { escLabel: tr('先不做'), onEsc: 2 });
   }
 
   // ask(): one question at a time; free-text questions use the reply prompt.
@@ -459,16 +460,16 @@ class Session {
       const q = request.questions[answers.length];
       if (!q) {
         this.done.add(key);
-        this.phase = 'running'; this.since = Date.now(); this.spin('思考中');
+        this.phase = 'running'; this.since = Date.now(); this.spin(tr('思考中'));
         return this.act(api.agentAnswer({ id: this.taskId, requestId: request.id, answers, credentials: this.credentials }));
       }
       this.commit(sgr('36', '? ') + sgr('1', q.question) + '\r\n');
-      const typed = () => this.reply(`${key}:${q.id}:text`, '输入回答，↵ 发送 · Esc 回到命令行', text => { answers.push({ questionId: q.id, text }); this.clearLive(); this.write(hang(dim('  → ' + text), this.term.cols) + '\r\n'); next(); });
+      const typed = () => this.reply(`${key}:${q.id}:text`, tr('输入回答，↵ 发送 · Esc 回到命令行'), text => { answers.push({ questionId: q.id, text }); this.clearLive(); this.write(hang(dim('  → ' + text), this.term.cols) + '\r\n'); next(); });
       if (!q.options.length) return typed();
-      const options = q.options.map((o, i) => ({ label: o.label + (i === q.recommendedOption ? '（推荐）' : ''), hint: o.description, run: () => { answers.push({ questionId: q.id, optionIndex: i }); next(); } }));
-      options.push({ label: '自己输入…', run: typed });
+      const options = q.options.map((o, i) => ({ label: o.label + (i === q.recommendedOption ? tr('（推荐）') : ''), hint: o.description, run: () => { answers.push({ questionId: q.id, optionIndex: i }); next(); } }));
+      options.push({ label: tr('自己输入…'), run: typed });
       this.menu = null;
-      this.showMenu(`${key}:${q.id}`, options, { escLabel: '回到命令行' });
+      this.showMenu(`${key}:${q.id}`, options, { escLabel: tr('回到命令行') });
       // pick() would start the spinner between questions; options here continue the flow instead
       this.menu.flow = true;
       if (q.recommendedOption !== undefined) { this.menu.index = q.recommendedOption; this.redraw(); }
@@ -479,10 +480,10 @@ class Session {
   askReply(task, hint) {
     const status = task?.status;
     const ended = status === 'completed' || status === 'failed';
-    this.reply('reply:' + (task?.events.at(-1)?.id || ''), hint || (ended ? '↵ 接着问 · Esc 回到命令行' : '回复助手，↵ 发送 · Esc 回到命令行'), text => {
+    this.reply('reply:' + (task?.events.at(-1)?.id || ''), hint || (ended ? tr('↵ 接着问 · Esc 回到命令行') : tr('回复助手，↵ 发送 · Esc 回到命令行')), text => {
       this.clearLive();
       this.write(hang(sgr('36;1', '› ') + text, this.term.cols) + '\r\n\r\n');
-      this.phase = 'running'; this.since = Date.now(); this.spin('思考中');
+      this.phase = 'running'; this.since = Date.now(); this.spin(tr('思考中'));
       this.act(api.agentResume({ id: this.taskId, message: text, credentials: this.credentials }));
     });
   }
@@ -503,7 +504,7 @@ class Session {
       const ahead = (this.ahead ||= { text: '', cursor: 0 });
       if (data === '\x03' && ahead.text) { this.ahead = { text: '', cursor: 0 }; this.redraw(); return; }
       if ((data === '\x1b' || data === '\x03') && this.taskId && this.phase === 'running') {
-        this.label = '正在中断';
+        this.label = tr('正在中断');
         this.redraw();
         this.act(api.agentPause(this.taskId));
         return;
@@ -513,7 +514,7 @@ class Session {
         if (!text || !this.taskId || this.phase !== 'running') return;   // kept: it is offered again when the answer ends
         this.ahead = { text: '', cursor: 0 };
         this.clearLive();
-        this.write(dim('  ↳ 补充：' + text) + '\r\n');
+        this.write(dim(tr('  ↳ 补充：') + text) + '\r\n');
         this.draw();
         api.agentFollowup({ id: this.taskId, message: text }).catch(() => {
           // The run ended meanwhile: the text comes back for the next prompt instead of being lost.
@@ -558,7 +559,7 @@ class Session {
     const option = this.menu.options[this.menu.index];
     if (this.menu.flow) {
       this.clearLive();
-      this.write(dim('  → ' + option.label.replace(/（推荐）$/, '')) + '\r\n');
+      this.write(dim('  → ' + (option.label.endsWith(tr('（推荐）')) ? option.label.slice(0, -tr('（推荐）').length) : option.label)) + '\r\n');
       this.menu = null;
       option.run();
       return;

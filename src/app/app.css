@@ -787,6 +787,7 @@ input, textarea, [contenteditable="true"], .xterm, .msg, .output, pre, code, .de
 .settings-card:has(> .setting) { gap: 0; }
 /* Read-only rows (safety notes) are not clickable. */
 div.setting { cursor: default; }
+.setting-actions { display: flex; align-items: center; gap: var(--sp-2); flex: none; }
 .settings-about { gap: var(--sp-1); }
 .text-accent { color: var(--accent-text); }
 

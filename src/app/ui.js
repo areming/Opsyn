@@ -1,5 +1,6 @@
 // Small DOM helpers shared by every page. No framework: pages render HTML strings built
 // with html`` (which escapes interpolations) and attach behaviour with event delegation.
+import { tr, LOCALE } from './i18n.mjs';
 import { icon } from '../ui/icons.js';
 
 export const api = window.opsyn;
@@ -21,6 +22,13 @@ export function html(strings, ...values) {
     out += strings[i + 1];
   });
   return new Safe(out);
+}
+
+// tr() for a sentence with HTML pieces in it (keys, code): the sentence is translated and escaped,
+// the pieces go in as they are. tr() alone would escape them again.
+export function trHtml(text, ...pieces) {
+  const parts = tr(text, ...pieces.map((_, i) => `\uE000${i}\uE001`)).split(/\uE000(\d+)\uE001/);
+  return html(parts.filter((_, i) => i % 2 === 0), ...parts.filter((_, i) => i % 2 === 1).map(i => pieces[Number(i)]));
 }
 
 export const ico = (name, size) => raw(icon(name, size ? { size } : {}));
@@ -106,18 +114,18 @@ export function when(value) {
   if (!value) return '';
   const date = new Date(value);
   const now = new Date();
-  const time = date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
-  if (date.toDateString() === now.toDateString()) return `今天 ${time}`;
+  const time = date.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false });
+  if (date.toDateString() === now.toDateString()) return tr('今天 {0}', time);
   const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
-  if (date.toDateString() === yesterday.toDateString()) return `昨天 ${time}`;
-  return date.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) + ' ' + time;
+  if (date.toDateString() === yesterday.toDateString()) return tr('昨天 {0}', time);
+  return date.toLocaleDateString(LOCALE, { month: 'numeric', day: 'numeric' }) + ' ' + time;
 }
 
 export function duration(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '';
-  if (ms < 1000) return `${(ms / 1000).toFixed(1)} 秒`;
-  if (ms < 60000) return `${Math.round(ms / 1000)} 秒`;
-  return `${Math.floor(ms / 60000)} 分 ${Math.round((ms % 60000) / 1000)} 秒`;
+  if (ms < 1000) return tr('{0} 秒', (ms / 1000).toFixed(1));
+  if (ms < 60000) return tr('{0} 秒', Math.round(ms / 1000));
+  return tr('{0} 分 {1} 秒', Math.floor(ms / 60000), Math.round((ms % 60000) / 1000));
 }
 
 export const message = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
@@ -157,7 +165,7 @@ export function toast(text, { tone, action, onAction, timeout } = {}) {
 
 // Inline "done" on the button that copied: its icon turns into a check for a moment, no notice.
 export function copied(button) {
-  if (!button) return toast('已复制');
+  if (!button) return toast(tr('已复制'));
   const icon = button.querySelector('.icon');
   if (!icon || button.dataset.copied !== undefined) return;
   const before = icon.outerHTML;
@@ -180,7 +188,7 @@ export function dialog({ title, body = '', actions = [{ label: '确定', value: 
       <form method="dialog" novalidate>
         <div class="dialog-header">
           <h2 class="dialog-title" id="${id}">${title}</h2>
-          <button class="btn btn-icon btn-ghost" value="cancel" formnovalidate aria-label="关闭" title="关闭">${ico('close')}</button>
+          <button class="btn btn-icon btn-ghost" value="cancel" formnovalidate aria-label="${tr('关闭')}" title="${tr('关闭')}">${ico('close')}</button>
         </div>
         <div class="dialog-body">${body}</div>
         ${actions.length ? html`<div class="dialog-footer">
@@ -208,7 +216,7 @@ export async function confirm({ title, text, action, tone = 'danger' }) {
   const { value } = await dialog({
     title,
     body: html`<p>${text}</p>`,
-    actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: action, value: 'ok', tone }],
+    actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: action, value: 'ok', tone }],
   });
   return value === 'ok';
 }
@@ -308,8 +316,10 @@ export function menu(anchor, items, options = {}) {
 
 // Hosts sectioned by group (sections from groupHosts in host-order.mjs), as menu items or as
 // list rows: a group heading before each group's hosts, none when nothing is grouped.
+// The ungrouped section's name is data ('未分组', shared with the main process); shown translated.
+const sectionName = name => (name === '未分组' ? tr('未分组') : name);
 export const sectionItems = (sections, toItem) =>
-  sections.flatMap(s => [...(s.name ? [{ heading: s.name }] : []), ...s.hosts.map(toItem)]);
+  sections.flatMap(s => [...(s.name ? [{ heading: sectionName(s.name) }] : []), ...s.hosts.map(toItem)]);
 // In lists a group heading folds its hosts away; folded groups are remembered across restarts
 // (preferences.collapsedGroups) and shared by every list, including ones inside dialogs.
 const collapsedGroups = new Set();
@@ -320,7 +330,7 @@ export const sectionRows = (sections, toRow) =>
     const folded = collapsedGroups.has(s.name);
     return html`
       <li class="list-group" data-group-section="${s.name}" data-collapsed="${folded}">
-        <button class="list-section" type="button" data-toggle-group="${s.name}" aria-expanded="${!folded}" title="${folded ? '展开' : '收起'}“${s.name}”">${ico('chevron-down', 'sm')}<span class="truncate">${s.name}</span><span class="count">${s.hosts.length}</span></button>
+        <button class="list-section" type="button" data-toggle-group="${s.name}" aria-expanded="${!folded}" title="${tr(folded ? '展开“{0}”' : '收起“{0}”', sectionName(s.name))}">${ico('chevron-down', 'sm')}<span class="truncate">${sectionName(s.name)}</span><span class="count">${s.hosts.length}</span></button>
         <ul class="list-group-rows">${s.hosts.map(toRow)}</ul>
       </li>`;
   });
@@ -333,7 +343,7 @@ document.addEventListener('click', event => {
     section.dataset.collapsed = String(fold);
     const toggle = section.querySelector('[data-toggle-group]');
     toggle.setAttribute('aria-expanded', String(!fold));
-    toggle.title = `${fold ? '展开' : '收起'}“${name}”`;
+    toggle.title = tr(fold ? '展开“{0}”' : '收起“{0}”', sectionName(name));
   }
   api.savePreferences({ collapsedGroups: [...collapsedGroups] }).catch(() => {});
 });

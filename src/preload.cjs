@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const methods = [
-  'init', 'savePreferences', 'answerPrompt', 'checkUpdate', 'openRelease',
+  'init', 'savePreferences', 'relaunch', 'answerPrompt', 'checkUpdate', 'openRelease',
   'saveHost', 'setHostGroup', 'deleteHost', 'pickKey', 'previewSshConfig', 'importSshConfig', 'exportConfig', 'openConfigFile', 'importConfigFile',
   'connect', 'connectFiles', 'disconnect', 'resize',
   'listRemote', 'mkdirRemote', 'createRemote', 'renameRemote', 'removeRemote',
@@ -15,6 +15,7 @@ const methods = [
 ];
 
 const api = Object.fromEntries(methods.map(name => [name, (...args) => ipcRenderer.invoke('opsyn:' + name, ...args)]));
+api.lang = ipcRenderer.sendSync('opsyn:lang');   // 'zh' | 'en', fixed for this window
 api.write = (id, data) => ipcRenderer.send('opsyn:write', id, data);
 api.pathForFile = file => webUtils.getPathForFile(file);
 api.onEvent = callback => {

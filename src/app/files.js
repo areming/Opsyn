@@ -2,6 +2,7 @@
 // The local pane only browses and receives (no delete or rename on this computer). On the server,
 // while an operation is on its way (slow networks) the list is marked busy and takes no clicks,
 // so nothing is done twice. Server rows can be dragged onto a server folder to move them there.
+import { tr } from './i18n.mjs';
 import { api, html, raw, ico, render, $, $$, on, dialog, confirm, toast, fail, menu, contextMenu, message, bytes, when, uid, sectionItems, sectionRows } from './ui.js';
 import { groupHosts } from './host-order.mjs';
 
@@ -30,7 +31,7 @@ export function createFilesPage(element, app) {
           ${remotePane(split)}
         </div>
         ${transfers.size ? html`
-          <section class="transfer-queue" aria-label="传输">
+          <section class="transfer-queue" aria-label="${tr('传输')}">
             ${[...transfers.entries()].map(([id, t]) => transferRow(id, t))}
           </section>` : ''}
       </div>`);
@@ -40,37 +41,37 @@ export function createFilesPage(element, app) {
     const { path = '', parent = null, crumbs = [], files = [], error } = local || {};
     const loading = !local;
     return html`
-      <section class="files-pane" data-side="local" aria-label="本机文件">
+      <section class="files-pane" data-side="local" aria-label="${tr('本机文件')}">
         <div class="toolbar files-toolbar">
-          <a class="pane-label" href="#" data-local-go="" title="${navigator.platform.startsWith('Win') ? '所有磁盘' : '根目录'}">${ico('laptop', 'sm')}本机</a>
-          <ol class="breadcrumb files-path" aria-label="本机当前文件夹">
+          <a class="pane-label" href="#" data-local-go="" title="${navigator.platform.startsWith('Win') ? tr('所有磁盘') : tr('根目录')}">${ico('laptop', 'sm')}${tr('本机')}</a>
+          <ol class="breadcrumb files-path" aria-label="${tr('本机当前文件夹')}">
             ${crumbs.map((c, i) => i === crumbs.length - 1
               ? html`<li aria-current="page" translate="no">${c.name}</li>`
               : html`<li><a href="#" data-local-go="${c.path}" translate="no">${c.name}</a></li>`)}
           </ol>
           <span class="toolbar-spacer"></span>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="refresh" aria-label="刷新本机文件" title="刷新">${ico('refresh', 'sm')}</button>
-          ${path ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="reveal" aria-label="在系统文件管理器中打开" title="在系统文件管理器中打开">${ico('external', 'sm')}</button>` : ''}
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="hide" aria-label="收起本机栏" title="收起本机栏">${ico('close', 'sm')}</button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="refresh" aria-label="${tr('刷新本机文件')}" title="${tr('刷新')}">${ico('refresh', 'sm')}</button>
+          ${path ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="reveal" aria-label="${tr('在系统文件管理器中打开')}" title="${tr('在系统文件管理器中打开')}">${ico('external', 'sm')}</button>` : ''}
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="hide" aria-label="${tr('收起本机栏')}" title="${tr('收起本机栏')}">${ico('close', 'sm')}</button>
         </div>
         <div class="files-body" data-drop="${path ? 'download' : ''}">
-          ${loading ? html`<div class="files-state"><span class="spinner"></span>正在打开…</div>`
-            : error ? html`<div class="files-state"><p class="field-error">${ico('status-error', 'sm')}${error}</p><button class="btn" type="button" data-local-go="${path}">返回 ${path || '磁盘列表'}</button></div>`
+          ${loading ? html`<div class="files-state"><span class="spinner"></span>${tr('正在打开…')}</div>`
+            : error ? html`<div class="files-state"><p class="field-error">${ico('status-error', 'sm')}${error}</p><button class="btn" type="button" data-local-go="${path}">${tr('返回 {0}', path || tr('磁盘列表'))}</button></div>`
             : html`
-              <ul class="list files-list" aria-label="${path || '本机'} 中的文件">
+              <ul class="list files-list" aria-label="${tr('{0} 中的文件', path || tr('本机'))}">
                 ${parent !== null ? html`<li class="row" data-path="${parent}" data-dir="1"><button class="row-button" type="button" data-local-open>${ico('folder', 'sm')}<span class="row-main"><span class="row-title">..</span></span></button></li>` : ''}
                 ${files.map(f => html`
                   <li class="row" data-path="${f.path}" data-dir="${f.directory ? 1 : 0}" data-name="${f.name}">
                     ${f.directory
-                      ? html`<button class="row-button" type="button" data-local-open title="打开 ${f.name}${path ? '（拖到右侧上传）' : ''}" ${path ? raw('draggable="true"') : ''}>${localRowBody(f)}</button>`
-                      : html`<button class="row-button" type="button" data-local-edit draggable="true" title="编辑 ${f.name}（拖到右侧上传）">${localRowBody(f)}</button>`}
+                      ? html`<button class="row-button" type="button" data-local-open title="${tr('打开')} ${f.name}${path ? tr('（拖到右侧上传）') : ''}" ${path ? raw('draggable="true"') : ''}>${localRowBody(f)}</button>`
+                      : html`<button class="row-button" type="button" data-local-edit draggable="true" title="${tr('编辑 {0}（拖到右侧上传）', f.name)}">${localRowBody(f)}</button>`}
                     ${path ? html`<div class="quick-actions">
-                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="upload" aria-label="上传 ${f.name} 到服务器 ${current.path}" title="上传到服务器 ${current.path}">${ico('upload', 'sm')}</button>
+                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="upload" aria-label="${tr('上传 {0} 到服务器 {1}', f.name, current.path)}" title="${tr('上传到服务器 {0}', current.path)}">${ico('upload', 'sm')}</button>
                     </div>` : ''}
                   </li>`)}
-                ${!files.length ? html`<li class="row"><span class="text-muted files-empty">空文件夹，把服务器上的文件拖进来即可下载</span></li>` : ''}
+                ${!files.length ? html`<li class="row"><span class="text-muted files-empty">${tr('空文件夹，把服务器上的文件拖进来即可下载')}</span></li>` : ''}
               </ul>`}
-          <div class="drop-hint" hidden>${ico('download', 'lg')}<span>松开下载到 <span class="mono drop-target-label">${path}</span></span></div>
+          <div class="drop-hint" hidden>${ico('download', 'lg')}<span>${tr('松开下载到')} <span class="mono drop-target-label">${path}</span></span></div>
         </div>
       </section>`;
   }
@@ -87,12 +88,12 @@ export function createFilesPage(element, app) {
     const { path = '', files = [], status, error } = current;
     const segments = path.split('/').filter(Boolean);
     return html`
-      <section class="files-pane" data-side="remote" aria-label="服务器文件">
+      <section class="files-pane" data-side="remote" aria-label="${tr('服务器文件')}">
         <div class="toolbar files-toolbar">
-          ${split ? '' : html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="show" aria-label="显示本机栏" title="显示本机栏，拖动即可传输">${ico('columns', 'sm')}</button>`}
-          <button class="btn btn-sm" type="button" data-action="switch" title="切换主机">${ico('host', 'sm')}<span class="truncate">${app.hostLabel(current.hostId)}</span>${ico('chevron-down', 'sm')}</button>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="disconnect" aria-label="断开 ${app.hostLabel(current.hostId)} 的文件连接" title="断开连接">${ico('power', 'sm')}</button>
-          <ol class="breadcrumb files-path" aria-label="当前目录">
+          ${split ? '' : html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="show" aria-label="${tr('显示本机栏')}" title="${tr('显示本机栏，拖动即可传输')}">${ico('columns', 'sm')}</button>`}
+          <button class="btn btn-sm" type="button" data-action="switch" title="${tr('切换主机')}">${ico('host', 'sm')}<span class="truncate">${app.hostLabel(current.hostId)}</span>${ico('chevron-down', 'sm')}</button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="disconnect" aria-label="${tr('断开 {0} 的文件连接', app.hostLabel(current.hostId))}" title="${tr('断开连接')}">${ico('power', 'sm')}</button>
+          <ol class="breadcrumb files-path" aria-label="${tr('当前目录')}">
             <li><a href="#" data-go="/">/</a></li>
             ${segments.map((segment, i) => i === segments.length - 1
               ? html`<li aria-current="page">${segment}</li>`
@@ -100,58 +101,58 @@ export function createFilesPage(element, app) {
           </ol>
           ${current.busy ? html`<span class="files-busy" role="status"><span class="spinner"></span>${current.busy}</span>` : ''}
           <span class="toolbar-spacer"></span>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="goto" aria-label="前往路径" title="前往路径">${ico('arrow-right', 'sm')}</button>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="new" aria-label="新建文件或文件夹" title="新建" aria-haspopup="menu">${ico('plus', 'sm')}</button>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="refresh" aria-label="刷新" title="刷新">${ico('refresh', 'sm')}</button>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="upload-folder" aria-label="上传文件夹" title="上传文件夹">${ico('folder-upload', 'sm')}</button>
-          <button class="btn btn-sm btn-primary" type="button" data-action="upload" aria-label="上传文件" title="上传文件">${ico('upload', 'sm')}<span class="btn-text">上传</span></button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="goto" aria-label="${tr('前往路径')}" title="${tr('前往路径')}">${ico('arrow-right', 'sm')}</button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="new" aria-label="${tr('新建文件或文件夹')}" title="${tr('新建')}" aria-haspopup="menu">${ico('plus', 'sm')}</button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="refresh" aria-label="${tr('刷新')}" title="${tr('刷新')}">${ico('refresh', 'sm')}</button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="upload-folder" aria-label="${tr('上传文件夹')}" title="${tr('上传文件夹')}">${ico('folder-upload', 'sm')}</button>
+          <button class="btn btn-sm btn-primary" type="button" data-action="upload" aria-label="${tr('上传文件')}" title="${tr('上传文件')}">${ico('upload', 'sm')}<span class="btn-text">${tr('上传')}</span></button>
         </div>
         <div class="files-body" id="files-drop" data-drop="upload" aria-busy="${!!current.busy}">
-          ${status === 'connecting' ? html`<div class="files-state"><span class="spinner"></span>正在连接 ${app.hostLabel(current.hostId)}…</div>`
-            : status === 'failed' ? html`<div class="files-state"><p class="field-error">${ico('status-error', 'sm')}${error}</p><button class="btn" type="button" data-action="reconnect">重新连接</button></div>`
-            : status === 'closed' ? html`<div class="files-state"><p class="text-muted">连接已断开。</p><button class="btn" type="button" data-action="reconnect">重新连接</button></div>`
+          ${status === 'connecting' ? html`<div class="files-state"><span class="spinner"></span>${tr('正在连接 {0}…', app.hostLabel(current.hostId))}</div>`
+            : status === 'failed' ? html`<div class="files-state"><p class="field-error">${ico('status-error', 'sm')}${error}</p><button class="btn" type="button" data-action="reconnect">${tr('重新连接')}</button></div>`
+            : status === 'closed' ? html`<div class="files-state"><p class="text-muted">${tr('连接已断开。')}</p><button class="btn" type="button" data-action="reconnect">${tr('重新连接')}</button></div>`
             : html`
-              <ul class="list files-list" aria-label="${path} 中的文件">
+              <ul class="list files-list" aria-label="${tr('{0} 中的文件', path)}">
                 ${path !== '/' ? html`<li class="row" data-path="${parent(path)}" data-dir="1"><button class="row-button" type="button" data-open>${ico('folder', 'sm')}<span class="row-main"><span class="row-title">..</span></span></button></li>` : ''}
                 ${files.map(f => html`
                   <li class="row" data-path="${f.path}" data-dir="${f.directory ? 1 : 0}" data-name="${f.name}">
-                    <button class="row-button" type="button" data-open title="${f.directory ? '打开' : '编辑'} ${f.name}（拖到文件夹上可移动）" draggable="true">
+                    <button class="row-button" type="button" data-open title="${f.directory ? tr('打开') : tr('编辑')} ${f.name}${tr('（拖到文件夹上可移动）')}" draggable="true">
                       <span class="${f.directory ? '' : 'text-muted'}">${ico(f.directory ? 'folder' : f.symlink ? 'link' : 'file', 'sm')}</span>
                       <span class="row-main"><span class="row-title" translate="no">${f.name}</span></span>
                       <span class="row-aside num">${f.directory ? '' : bytes(f.size)}</span>
                       <span class="row-aside row-when">${when(f.modified)}</span>
                     </button>
                     <div class="quick-actions">
-                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="download" aria-label="下载 ${f.name}${localTarget() ? ` 到本机 ${local.path}` : ''}" title="${localTarget() ? `下载到本机 ${local.path}` : '下载'}">${ico('download', 'sm')}</button>
-                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="rename" aria-label="重命名 ${f.name}" title="重命名">${ico('edit', 'sm')}</button>
-                      <button class="btn btn-icon btn-sm btn-ghost btn-danger-ghost" type="button" data-action="delete" aria-label="删除 ${f.name}" title="删除">${ico('trash', 'sm')}</button>
+                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="download" aria-label="${tr('下载')} ${f.name}${localTarget() ? tr(' 到本机 {0}', local.path) : ''}" title="${localTarget() ? tr('下载到本机 {0}', local.path) : tr('下载')}">${ico('download', 'sm')}</button>
+                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="rename" aria-label="${tr('重命名 {0}', f.name)}" title="${tr('重命名')}">${ico('edit', 'sm')}</button>
+                      <button class="btn btn-icon btn-sm btn-ghost btn-danger-ghost" type="button" data-action="delete" aria-label="${tr('删除 {0}', f.name)}" title="${tr('删除')}">${ico('trash', 'sm')}</button>
                     </div>
                   </li>`)}
-                ${!files.length ? html`<li class="row"><span class="text-muted files-empty">空文件夹，把文件拖进来即可上传</span></li>` : ''}
+                ${!files.length ? html`<li class="row"><span class="text-muted files-empty">${tr('空文件夹，把文件拖进来即可上传')}</span></li>` : ''}
               </ul>`}
-          <div class="drop-hint" hidden>${ico('upload', 'lg')}<span>松开上传到 <span class="mono drop-target-label">${path}</span></span></div>
+          <div class="drop-hint" hidden>${ico('upload', 'lg')}<span>${tr('松开上传到')} <span class="mono drop-target-label">${path}</span></span></div>
         </div>
       </section>`;
   }
 
   function transferRow(id, t) {
     const percent = t.bytesTotal ? Math.min(100, Math.round(t.bytesDone / t.bytesTotal * 100)) : 0;
-    const label = t.direction === 'upload' ? '上传' : '下载';
+    const label = t.direction === 'upload' ? tr('上传') : tr('下载');
     const state = {
-      started: '准备中…', running: `${percent}% · ${bytes(t.bytesDone)} / ${bytes(t.bytesTotal)}${t.filesTotal > 1 ? ` · ${t.filesDone}/${t.filesTotal} 个文件` : ''}`,
-      conflict: '等待你决定', done: `完成 · ${t.files} 个文件${t.skipped ? `，跳过 ${t.skipped} 个` : ''}`, failed: `失败：${t.message}`, cancelled: '已取消',
+      started: tr('准备中…'), running: `${percent}% · ${bytes(t.bytesDone)} / ${bytes(t.bytesTotal)}${t.filesTotal > 1 ? tr(' · {0}/{1} 个文件', t.filesDone, t.filesTotal) : ''}`,
+      conflict: tr('等待你决定'), done: tr('完成 · {0} 个文件{1}', t.files, t.skipped ? tr('，跳过 {0} 个', t.skipped) : ''), failed: tr('失败：{0}', t.message), cancelled: tr('已取消'),
     }[t.state];
     return html`
       <div class="transfer-row" data-state="${t.state}">
         ${ico(t.direction === 'upload' ? 'upload' : 'download', 'sm')}
         <div class="transfer-main">
-          <span class="transfer-title"><span class="truncate">${label} ${t.name || ''}</span>${t.by ? html`<span class="badge badge-outline" title="${t.by} 通过 Opsyn 传的文件，你可以取消">来自 <span translate="no">${t.by}</span></span>` : ''}</span>
+          <span class="transfer-title"><span class="truncate">${label} ${t.name || ''}</span>${t.by ? html`<span class="badge badge-outline" title="${tr('{0} 通过 Opsyn 传的文件，你可以取消', t.by)}">${tr('来自')} <span translate="no">${t.by}</span></span>` : ''}</span>
           <span class="text-xs text-muted">${state}</span>
-          ${t.state === 'running' ? html`<progress max="100" value="${percent}" aria-label="${label}进度"></progress>` : ''}
+          ${t.state === 'running' ? html`<progress max="100" value="${percent}" aria-label="${tr('{0}进度', label)}"></progress>` : ''}
         </div>
         ${['started', 'running', 'conflict'].includes(t.state)
-          ? html`<button class="btn btn-sm btn-ghost" type="button" data-cancel="${id}" ${t.by ? raw('data-delegated="1"') : ''}>取消</button>`
-          : html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-dismiss="${id}" aria-label="移除" title="移除">${ico('close', 'sm')}</button>`}
+          ? html`<button class="btn btn-sm btn-ghost" type="button" data-cancel="${id}" ${t.by ? raw('data-delegated="1"') : ''}>${tr('取消')}</button>`
+          : html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-dismiss="${id}" aria-label="${tr('移除')}" title="${tr('移除')}">${ico('close', 'sm')}</button>`}
       </div>`;
   }
 
@@ -161,12 +162,12 @@ export function createFilesPage(element, app) {
       <div class="page">
         <div class="card empty empty-page">
           <span class="empty-icon">${ico('folder', 'lg')}</span>
-          <h2 class="empty-title">浏览服务器文件</h2>
+          <h2 class="empty-title">${tr('浏览服务器文件')}</h2>
           ${hosts.length ? html`
 
             <ul class="list pick-list">${sectionRows(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => html`
               <li class="row"><button class="row-button" type="button" data-host="${h.id}">${ico('host', 'sm')}<span class="row-main"><span class="row-title">${h.name}</span><span class="row-meta mono">${h.username}@${h.address}</span></span>${ico('arrow-right', 'sm')}</button></li>`)}</ul>`
-          : html`<button class="btn btn-primary" type="button" data-add>${ico('plus')}添加主机</button>`}
+          : html`<button class="btn btn-primary" type="button" data-add>${ico('plus')}${tr('添加主机')}</button>`}
         </div>
       </div>`);
   }
@@ -183,12 +184,12 @@ export function createFilesPage(element, app) {
     try { opened = await api.openText(side, side === 'remote' ? current.id : null, file.path); }
     catch (error) {
       const text = message(error);
-      return toast(text, side === 'remote' && !/已失效/.test(text) ? { tone: 'warning', action: '下载', onAction: () => download(file) } : { tone: 'warning' });
+      return toast(text, side === 'remote' && !/已失效/.test(text) ? { tone: 'warning', action: tr('下载'), onAction: () => download(file) } : { tone: 'warning' });
     }
     let saved = opened.text, saving = false;
     const where = side === 'remote' ? `${app.hostLabel(current.hostId)}:${file.path}` : file.path;
     await dialog({
-      title: `编辑 ${file.name}`,
+      title: tr('编辑 {0}', file.name),
       wide: true,
       body: html`
         <div class="editor">
@@ -197,38 +198,38 @@ export function createFilesPage(element, app) {
             <span class="editor-state" role="status"></span>
             <span class="editor-format">UTF-8${opened.bom ? ' BOM' : ''} · ${opened.eol === '\r\n' ? 'CRLF' : 'LF'}</span>
           </div>
-          <label class="visually-hidden" for="editor-text">${file.name} 的内容</label>
+          <label class="visually-hidden" for="editor-text">${tr('{0} 的内容', file.name)}</label>
           <textarea class="editor-text" id="editor-text" spellcheck="false" autocomplete="off" wrap="off" autocapitalize="off"></textarea>
-          <p class="field-help">Ctrl+S 保存并继续编辑</p>
+          <p class="field-help">${tr('Ctrl+S 保存并继续编辑')}</p>
         </div>`,
-      actions: [{ label: '关闭', value: 'cancel', tone: 'ghost' }, { label: '保存并关闭', value: 'save', tone: 'primary' }],
+      actions: [{ label: tr('关闭'), value: 'cancel', tone: 'ghost' }, { label: tr('保存并关闭'), value: 'save', tone: 'primary' }],
       onOpen: element => {
         const area = $('#editor-text', element), state = $('.editor-state', element), form = $('form', element);
         area.value = opened.text;   // set as a value: an HTML textarea would drop a leading newline
         area.focus();
         area.setSelectionRange(0, 0);
         const dirty = () => area.value !== saved;
-        const show = text => { state.textContent = text ?? (dirty() ? '未保存' : ''); state.dataset.dirty = String(dirty()); };
+        const show = text => { state.textContent = text ?? (dirty() ? tr('未保存') : ''); state.dataset.dirty = String(dirty()); };
         area.addEventListener('input', () => show());
         async function save(force = false) {
           if (saving) return false;
           saving = true;
-          show('正在保存…');
+          show(tr('正在保存…'));
           try {
             await api.saveText(opened.editId, area.value, { force });
             saved = area.value;
-            show('已保存');
-            if (side === 'local' && local?.path) loadLocal(local.path); else if (side === 'remote' && current?.status === 'ready') work('正在刷新…', () => load(current.path));
+            show(tr('已保存'));
+            if (side === 'local' && local?.path) loadLocal(local.path); else if (side === 'remote' && current?.status === 'ready') work(tr('正在刷新…'), () => load(current.path));
             return true;
           } catch (error) {
             const text = message(error);
             saving = false;
             if (/编辑期间被修改过/.test(text)) {
-              show('文件已被别处修改');
-              const overwrite = await confirm({ title: `${file.name} 在你编辑期间被修改过`, text: '覆盖会丢掉别处做的修改。不覆盖的话，可以先复制你的内容，关闭后重新打开文件。', action: '仍然覆盖' });
+              show(tr('文件已被别处修改'));
+              const overwrite = await confirm({ title: tr('{0} 在你编辑期间被修改过', file.name), text: tr('覆盖会丢掉别处做的修改。不覆盖的话，可以先复制你的内容，关闭后重新打开文件。'), action: tr('仍然覆盖') });
               return overwrite ? save(true) : false;
             }
-            show('保存失败');
+            show(tr('保存失败'));
             fail(error);
             return false;
           } finally { saving = false; }
@@ -243,7 +244,7 @@ export function createFilesPage(element, app) {
           if (value === 'cancel' && dirty()) { event.preventDefault(); if (await discard()) { element.returnValue = 'cancel'; element.close(); } }
         });
         element.addEventListener('cancel', async event => { if (!dirty()) return; event.preventDefault(); if (await discard()) element.close(); });
-        const discard = () => confirm({ title: '放弃未保存的修改？', text: `${file.name} 的修改还没有保存。`, action: '放弃修改' });
+        const discard = () => confirm({ title: tr('放弃未保存的修改？'), text: tr('{0} 的修改还没有保存。', file.name), action: tr('放弃修改') });
       },
     });
     api.closeText(opened.editId).catch(() => {});
@@ -264,7 +265,7 @@ export function createFilesPage(element, app) {
       await list('.');
     } catch (error) {
       const text = message(error);
-      if (AUTH_FAILURE.test(text)) return open(hostId, { force: true, reason: '登录失败，请检查后重试。' });
+      if (AUTH_FAILURE.test(text)) return open(hostId, { force: true, reason: tr('登录失败，请检查后重试。') });
       current.status = 'failed';
       current.error = text;
       publish(); draw();
@@ -283,7 +284,7 @@ export function createFilesPage(element, app) {
   }
 
   async function list(path) {
-    return work('正在打开…', () => load(path));
+    return work(tr('正在打开…'), () => load(path));
   }
   async function load(path) {
     const result = await api.listRemote(current.id, path);
@@ -325,19 +326,19 @@ export function createFilesPage(element, app) {
       const result = await api.download(current.id, [file.path], into ?? undefined);
       if (result?.cancelled) return;
       if (into) { if (local?.path === into) loadLocal(into); return; }   // the pane shows it; the queue said "完成"
-      if (result?.directory) toast(`已下载到 ${result.directory}`, { tone: 'success', action: '打开文件夹', onAction: () => api.showInFolder(result.directory) });
+      if (result?.directory) toast(tr('已下载到 {0}', result.directory), { tone: 'success', action: tr('打开文件夹'), onAction: () => api.showInFolder(result.directory) });
     } catch (error) { fail(error); }
   }
 
   async function rename(file) {
     const { value, data } = await dialog({
-      title: `重命名 ${file.name}`,
-      body: html`<div class="field"><label class="field-label" for="rename-input">新名称</label><input class="input mono" id="rename-input" name="name" value="${file.name}" required pattern="[^\\/]+" autocomplete="off" autofocus></div>`,
-      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: '重命名', value: 'ok', tone: 'primary' }],
+      title: tr('重命名 {0}', file.name),
+      body: html`<div class="field"><label class="field-label" for="rename-input">${tr('新名称')}</label><input class="input mono" id="rename-input" name="name" value="${file.name}" required pattern="[^\\/]+" autocomplete="off" autofocus></div>`,
+      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('重命名'), value: 'ok', tone: 'primary' }],
       onOpen: el => { const input = $('#rename-input', el); const dot = file.name.lastIndexOf('.'); input.setSelectionRange(0, dot > 0 && !file.directory ? dot : file.name.length); },
     });
     if (value !== 'ok' || data.name === file.name) return;
-    await work('正在重命名…', async () => { await api.renameRemote(current.id, file.path, join(parent(file.path), data.name)); await load(current.path); });
+    await work(tr('正在重命名…'), async () => { await api.renameRemote(current.id, file.path, join(parent(file.path), data.name)); await load(current.path); });
   }
 
   // Drag a row onto a folder (or "..") to move it there. Moving never replaces an existing name.
@@ -345,52 +346,52 @@ export function createFilesPage(element, app) {
     const name = from.split('/').pop();
     const to = join(folder, name);
     if (to === from || folder === from || folder.startsWith(from + '/')) return;
-    await work('正在移动…', async () => { await api.renameRemote(current.id, from, to); toast(`已移动 ${name} 到 ${folder}`); await load(current.path); });
+    await work(tr('正在移动…'), async () => { await api.renameRemote(current.id, from, to); toast(tr('已移动 {0} 到 {1}', name, folder)); await load(current.path); });
   }
 
   // The keyboard way to move (dragging a row onto a folder does the same).
   async function moveTo(file) {
     const { value, data } = await dialog({
-      title: `移动 ${file.name}`,
-      body: html`<div class="field"><label class="field-label" for="move-input">移到文件夹</label><input class="input mono" id="move-input" name="path" value="${current.path}" required pattern="/.*" autocomplete="off" spellcheck="false" autofocus></div>`,
-      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: '移动', value: 'ok', tone: 'primary' }],
+      title: tr('移动 {0}', file.name),
+      body: html`<div class="field"><label class="field-label" for="move-input">${tr('移到文件夹')}</label><input class="input mono" id="move-input" name="path" value="${current.path}" required pattern="/.*" autocomplete="off" spellcheck="false" autofocus></div>`,
+      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('移动'), value: 'ok', tone: 'primary' }],
     });
     if (value === 'ok') move(file.path, data.path.trim().replace(/(.)\/+$/, '$1'));
   }
 
   async function remove(file) {
-    if (!file.directory && !(await confirm({ title: `删除 ${file.name}？`, text: `${file.path}\n删除后无法恢复。`, action: '删除文件' }))) return;
-    await work('正在删除…', async () => {
+    if (!file.directory && !(await confirm({ title: tr('删除 {0}？', file.name), text: tr('{0}\n删除后无法恢复。', file.path), action: tr('删除文件') }))) return;
+    await work(tr('正在删除…'), async () => {
       const result = await api.removeRemote(current.id, file.path, file.directory);
-      if (!result?.cancelled) toast(`已删除 ${file.name}`);
+      if (!result?.cancelled) toast(tr('已删除 {0}', file.name));
       await load(current.path);
     });
   }
 
   async function mkdir(directory = current.path) {
     const { value, data } = await dialog({
-      title: '新建文件夹',
-      body: html`<div class="field"><label class="field-label" for="mkdir-input">名称</label><input class="input mono" id="mkdir-input" name="name" required pattern="[^\\/]+" autocomplete="off" autofocus></div>`,
-      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: '新建', value: 'ok', tone: 'primary' }],
+      title: tr('新建文件夹'),
+      body: html`<div class="field"><label class="field-label" for="mkdir-input">${tr('名称')}</label><input class="input mono" id="mkdir-input" name="name" required pattern="[^\\/]+" autocomplete="off" autofocus></div>`,
+      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('新建'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return;
-    await work('正在新建…', async () => { await api.mkdirRemote(current.id, join(directory, data.name)); await load(current.path); });
+    await work(tr('正在新建…'), async () => { await api.mkdirRemote(current.id, join(directory, data.name)); await load(current.path); });
   }
 
   async function createFile(directory = current.path) {
     const { value, data } = await dialog({
-      title: '新建文件',
-      body: html`<div class="field"><label class="field-label" for="touch-input">文件名</label><input class="input mono" id="touch-input" name="name" required pattern="[^\\/]+" placeholder="例如 notes.txt…" autocomplete="off" spellcheck="false" autofocus></div>`,
-      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: '新建文件', value: 'ok', tone: 'primary' }],
+      title: tr('新建文件'),
+      body: html`<div class="field"><label class="field-label" for="touch-input">${tr('文件名')}</label><input class="input mono" id="touch-input" name="name" required pattern="[^\\/]+" placeholder="${tr('例如 notes.txt…')}" autocomplete="off" spellcheck="false" autofocus></div>`,
+      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('新建文件'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return;
-    await work('正在新建…', async () => { await api.createRemote(current.id, join(directory, data.name)); await load(current.path); });
+    await work(tr('正在新建…'), async () => { await api.createRemote(current.id, join(directory, data.name)); await load(current.path); });
   }
 
   function disconnect() {
     if (!current) return;
     api.disconnect(current.id).catch(() => {});
-    toast(`已断开 ${app.hostLabel(current.hostId)} 的文件连接`);
+    toast(tr('已断开 {0} 的文件连接', app.hostLabel(current.hostId)));
     current = null;
     publish();
     draw();
@@ -398,26 +399,25 @@ export function createFilesPage(element, app) {
 
   async function goto() {
     const { value, data } = await dialog({
-      title: '前往路径',
-      body: html`<div class="field"><label class="field-label" for="goto-input">绝对路径</label><input class="input mono" id="goto-input" name="path" value="${current.path}" required pattern="/.*" autocomplete="off" autofocus></div>`,
-      actions: [{ label: '取消', value: 'cancel', tone: 'ghost' }, { label: '前往', value: 'ok', tone: 'primary' }],
+      title: tr('前往路径'),
+      body: html`<div class="field"><label class="field-label" for="goto-input">${tr('绝对路径')}</label><input class="input mono" id="goto-input" name="path" value="${current.path}" required pattern="/.*" autocomplete="off" autofocus></div>`,
+      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('前往'), value: 'ok', tone: 'primary' }],
     });
     if (value === 'ok') list(data.path.trim());
   }
 
   async function resolveConflict(event) {
-    const kind = event.conflictType === 'directory' ? '文件夹' : '文件';
     const { value, data } = await dialog({
-      title: `${event.name} 已存在`,
+      title: tr('{0} 已存在', event.name),
       body: html`
-        <p>目标位置已经有同名${kind}。</p>
-        ${event.existing && event.incoming ? html`<p class="text-muted text-xs">现有：${bytes(event.existing.size)} · ${when(event.existing.modified)}<br>新的：${bytes(event.incoming.size)} · ${when(event.incoming.modified)}</p>` : ''}
-        <label class="check"><input type="checkbox" name="all">后续冲突都这样处理</label>`,
+        <p>${event.conflictType === 'directory' ? tr('目标位置已经有同名文件夹。') : tr('目标位置已经有同名文件。')}</p>
+        ${event.existing && event.incoming ? html`<p class="text-muted text-xs">${tr('现有：{0} · {1}', bytes(event.existing.size), when(event.existing.modified))}<br>${tr('新的：{0} · {1}', bytes(event.incoming.size), when(event.incoming.modified))}</p>` : ''}
+        <label class="check"><input type="checkbox" name="all">${tr('后续冲突都这样处理')}</label>`,
       actions: [
-        { label: '取消传输', value: 'cancel', tone: 'ghost' },
-        { label: '跳过', value: 'skip' },
-        { label: '保留两者', value: 'rename' },
-        { label: event.conflictType === 'directory' ? '合并' : '覆盖', value: 'overwrite', tone: 'primary' },
+        { label: tr('取消传输'), value: 'cancel', tone: 'ghost' },
+        { label: tr('跳过'), value: 'skip' },
+        { label: tr('保留两者'), value: 'rename' },
+        { label: event.conflictType === 'directory' ? tr('合并') : tr('覆盖'), value: 'overwrite', tone: 'primary' },
       ],
     });
     api.answerConflict(event.conflictId, value === 'cancel' ? 'cancel' : { policy: value, applyToAll: !!data.all });
@@ -456,8 +456,8 @@ export function createFilesPage(element, app) {
     if (action === 'upload-folder') return uploadFolder();
     if (action === 'mkdir') return mkdir();
     if (action === 'new') return menu(button, [
-      { label: '新建文件…', icon: 'file', run: () => createFile() },
-      { label: '新建文件夹…', icon: 'folder-plus', run: () => mkdir() },
+      { label: tr('新建文件…'), icon: 'file', run: () => createFile() },
+      { label: tr('新建文件夹…'), icon: 'folder-plus', run: () => mkdir() },
     ]);
     if (action === 'disconnect') return disconnect();
     if (action === 'goto') return goto();
@@ -480,37 +480,37 @@ export function createFilesPage(element, app) {
     const file = row && row.dataset.name ? fileOf(row) : null;
     if (file) {
       return contextMenu(event, [
-        ...(file.directory ? [] : [{ label: '编辑…', icon: 'edit', run: () => editFile('remote', file) }]),
+        ...(file.directory ? [] : [{ label: tr('编辑…'), icon: 'edit', run: () => editFile('remote', file) }]),
         file.directory
-          ? { label: '打开', icon: 'folder', run: () => list(file.path) }
-          : localTarget() ? { label: '下载到本机当前文件夹', icon: 'download', run: () => download(file) } : { label: '下载…', icon: 'download', run: () => download(file) },
-        ...(!file.directory && localTarget() ? [{ label: '下载到…', icon: 'download', run: () => download(file, { ask: true }) }] : []),
+          ? { label: tr('打开'), icon: 'folder', run: () => list(file.path) }
+          : localTarget() ? { label: tr('下载到本机当前文件夹'), icon: 'download', run: () => download(file) } : { label: tr('下载…'), icon: 'download', run: () => download(file) },
+        ...(!file.directory && localTarget() ? [{ label: tr('下载到…'), icon: 'download', run: () => download(file, { ask: true }) }] : []),
         ...(file.directory ? [
-          ...(localTarget() ? [{ label: '下载文件夹到本机当前文件夹', icon: 'download', run: () => download(file) }] : []),
-          { label: '下载文件夹到…', icon: 'download', run: () => download(file, { ask: true }) },
-          { label: '上传文件到这里…', icon: 'upload', run: () => upload(undefined, file.path) },
-          { label: '上传文件夹到这里…', icon: 'folder-upload', run: () => uploadFolder(file.path) },
-          { label: '在这里新建文件…', icon: 'file', run: () => createFile(file.path) },
-          { label: '在这里新建文件夹…', icon: 'folder-plus', run: () => mkdir(file.path) },
+          ...(localTarget() ? [{ label: tr('下载文件夹到本机当前文件夹'), icon: 'download', run: () => download(file) }] : []),
+          { label: tr('下载文件夹到…'), icon: 'download', run: () => download(file, { ask: true }) },
+          { label: tr('上传文件到这里…'), icon: 'upload', run: () => upload(undefined, file.path) },
+          { label: tr('上传文件夹到这里…'), icon: 'folder-upload', run: () => uploadFolder(file.path) },
+          { label: tr('在这里新建文件…'), icon: 'file', run: () => createFile(file.path) },
+          { label: tr('在这里新建文件夹…'), icon: 'folder-plus', run: () => mkdir(file.path) },
         ] : []),
         'separator',
-        { label: '重命名…', icon: 'edit', run: () => rename(file) },
-        { label: '移动到…', icon: 'arrow-right', run: () => moveTo(file) },
-        { label: '复制路径', icon: 'copy', run: () => copy(file.path, '已复制路径') },
-        { label: '复制名称', icon: 'copy', run: () => copy(file.name, '已复制名称') },
+        { label: tr('重命名…'), icon: 'edit', run: () => rename(file) },
+        { label: tr('移动到…'), icon: 'arrow-right', run: () => moveTo(file) },
+        { label: tr('复制路径'), icon: 'copy', run: () => copy(file.path, tr('已复制路径')) },
+        { label: tr('复制名称'), icon: 'copy', run: () => copy(file.name, tr('已复制名称')) },
         'separator',
-        { label: file.directory ? '删除文件夹…' : '删除…', icon: 'trash', danger: true, run: () => remove(file) },
+        { label: file.directory ? tr('删除文件夹…') : tr('删除…'), icon: 'trash', danger: true, run: () => remove(file) },
       ], row.querySelector('[data-open]'));
     }
     contextMenu(event, [
-      { label: '上传文件…', icon: 'upload', run: () => upload() },
-      { label: '上传文件夹…', icon: 'folder-upload', run: () => uploadFolder() },
-      { label: '新建文件…', icon: 'file', run: () => createFile() },
-      { label: '新建文件夹…', icon: 'folder-plus', run: () => mkdir() },
+      { label: tr('上传文件…'), icon: 'upload', run: () => upload() },
+      { label: tr('上传文件夹…'), icon: 'folder-upload', run: () => uploadFolder() },
+      { label: tr('新建文件…'), icon: 'file', run: () => createFile() },
+      { label: tr('新建文件夹…'), icon: 'folder-plus', run: () => mkdir() },
       'separator',
-      { label: '刷新', icon: 'refresh', run: () => list(current.path) },
-      { label: '复制当前路径', icon: 'copy', run: () => copy(current.path, '已复制路径') },
-      { label: '前往路径…', icon: 'arrow-right', run: goto },
+      { label: tr('刷新'), icon: 'refresh', run: () => list(current.path) },
+      { label: tr('复制当前路径'), icon: 'copy', run: () => copy(current.path, tr('已复制路径')) },
+      { label: tr('前往路径…'), icon: 'arrow-right', run: goto },
     ]);
   });
 
@@ -522,17 +522,17 @@ export function createFilesPage(element, app) {
     const ready = current?.status === 'ready';
     if (file) {
       return contextMenu(event, [
-        ...(file.directory ? [{ label: '打开', icon: 'folder', run: () => loadLocal(file.path) }] : [{ label: '编辑…', icon: 'edit', run: () => editFile('local', file) }]),
-        ...(ready ? [{ label: `上传到服务器 ${current.path}`, icon: 'upload', run: () => upload([file.path]) }] : []),
+        ...(file.directory ? [{ label: tr('打开'), icon: 'folder', run: () => loadLocal(file.path) }] : [{ label: tr('编辑…'), icon: 'edit', run: () => editFile('local', file) }]),
+        ...(ready ? [{ label: tr('上传到服务器 {0}', current.path), icon: 'upload', run: () => upload([file.path]) }] : []),
         'separator',
-        { label: '复制路径', icon: 'copy', run: () => copy(file.path, '已复制路径') },
-        ...(file.directory ? [{ label: '在系统文件管理器中打开', icon: 'external', run: () => api.showInFolder(file.path) }] : []),
+        { label: tr('复制路径'), icon: 'copy', run: () => copy(file.path, tr('已复制路径')) },
+        ...(file.directory ? [{ label: tr('在系统文件管理器中打开'), icon: 'external', run: () => api.showInFolder(file.path) }] : []),
       ], row.querySelector('[data-local-open], [data-local-edit]'));
     }
     contextMenu(event, [
-      { label: '刷新', icon: 'refresh', run: () => loadLocal(local.path) },
-      { label: '复制当前路径', icon: 'copy', run: () => copy(local.path, '已复制路径') },
-      { label: '在系统文件管理器中打开', icon: 'external', run: () => api.showInFolder(local.path) },
+      { label: tr('刷新'), icon: 'refresh', run: () => loadLocal(local.path) },
+      { label: tr('复制当前路径'), icon: 'copy', run: () => copy(local.path, tr('已复制路径')) },
+      { label: tr('在系统文件管理器中打开'), icon: 'external', run: () => api.showInFolder(local.path) },
     ]);
   }
 

@@ -85,7 +85,16 @@ function applyLook({ theme, palette }) {
   if (!trayTimer) tray?.setImage(trayImage(palette));   // while animating, the next frame takes the new palette
   else if (trayTimer === 'still') tray?.setImage(trayFrameImage(palette, 4));
 }
-const PREFERENCE_DEFAULTS ={ theme: 'dark', terminalFontSize: 14, terminalFont: 'jetbrains', terminalHighlights: true, hostView: 'grid' };
+const PREFERENCE_DEFAULTS ={ language: 'system', theme: 'dark', terminalFontSize: 14, terminalFont: 'jetbrains', terminalHighlights: true, hostView: 'grid' };
+// Interface language: the saved choice, or the system's (Chinese for any zh-* locale, English otherwise).
+// The window keeps the language it was opened with; changing it takes a restart (Settings offers one).
+function systemLanguage() {
+  const locale = (app.getPreferredSystemLanguages?.()[0] || app.getLocale() || '').toLowerCase();
+  return locale.startsWith('zh') ? 'zh' : 'en';
+}
+const uiLanguage = () => (['zh', 'en'].includes(preferences.language) ? preferences.language : systemLanguage());
+let windowLanguage = null;
+
 function loadPreferences() {
   try {
     const saved = { ...PREFERENCE_DEFAULTS, ...JSON.parse(fs.readFileSync(path.join(dataPath, 'preferences.json'), 'utf8')) };
@@ -97,6 +106,7 @@ function loadPreferences() {
 function savePreferences(input) {
   const next = { ...preferences };
   if (['dark', 'light'].includes(input.theme)) next.theme = input.theme;
+  if (['system', 'zh', 'en'].includes(input.language)) next.language = input.language;
   const palette = input.palette === 'termlo' ? 'opsyn' : input.palette;   // the default palette's id before 3.2 (settings imported from then)
   if (typeof palette === 'string' && Object.hasOwn(PALETTES, palette)) next.palette = palette;
   if (Number.isInteger(input.terminalFontSize) && input.terminalFontSize >= 11 && input.terminalFontSize <= 22) next.terminalFontSize = input.terminalFontSize;
@@ -262,6 +272,7 @@ function installHandlers() {
     migration,
     platform: process.platform,
     version: app.getVersion(),
+    language: { window: windowLanguage, system: systemLanguage() },
     metrics: monitor.snapshot(),
     update,
   }));
@@ -462,6 +473,10 @@ function installHandlers() {
   handle('connectFiles', (id, hostId, credentials) => openConnection(id, hostId, credentials, 'sftp').then(() => { connections.get(id).hostId = hostId; return true; }));
   handle('disconnect', id => { connections.get(id)?.close(); connections.delete(id); edits.dropConnection(id); });
   handle('resize', (id, cols, rows) => session(id).resize(cols, rows));
+  // Read once by the preload, synchronously, so the page renders in its language from the first frame.
+  ipcMain.on('opsyn:lang', event => { event.returnValue = trusted(event) ? (windowLanguage ||= uiLanguage()) : 'zh'; });
+  // Restart to switch the interface language (open terminals close, like quitting).
+  handle('relaunch', () => { app.relaunch(); quitting = true; app.quit(); });
   ipcMain.on('opsyn:write', (event, id, data) => {
     if (!trusted(event)) return;
     try { session(id).write(data); } catch (error) { send({ type: 'fault', id, message: error.message }); }
