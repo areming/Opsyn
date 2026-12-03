@@ -44,12 +44,13 @@ export function createTerminalPage(element, app) {
   const { store } = app;
   const tabs = [];   // { id, hostId, term, fit, search, pane, status }
   let active = null;
-  // Split view (page layout only): 1, 2 or 4 panes. slots[i] is the tab shown in pane i (or null).
-  // The focused pane is the active tab's; picking a tab that is not shown puts it there.
+  // Split view (page layout only): 1, 2 or 4 panes. Each pane is a group with tabs of its own, shown
+  // in its own strip when split (in the page's strip when not); a tab is dragged, or moved from its
+  // menu, to another pane. The focused pane's shown tab is the active one; the cursor marks it.
   const LAYOUTS = [[1, tr('整屏'), 'layout-single'], [2, tr('左右两屏'), 'columns'], [4, tr('四屏'), 'layout-quad']];
   let layout = [1, 2, 4].includes(store.get().preferences.terminalLayout) ? store.get().preferences.terminalLayout : 1;
-  let slots = [];
-  const blanks = [];   // placeholders for empty panes
+  const groups = [];   // { el, head, body, blank, tabs, current }, one per pane
+  let focused = 0;
 
   render(element, html`
     <div class="terminal-page">
@@ -91,19 +92,23 @@ export function createTerminalPage(element, app) {
     store.set({ sessions: [...others, ...tabs.map(t => ({ id: t.id, hostId: t.hostId, kind: 'terminal', status: t.status }))] });
   }
 
+  const tabRow = (t, g) => html`
+    <div class="terminal-tab" role="tab" draggable="true" tabindex="${t === g.current ? 0 : -1}" aria-selected="${t === g.current}" data-active="${t === active}" data-tab="${t.id}" title="${app.hostLabel(t.hostId)}">
+      <span class="status" data-state="${{ ready: 'connected', connecting: 'connecting', closed: 'disconnected', failed: 'failed' }[t.status] || 'connecting'}"><span class="dot"></span></span>
+      <span class="truncate">${app.hostLabel(t.hostId)}</span>
+      <button class="tab-close" type="button" data-close="${t.id}" aria-label="${tr('关闭 {0}', app.hostLabel(t.hostId))}" title="${tr('关闭')}">${ico('close', 'sm')}</button>
+    </div>`;
+  const newButton = index => html`<button class="btn btn-icon btn-sm btn-ghost terminal-new" type="button" data-new="${index}" aria-label="${tr('新建终端')}" title="${tr('新建终端')}">${ico('plus', 'sm')}</button>`;
+
   function drawTabs() {
+    const split = layout > 1;
     render(tabStrip, html`
-      ${tabs.map(t => html`
-        <div class="terminal-tab" role="tab" tabindex="${t === active ? 0 : -1}" aria-selected="${t === active}" data-tab="${t.id}" data-shown="${layout > 1 && slots.includes(t)}" title="${app.hostLabel(t.hostId)}">
-          <span class="status" data-state="${{ ready: 'connected', connecting: 'connecting', closed: 'disconnected', failed: 'failed' }[t.status] || 'connecting'}"><span class="dot"></span></span>
-          <span class="truncate">${app.hostLabel(t.hostId)}</span>
-          <button class="tab-close" type="button" data-close="${t.id}" aria-label="${tr('关闭 {0}', app.hostLabel(t.hostId))}" title="${tr('关闭')}">${ico('close', 'sm')}</button>
-        </div>`)}
-      <button class="btn btn-icon btn-sm btn-ghost terminal-new" type="button" data-new aria-label="${tr('新建终端')}" title="${tr('新建终端')}">${ico('plus', 'sm')}</button>
-      ${tabs.length ? html`<button class="btn btn-sm btn-ghost terminal-ask" type="button" data-ask-open title="${tr('在命令行输入 # 加一句话，回车')}">${ico('assistant', 'sm')}${tr('问 AI')}</button>
+      ${split ? '' : html`${groups[0]?.tabs.map(t => tabRow(t, groups[0])) || ''}${newButton(0)}`}
+      ${tabs.length ? html`<button class="btn btn-sm btn-ghost terminal-ask" type="button" data-ask-open ${active ? '' : 'disabled'} title="${tr('在命令行输入 # 加一句话，回车')}">${ico('assistant', 'sm')}${tr('问 AI')}</button>
         <div class="segmented terminal-layout" role="radiogroup" aria-label="${tr('分屏')}" id="term-layout">
           ${LAYOUTS.map(([n, label, icon]) => html`<button type="button" role="radio" data-layout="${n}" aria-checked="${layout === n}" aria-label="${label}" title="${label}">${ico(icon, 'sm')}</button>`)}
         </div>` : ''}`);
+    groups.forEach((g, i) => render(g.head, split && i < layout ? html`${g.tabs.map(t => tabRow(t, g))}${newButton(i)}` : html``));
     empty.hidden = tabs.length > 0;
     panes.hidden = tabs.length === 0;
     drawStatus();
@@ -124,55 +129,92 @@ export function createTerminalPage(element, app) {
       </div>`);
   }
 
-  function select(tab) {
-    if (tab && !slots.includes(tab)) {
-      const focused = slots.indexOf(active);
-      slots[focused >= 0 ? focused : Math.max(0, slots.indexOf(null))] = tab;
+  function group(index) {
+    while (groups.length <= index) {
+      const el = document.createElement('section');
+      el.className = 'terminal-group';
+      const head = document.createElement('div');
+      head.className = 'terminal-tabs group-tabs';
+      head.setAttribute('role', 'tablist');
+      head.setAttribute('aria-label', tr('第 {0} 屏', groups.length + 1));
+      const body = document.createElement('div');
+      body.className = 'group-body';
+      const blank = document.createElement('div');
+      blank.className = 'terminal-blank';
+      blank.innerHTML = tr('<span>点 + 新建终端，或把标签拖到这里</span>');
+      body.append(blank);
+      el.append(head, body);
+      panes.append(el);
+      groups.push({ el, head, body, blank, tabs: [], current: null });
     }
-    active = tab;
+    return groups[index];
+  }
+  const groupOf = tab => groups.find(g => g.tabs.includes(tab));
+  const shown = () => groups.slice(0, layout);
+
+  function select(tab) {
+    const g = tab && groupOf(tab);
+    if (g) { g.current = tab; focused = groups.indexOf(g); }
     place();
     drawTabs();
     if (tab) requestAnimationFrame(() => { fitVisible(); tab.term.focus(); });
   }
 
-  // Lay the panes out: as many as the layout has, empty ones filled with tabs not on screen.
+  // Lay the panes out: each pane shows its current tab, an empty one says how to fill it.
   function place() {
-    slots = Array.from({ length: layout }, (_, i) => (tabs.includes(slots[i]) ? slots[i] : null));
-    for (let i = 0; i < layout; i++) {
-      if (slots[i]) continue;
-      const spare = tabs.find(t => !slots.includes(t));
-      if (spare) slots[i] = spare;
-    }
-    if (active && !slots.includes(active)) slots[0] = active;
+    for (let i = 0; i < layout; i++) group(i);
+    if (focused >= layout) focused = layout - 1;
     panes.dataset.layout = String(layout);
-    for (const t of tabs) {
-      const index = slots.indexOf(t);
-      t.pane.hidden = index < 0;
-      t.pane.style.order = String(index);
-      t.pane.dataset.focused = String(layout > 1 && t === active);
-      t.pane.dataset.label = layout > 1 ? app.hostLabel(t.hostId) : '';
-    }
-    const empty = slots.map((t, i) => (t ? -1 : i)).filter(i => i >= 0);
-    while (blanks.length < empty.length) {
-      const blank = document.createElement('div');
-      blank.className = 'terminal-blank';
-      blank.innerHTML = tr('<span>点上方的 + 新建终端，会放在这里</span>');
-      panes.append(blank);
-      blanks.push(blank);
-    }
-    blanks.forEach((blank, i) => { blank.hidden = i >= empty.length || !tabs.length; blank.style.order = String(empty[i] ?? 0); });
+    groups.forEach((g, i) => {
+      g.el.hidden = i >= layout;
+      if (!g.tabs.includes(g.current)) g.current = g.tabs[0] || null;
+      for (const t of g.tabs) {
+        if (t.pane.parentNode !== g.body) g.body.append(t.pane);
+        t.pane.hidden = t !== g.current;
+      }
+      g.blank.hidden = g.tabs.length > 0;
+    });
+    active = groups[focused]?.current || null;
   }
 
+  // Fewer panes: the tabs of those that go join the last one kept. More: each new pane takes a tab
+  // that was not on screen, so splitting shows something at once.
   function setLayout(n) {
     if (n === layout) return;
+    const was = active;
     layout = n;
+    for (let i = 0; i < layout; i++) group(i);
+    const last = groups[layout - 1];
+    for (const g of groups.slice(layout)) { last.tabs.push(...g.tabs); g.tabs = []; g.current = null; }
+    for (const g of shown()) {
+      if (g.tabs.length) continue;
+      const donor = shown().filter(d => d.tabs.length > 1).sort((a, b) => b.tabs.length - a.tabs.length)[0];
+      const spare = donor?.tabs.find(t => t !== donor.current && t !== was);
+      if (!spare) continue;
+      donor.tabs.splice(donor.tabs.indexOf(spare), 1);
+      g.tabs.push(spare);
+      g.current = spare;
+    }
     app.setPreferences({ terminalLayout: n });
+    if (was) { const g = groupOf(was); g.current = was; focused = groups.indexOf(g); }
     place();
     drawTabs();
     requestAnimationFrame(() => { fitVisible(); active?.term.focus(); });
   }
 
-  function fitVisible() { for (const t of slots) if (t) fitTab(t); }
+  // A tab to another pane (dragged there, or from its menu), before `before` or at the end.
+  function moveTab(tab, to, before = null) {
+    const from = groupOf(tab);
+    if (!from || !to || before === tab) return;
+    const at = from.tabs.indexOf(tab);
+    from.tabs.splice(at, 1);
+    if (from.current === tab) from.current = from.tabs[Math.min(at, from.tabs.length - 1)] || null;
+    const index = before ? to.tabs.indexOf(before) : -1;
+    to.tabs.splice(index < 0 ? to.tabs.length : index, 0, tab);
+    select(tab);
+  }
+
+  function fitVisible() { for (const g of shown()) if (g.current) fitTab(g.current); }
 
   function fitTab(tab) {
     if (!tab || tab.pane.hidden || !tab.pane.clientWidth) return;
@@ -205,10 +247,13 @@ export function createTerminalPage(element, app) {
     }
   }
 
-  function open(hostId) {
+  // into: the pane whose + was clicked; else the first empty pane on screen, else the focused one.
+  function open(hostId, into = null) {
+    for (let i = 0; i < layout; i++) group(i);
+    const target = groups[into ?? -1] && into < layout ? groups[into] : shown().find(g => !g.tabs.length) || groups[focused];
     const pane = document.createElement('div');
     pane.className = 'terminal-pane';
-    panes.append(pane);
+    target.body.append(pane);
     const preferences = store.get().preferences;
     const term = new Terminal({
       fontFamily: fontFamily(preferences.terminalFont),
@@ -276,10 +321,9 @@ export function createTerminalPage(element, app) {
       ], term.textarea);
     });
 
-    // Clicking into a pane focuses its tab (without moving anything).
-    term.textarea?.addEventListener('focus', () => { if (active !== tab && slots.includes(tab)) { active = tab; place(); drawTabs(); } });
-    const free = slots.indexOf(null);
-    if (free >= 0) slots[free] = tab;
+    // Clicking into a pane focuses it (without moving anything).
+    term.textarea?.addEventListener('focus', () => { const g = groupOf(tab); if (active !== tab && g?.current === tab) { focused = groups.indexOf(g); place(); drawTabs(); } });
+    target.tabs.push(tab);
     select(tab);
     connect(tab);
     return tab;
@@ -303,15 +347,14 @@ export function createTerminalPage(element, app) {
     tab.highlights.dispose();
     tab.term.dispose();
     tab.pane.remove();
-    const index = tabs.indexOf(tab);
-    tabs.splice(index, 1);
-    const slot = slots.indexOf(tab);
-    if (slot >= 0) slots[slot] = null;
+    tabs.splice(tabs.indexOf(tab), 1);
+    const g = groupOf(tab);
+    const at = g.tabs.indexOf(tab);
+    g.tabs.splice(at, 1);
+    if (g.current === tab) g.current = g.tabs[Math.min(at, g.tabs.length - 1)] || null;   // its neighbour takes the pane
     publish();
     if (tab !== active) { place(); drawTabs(); requestAnimationFrame(fitVisible); return; }
-    active = null;   // else place() would put the closed tab back into its pane and hide the rest
-    place();   // the freed pane takes a tab that was off screen
-    select(slots.find(Boolean) || tabs[Math.min(index, tabs.length - 1)] || null);
+    select(g.current || shown().map(x => x.current).find(Boolean) || null);
   }
 
   // ---- search ----------------------------------------------------------------------
@@ -345,20 +388,75 @@ export function createTerminalPage(element, app) {
   });
 
   // ---- events --------------------------------------------------------------------------
-  on(tabStrip, 'click', '[data-close]', (event, button) => { event.stopPropagation(); const tab = tabs.find(t => t.id === button.dataset.close); if (tab) close(tab); });
+  // Tabs live in the page's strip (one pane) or in each pane's own strip (split): handled on the page.
+  const page = $('.terminal-page', element);
+  on(page, 'click', '[data-close]', (event, button) => { event.stopPropagation(); const tab = byId(button.dataset.close); if (tab) close(tab); });
   on(tabStrip, 'click', '[data-ask-open]', () => { if (active) ai.prompt(active); });
   on(tabStrip, 'click', '[data-layout]', (_e, button) => setLayout(Number(button.dataset.layout)));
-  on(tabStrip, 'click', '[data-tab]', (_e, element) => select(tabs.find(t => t.id === element.dataset.tab)));
-  on(tabStrip, 'click', '[data-new]', async (_e, button) => {
+  on(page, 'click', '[data-tab]', (_e, tabEl) => select(byId(tabEl.dataset.tab)));
+  on(page, 'click', '[data-new]', async (_e, button) => {
     const { hosts, preferences } = store.get();
     if (!hosts.length) return app.navigate('hosts', { add: true });
-    menu(button, sectionItems(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => ({ label: h.name, icon: 'host', run: () => open(h.id) })));
+    const into = Number(button.dataset.new) || 0;
+    menu(button, sectionItems(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => ({ label: h.name, icon: 'host', run: () => open(h.id, into) })));
   });
-  tabStrip.addEventListener('keydown', event => {
-    const index = tabs.indexOf(active);
-    if (event.key === 'ArrowRight' && tabs.length) { select(tabs[(index + 1) % tabs.length]); $(`[data-tab="${active.id}"]`, tabStrip)?.focus(); }
-    if (event.key === 'ArrowLeft' && tabs.length) { select(tabs[(index - 1 + tabs.length) % tabs.length]); $(`[data-tab="${active.id}"]`, tabStrip)?.focus(); }
+  // Clicking an empty pane focuses it, so the next terminal goes there.
+  on(panes, 'click', '.terminal-blank', (_e, blank) => { const g = groups.find(x => x.blank === blank); if (g) { focused = groups.indexOf(g); place(); drawTabs(); } });
+  page.addEventListener('keydown', event => {
+    const tabEl = event.target.closest?.('[data-tab]');
+    if (!tabEl || !['ArrowRight', 'ArrowLeft'].includes(event.key)) return;
+    const g = groupOf(byId(tabEl.dataset.tab));
+    const index = g.tabs.indexOf(byId(tabEl.dataset.tab)), step = event.key === 'ArrowRight' ? 1 : -1;
+    const next = g.tabs[(index + step + g.tabs.length) % g.tabs.length];
+    select(next);
+    $(`[data-tab="${next.id}"]`, page)?.focus();
   });
+  // Another pane, from the tab's menu (the keyboard way to do what dragging does).
+  const PANE_NAMES = { 2: [tr('左屏'), tr('右屏')], 4: [tr('左上屏'), tr('右上屏'), tr('左下屏'), tr('右下屏')] };
+  page.addEventListener('contextmenu', event => {
+    const tabEl = event.target.closest?.('[data-tab]');
+    if (!tabEl) return;
+    const tab = byId(tabEl.dataset.tab), from = groupOf(tab);
+    contextMenu(event, [
+      ...(layout > 1 ? shown().filter(g => g !== from).map(g => ({ label: tr('移到{0}', PANE_NAMES[layout][groups.indexOf(g)]), icon: 'arrow-right', run: () => moveTab(tab, g) })) : []),
+      ...(layout > 1 ? ['separator'] : []),
+      { label: tr('关闭'), icon: 'close', run: () => close(tab) },
+    ], tabEl);
+  });
+  // Dragging a tab: onto another pane (its strip or its terminal), or between tabs to reorder.
+  let dragged = null;
+  const dropTarget = target => {
+    const el = target.closest?.('.terminal-group');
+    if (el) return layout > 1 ? groups.find(g => g.el === el) : null;
+    return target.closest?.('#term-tabs') && layout === 1 ? groups[0] : null;
+  };
+  const markDrop = g => { for (const x of groups) x.el.dataset.drop = String(x === g && (x !== groupOf(dragged) || layout === 1)); };
+  page.addEventListener('dragstart', event => {
+    const tabEl = event.target.closest?.('[data-tab]');
+    if (!tabEl) return;
+    dragged = byId(tabEl.dataset.tab);
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', app.hostLabel(dragged.hostId));
+  });
+  page.addEventListener('dragover', event => {
+    const g = dragged && dropTarget(event.target);
+    if (!g) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    markDrop(g);
+  });
+  page.addEventListener('drop', event => {
+    const g = dragged && dropTarget(event.target);
+    if (!g) return;
+    event.preventDefault();
+    const before = event.target.closest?.('[data-tab]'), tab = dragged;
+    // The dragged tab is redrawn by the move, so its dragend never reaches the page: finish here.
+    dragged = null;
+    markDrop(null);
+    moveTab(tab, g, before ? byId(before.dataset.tab) : null);
+  });
+  page.addEventListener('dragleave', event => { if (dragged && !page.contains(event.relatedTarget)) markDrop(null); });
+  page.addEventListener('dragend', () => { dragged = null; markDrop(null); });
   on(empty, 'click', '[data-open]', (_e, button) => open(button.dataset.open));
   on(empty, 'click', '[data-add]', () => app.navigate('hosts', { add: true }));
 

@@ -203,12 +203,6 @@ export function createSettingsPage(element, app) {
       : '';
     render(element, html`
       <div class="page settings-page">
-        <section class="settings-section" id="settings-model" aria-labelledby="s-model">
-          <header><h2 class="title-lg" id="s-model">${tr('模型')}</h2><p class="text-muted">${tr('OpenAI 兼容接口，模型需支持工具调用。配过的通道都会留着，点一下就切换')}</p></header>
-          ${modelSection()}
-          <p class="text-xs text-muted">${tr('使用助手时，命令输出会发给正在使用的通道。详见下方安全说明。')}</p>
-        </section>
-
         <section class="settings-section" aria-labelledby="s-look">
           <header><h2 class="title-lg" id="s-look">${tr('外观')}</h2></header>
           <div class="card settings-card">
@@ -255,6 +249,14 @@ export function createSettingsPage(element, app) {
           </div>
         </section>
 
+        <section class="settings-section" id="settings-model" aria-labelledby="s-model">
+          <header><h2 class="title-lg" id="s-model">${tr('模型')}</h2><p class="text-muted">${tr('OpenAI 兼容接口，模型需支持工具调用。配过的通道都会留着，点一下就切换')}</p></header>
+          ${modelSection()}
+          <p class="text-xs text-muted">${tr('使用助手时，命令输出会发给正在使用的通道。详见下方安全说明。')}</p>
+        </section>
+
+        ${delegateSection()}
+        ${levelsSection()}
         <section class="settings-section" aria-labelledby="s-known">
           <header><h2 class="title-lg" id="s-known">${tr('已知主机')}</h2><p class="text-muted">${tr('服务器重装或换了密钥，删掉旧记录再连接即可')}</p></header>
           ${known.length ? html`
@@ -265,16 +267,6 @@ export function createSettingsPage(element, app) {
                 <div class="quick-actions"><button class="btn btn-icon btn-sm btn-ghost" type="button" data-forget="${k.key}" aria-label="${tr('删除 {0} 的指纹', k.address)}" title="${tr('删除指纹')}">${ico('trash', 'sm')}</button></div>
               </li>`)}</ul>`
           : html`<p class="text-muted">${tr('还没有记录。')}</p>`}
-        </section>
-
-        ${levelsSection()}
-        ${delegateSection()}
-        <section class="settings-section" aria-labelledby="s-move">
-          <header><h2 class="title-lg" id="s-move">${tr('迁移到其他电脑')}</h2><p class="text-muted">${tr('选好要带的内容导出成文件，在另一台电脑的 Opsyn 里导入')}</p></header>
-          <div class="btn-group">
-            <button class="btn" type="button" data-action="export-config">${ico('download', 'sm')}${tr('导出配置…')}</button>
-            <button class="btn" type="button" data-action="import-config">${ico('import', 'sm')}${tr('导入配置…')}</button>
-          </div>
         </section>
 
         <section class="settings-section" aria-labelledby="s-safety">
@@ -292,6 +284,14 @@ export function createSettingsPage(element, app) {
             <div class="setting">
               <span class="setting-text"><span>${tr('密钥保存在哪')}</span><span class="text-xs text-muted">${tr('SSH 密码、私钥口令和模型密钥用系统加密保存在这台电脑上，不上传。')}</span></span>
             </div>
+          </div>
+        </section>
+
+        <section class="settings-section" aria-labelledby="s-move">
+          <header><h2 class="title-lg" id="s-move">${tr('迁移到其他电脑')}</h2><p class="text-muted">${tr('选好要带的内容导出成文件，在另一台电脑的 Opsyn 里导入')}</p></header>
+          <div class="btn-group">
+            <button class="btn" type="button" data-action="export-config">${ico('download', 'sm')}${tr('导出配置…')}</button>
+            <button class="btn" type="button" data-action="import-config">${ico('import', 'sm')}${tr('导入配置…')}</button>
           </div>
         </section>
 
