@@ -1,6 +1,9 @@
 // English for the interface (src/app/i18n.mjs). Keys are the Chinese text as written in the code.
 // Keep {0} {1}… placeholders; leading / trailing spaces matter where text is joined.
 export default {
+  "Opsyn 对比第一次改动前后得出；对不上这个对话命令的改动另列，不算它留下的": "Opsyn compared before the first change and after; changes that match none of this conversation's commands are listed apart and not counted as left by it",
+  "同期其他改动 {0} 项": "{0} other changes in the same period",
+  "别的程序或人做的，不算这次留下的": "made by other programs or people, not left by this conversation",
   "执行中": "Running",
   "等你回答": "Waiting for your answer",
   "等你确认": "Waiting for you",
@@ -161,7 +164,6 @@ export default {
   "没有发现改动": "No changes found",
   "留在服务器上的改动": "Changes left on the server",
   "统计于 {0} · ": "Counted {0} · ",
-  "Opsyn 对比第一次改动前后得出，包含这段时间里这台主机上所有人的改动": "Opsyn compares before the first change with now, so it includes everyone's changes on this host in that time",
   "助手按这份记录删掉临时的东西，保留你要的结果": "The assistant removes the temporary things on this list and keeps the results you wanted",
   "让助手清理": "Have the assistant clean up",
   "另有 {0} 项": "{0} more",

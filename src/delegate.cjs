@@ -236,6 +236,7 @@ class Delegation {
     const note = tr('[Opsyn] {0} 通过 Opsyn 把文件放到了 {1}：{2}{3}。这是和你协作的一方放的，按这段工作的需要使用即可。', record.by, host, record.items.map(i => tr('{0}（{1} 个文件）', i.remote, i.files.length)).join(tr('；')), record.overwrites.length ? tr('；覆盖了 {0} 个已有文件（原文件已备份）', record.overwrites.length) : '');
     if (ticket.state === 'queued') { ticket.goal = `${ticket.goal}\n\n${note}`.slice(0, 12000); this.save(); return; }
     const task = this.task(ticket);
+    if (task) this.agent.noteArrived?.(task.id, record.hostId, record.items.map(i => i.remote));
     if (task && this.agent.runs.has(task.id) && task.status === 'running') {
       try { this.agent.followup({ id: task.id, message: note }); return; } catch {}
     }
@@ -565,7 +566,11 @@ class Delegation {
     }
     const offer = task.cleanupOffer;
     if (task.status === 'completed' && offer?.status === 'pending') {
-      const left = offer.hostIds.map(hostId => ({ host: this.names([hostId])[0], left: clip(footprint.brief(task.footprint?.[hostId]?.result), 1500) })).filter(h => h.left);
+      const left = offer.hostIds.map(hostId => {
+        const record = task.footprint?.[hostId];
+        const temporary = [...(record?.temporary || []), ...(task.report?.temporary || []).filter(t => !t.hostId || t.hostId === hostId).map(t => t.item)];
+        return { host: this.names([hostId])[0], left: clip(footprint.brief(record?.result), 1500), ...(temporary.length ? { temporary: [...new Set(temporary)].slice(0, 30) } : {}) };
+      }).filter(h => h.left || h.temporary);
       return {
         kind: 'cleanup', request_id: offer.id, left,
         how: tr('清理：decide allow——Opsyn 按记录删掉为这次工作临时建的东西（工作目录、测试文件、调试进程等），保留结果和别人的改动，删除命令照样按主机安全级别请你批准；保留：decide deny。'),

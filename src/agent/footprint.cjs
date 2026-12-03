@@ -9,9 +9,11 @@
 //   marker are listed (new folders as one entry with their size), and background processes
 //   started since then and detached from any service.
 // - It is a record, never a gate: a failed or partial scan is reported, the task carries on.
-// - It sees every change on the host in that time, whoever made it (the user's own terminal too).
+// - It sees every change on the host in that time, whoever made it (the user's own terminal too);
+//   attribute() tells this conversation's part from the rest.
 const { tr } = require('../i18n.cjs');
 const { quote } = require('../agent-remote.cjs');
+const { writeTargets } = require('./scope.cjs');
 
 const ID = /^[a-f0-9-]{36}$/;
 const workDirectory = taskId => '/tmp/opsyn-work-' + taskId;
@@ -24,7 +26,7 @@ const legacyBase = taskId => '/tmp/.termlo-footprint-' + taskId;
 const LISTS = ['packages', 'pip', 'npm', 'units', 'enabled', 'running', 'cron', 'ports', 'containers', 'images', 'volumes', 'users'];
 const ROOTS = '/etc /opt /srv /usr/local /var/www /root /home /tmp /var/tmp';
 // Never reported: Opsyn's own folders, per-service private temp, and caches nobody reads.
-const PRUNE = "-path '/tmp/opsyn-*' -o -path '/tmp/.opsyn-*' -o -path '/tmp/termlo-*' -o -path '/tmp/.termlo-*' -o -path '/tmp/termus-*' -o -path '/tmp/systemd-private-*' -o -path '/tmp/snap-private-tmp' -o -path '/proc' -o -path '/sys'";
+const PRUNE = "-path '/tmp/opsyn-*' -o -path '/tmp/.opsyn-*' -o -path '/tmp/termlo-*' -o -path '/tmp/.termlo-*' -o -path '/tmp/termus-*' -o -path '/root/.opsyn' -o -path '/home/*/.opsyn' -o -path '/tmp/systemd-private-*' -o -path '/tmp/snap-private-tmp' -o -path '/proc' -o -path '/sys'";
 const LIMIT = 200;
 
 const SNAPSHOT = `snap() {
@@ -194,10 +196,148 @@ function brief(result, limit = 2400) {
   return text.length > limit ? text.slice(0, limit) + tr('…（更多从略）') : text;
 }
 
+// ---- whose it is, and what is only for the work ----------------------------------------
+// The scan sees every change on the host in that time. What this conversation made is told apart
+// by its own trail: the paths it wrote, uploaded or had uploaded to it, and the commands it ran.
+// What cannot be tied to it is kept apart (others): not offered for clean-up, not handed to the
+// assistant to remove. When unsure it goes to others: a result listed there is only not cleaned,
+// while another program's file taken for ours could be deleted.
+const BROAD = new Set(['/', '/etc', '/opt', '/srv', '/usr', '/usr/local', '/var', '/var/www', '/var/log', '/var/lib', '/root', '/home', '/tmp', '/var/tmp']);
+const PATH = /^['"]?(\/[^\s'";&|<>()`*?[]*)['"]?$/;
+const INTERPRETERS = new Set(['python', 'python3', 'node', 'bash', 'sh', 'perl', 'ruby', 'java', 'php', 'nohup', 'setsid', 'sudo', 'env', 'exec']);
+const BACKGROUND = /\bnohup\b|\bsetsid\b|\bdisown\b|\bscreen\b|\btmux\b|\bdaemon\b|systemd-run|&\s*(?:$|;|\n|\))/;
+const TEMP_NAME = /(?:^|[._-])(?:test|tests|check|debug|tmp|temp|scratch|probe|bench|selftest)(?:[._-]|$)/i;
+
+function escape(text) { return String(text).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
+function mentions(text, name) {
+  return !!name && new RegExp(`(?<![\\w.-])${escape(name)}(?![\\w-])`, 'i').test(text);
+}
+
+// Where a command puts things, by its own options: only for commands that write there (ls -d or
+// ls -t name a folder only to look at it).
+const DESTINATION = {
+  tar: ['-C', '--directory'], unzip: ['-d'], curl: ['-o', '--output'], wget: ['-O', '--output-document', '-P', '--directory-prefix'],
+  cp: ['-t', '--target-directory'], mv: ['-t', '--target-directory'], install: ['-t', '--target-directory'], git: ['-C'], make: ['-C'],
+  useradd: ['-d', '--home-dir'], pip: ['-t', '--target', '--prefix'], pip3: ['-t', '--target', '--prefix'], npm: ['--prefix'], sort: ['-o'],
+};
+
+// Paths a command makes or changes: the writing commands of scope.writeTargets, mkdir, git clone's
+// folder, and the destination options above.
+function madePaths(command) {
+  const text = String(command || '');
+  const out = new Set(writeTargets(text));
+  const add = raw => { const m = PATH.exec(raw || ''); if (m) out.add(m[1].replace(/\/+$/, '') || '/'); };
+  for (const part of text.split(/;|&&|\|\||\||\n|\$\(|`|\(|\)/)) {
+    let w = part.trim().split(/\s+/).filter(Boolean);
+    while (w.length && (/^(?:sudo|env|nohup|time|nice|ionice|command|exec)$/.test(w[0]) || /^\w+=/.test(w[0]))) w = w.slice(1);
+    const name = (w[0] || '').replace(/^.*\//, '');
+    if (name === 'mkdir') w.slice(1).forEach(add);
+    if (name === 'git' && w.includes('clone')) add(w.filter(a => !a.startsWith('-')).at(-1));
+    for (const option of DESTINATION[name] || []) {
+      // -o, or short flags run together ending in it (curl -so), or --output=…
+      const short = /^-\w$/.test(option) && new RegExp(`^-[a-zA-Z]+${option[1]}$`);
+      w.forEach((a, i) => { if (a === option || (short && short.test(a))) add(w[i + 1]); else if (a.startsWith(option + '=')) add(a.slice(option.length + 1)); });
+    }
+  }
+  return [...out].filter(p => !BROAD.has(p));
+}
+
+// Files changed in place by sed -i: they existed before, though the rewrite gives them a new birth time.
+function inPlace(command) {
+  const out = [];
+  for (const part of String(command || '').split(/;|&&|\|\||\||\n/)) {
+    const w = part.trim().split(/\s+/);
+    const at = w.findIndex(x => /(^|\/)sed$/.test(x));
+    if (at < 0 || !w.slice(at + 1).some(a => /^-[a-zA-Z]*i/.test(a) || a.startsWith('--in-place'))) continue;
+    for (const a of w.slice(at + 1)) { const m = PATH.exec(a); if (m) out.push(m[1]); }
+  }
+  return out;
+}
+
+const covers = (prefix, path) => path === prefix || path.startsWith(prefix.replace(/\/$/, '') + '/');
+const blank = () => ({ dirs: [], files: [], existing: [], uncertain: [], processes: [], moreFiles: false, workdir: null, ...Object.fromEntries(LISTS.map(n => [n, { added: [], removed: [] }])) });
+
+// trail: { commands, paths (written or uploaded to), existed (changed in place, there before),
+// kept (results: the agreed scope, reported artifacts, files handed over) }.
+// Returns the record split in two, and what of this conversation's part looks temporary.
+function attribute(result, trail = {}) {
+  if (!result || result.missing) return { ours: result, others: null, temporary: [] };
+  const commands = (trail.commands || []).map(String);
+  const text = commands.join('\n');
+  const made = [...new Set([...(trail.paths || []), ...commands.flatMap(madePaths)])].filter(p => p && !BROAD.has(p));
+  const existed = new Set([...(trail.existed || []), ...commands.flatMap(inPlace)]);
+  const kept = (trail.kept || []).filter(p => typeof p === 'string' && p.startsWith('/') && !BROAD.has(p.replace(/\/+$/, '')));
+  const ownPath = p => made.some(t => covers(t, p) || covers(p, t));
+  const has = re => re.test(text);
+  const docker = has(/\b(?:docker|podman|nerdctl)\b/), compose = has(/\bcompose\b/);
+  const unit = u => { const base = u.replace(/\.(service|timer)$/, ''); return mentions(text, base) || ownPath('/etc/systemd/system/' + u) || ownPath('/lib/systemd/system/' + u); };
+  const rules = {
+    packages: p => has(/\b(?:apt-get|apt|dnf|yum|zypper|apk|pacman|dpkg|rpm)\b[^\n;&|]*\s(?:install|reinstall|add|-S\w*|-i)\b/) || mentions(text, p),
+    pip: p => has(/\bpip3?\b|-m\s+pip\b|\bpipx\b|\buv\b/) || mentions(text, p),
+    npm: p => has(/\b(?:npm|pnpm|yarn)\b/) || mentions(text, p),
+    units: unit, enabled: unit, running: unit,
+    cron: c => c.startsWith('crontab: ') ? has(/\bcrontab\b/) : ownPath(c) || mentions(text, c),
+    ports: p => mentions(text, p.replace(/^.*:/, '')),
+    containers: c => docker && (compose || mentions(text, c.replace(/ \(.*$/, '')) || mentions(text, (/\((.*?)(?::[^:/]*)?\)$/.exec(c) || [])[1])),
+    images: i => docker && (compose || mentions(text, i.replace(/:[^:/]*$/, ''))),
+    volumes: v => docker && (compose || mentions(text, v)),
+    users: u => has(/\b(?:useradd|adduser)\b/) && mentions(text, u),
+  };
+  const ours = blank(), others = blank();
+  for (const name of LISTS) for (const side of ['added', 'removed']) {
+    for (const item of result[name]?.[side] || []) (rules[name](item) ? ours : others)[name][side].push(item);
+  }
+  // A new folder in a home's hidden folders named after a package this conversation installed is
+  // that package's download or cache (pip install playwright → ~/.cache/ms-playwright).
+  const installed = ['packages', 'pip', 'npm'].flatMap(name => ours[name].added).map(p => p.toLowerCase()).filter(p => p.length >= 4);
+  const cacheOf = p => /^\/(?:root|home\/[^/]+)\/\./.test(p) && installed.some(name => p.replace(/^.*\//, '').toLowerCase().includes(name));
+  for (const d of result.dirs || []) (ownPath(d.path) || cacheOf(d.path) ? ours : others).dirs.push(d);
+  const existing = new Set(result.existing || []), uncertain = new Set(result.uncertain || []);
+  for (const f of result.files || []) {
+    const side = ownPath(f) ? ours : others;
+    side.files.push(f);
+    if (existing.has(f) || (side === ours && existed.has(f))) side.existing.push(f);
+    else if (uncertain.has(f)) side.uncertain.push(f);
+  }
+  ours.moreFiles = others.moreFiles = !!result.moreFiles;
+  for (const p of result.processes || []) {
+    const tokens = p.command.split(/\s+/).flatMap(t => [t, t.replace(/^.*\//, '')])
+      .filter(t => t.length >= 3 && !t.startsWith('-') && !INTERPRETERS.has(t) && !/^\d{1,3}$/.test(t));
+    const started = commands.some(c => BACKGROUND.test(c) && tokens.some(t => mentions(c, t)));
+    (started ? ours : others).processes.push(p);
+  }
+  ours.workdir = result.workdir || null;
+
+  // Only for the work: the work folder, what it made in /tmp, test and debug files, processes it
+  // left running. Results (the agreed scope, what it reported, what was handed over) never are.
+  const result_ = p => kept.some(k => covers(k.replace(/\/+$/, ''), p));
+  const scratch = p => !result_(p) && (covers('/tmp', p) || covers('/var/tmp', p) || TEMP_NAME.test(p.replace(/^.*\//, '')));
+  const temporary = [];
+  if (ours.workdir?.files) temporary.push(tr('工作目录（{0} 个文件）', ours.workdir.files));
+  for (const d of ours.dirs) if (scratch(d.path)) temporary.push(d.path);
+  const old = new Set(ours.existing);
+  for (const f of ours.files) if (!old.has(f) && scratch(f)) temporary.push(f);
+  for (const p of ours.processes) temporary.push(`pid ${p.pid} ${p.command}`);
+  return { ours, others: empty(others) ? null : others, temporary: temporary.slice(0, 50) };
+}
+
+// The others in one line, for the assistant: there, but not this conversation's to touch.
+function othersBrief(others, limit = 600) {
+  if (!others || empty(others)) return '';
+  const items = [
+    ...LISTS.flatMap(name => others[name]?.added || []),
+    ...(others.dirs || []).map(d => d.path),
+    ...(others.files || []),
+    ...(others.processes || []).map(p => `pid ${p.pid} ${p.command}`),
+  ];
+  const text = tr('同期其他改动（对不上这个对话的命令，可能是别的程序或人做的，不要动）：{0}', items.join(tr('；')));
+  return text.length > limit ? text.slice(0, limit) + tr('…（更多从略）') : text;
+}
+
 // Opsyn's own folders on a host: the work folder and the baseline. Removed when the conversation is.
 function forgetAllScript(taskId) {
   check(taskId);
   return `rm -rf -- ${quote(workDirectory(taskId))} ${quote(baseDirectory(taskId))} ${quote(legacyWork(taskId))} ${quote(legacyBase(taskId))}`;
 }
 
-module.exports = { workDirectory, baseDirectory, baselineScript, scanScript, forgetScript, forgetAllScript, parseScan, counts, empty, brief, LISTS };
+module.exports = { workDirectory, baseDirectory, baselineScript, scanScript, forgetScript, forgetAllScript, parseScan, counts, empty, brief, attribute, othersBrief, LISTS };

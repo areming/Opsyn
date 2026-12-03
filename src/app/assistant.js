@@ -574,7 +574,7 @@ export function createAssistantPage(element, app) {
         <summary>${ico('clipboard', 'sm')}<span>${tr('留在服务器上的改动')}</span><span class="footprint-summary truncate">${summary}</span>${ico('chevron-right', 'sm')}</summary>
         <div class="footprint-body">
           ${records.map(([hostId, record]) => footprintHost(hostId, record, records.length > 1))}
-          <p class="footprint-note">${latest ? tr('统计于 {0} · ', when(latest)) : ''}${tr('Opsyn 对比第一次改动前后得出，包含这段时间里这台主机上所有人的改动')}</p>
+          <p class="footprint-note">${latest ? tr('统计于 {0} · ', when(latest)) : ''}${tr('Opsyn 对比第一次改动前后得出；对不上这个对话命令的改动另列，不算它留下的')}</p>
           ${scanned && !running && parts.length && task.cleanupOffer?.status !== 'pending' ? html`<div class="footprint-actions"><button class="btn btn-sm" type="button" data-action="cleanup" title="${tr('助手按这份记录删掉临时的东西，保留你要的结果')}">${ico('trash', 'sm')}${tr('让助手清理')}</button></div>` : ''}
         </div>
       </details>`;
@@ -584,10 +584,18 @@ export function createAssistantPage(element, app) {
   // ones. The assistant decides what was temporary from the record; the person only says yes or no.
   function cleanupCard() {
     const by = task.origin?.kind === 'agent' ? task.origin.name : '';
+    const hosts = task.cleanupOffer?.hostIds || [];
+    const temporary = [...new Set([
+      ...hosts.flatMap(hostId => task.footprint?.[hostId]?.temporary || []),
+      ...(task.report?.temporary || []).map(t => t.item),
+    ])];
     return html`
       <article class="decision" data-kind="cleanup">
         <header class="decision-header">${ico('trash', 'sm')}<span class="decision-kind">${by ? tr('等 {0} 决定', by) : tr('做完了')}</span><h3 class="decision-title">${tr('清理这次留下的临时东西？')}</h3></header>
-        <div class="decision-body"><p class="text-xs text-muted">${tr('助手按上面的记录删掉为这次工作临时建的东西，保留结果和别人的改动。')}</p></div>
+        <div class="decision-body">
+          ${temporary.length ? html`<ul class="footprint-items">${temporary.slice(0, 8).map(item => html`<li class="mono" translate="no">${item}</li>`)}${temporary.length > 8 ? html`<li class="footprint-note">${tr('另有 {0} 项', temporary.length - 8)}</li>` : ''}</ul>` : ''}
+          <p class="text-xs text-muted">${tr('助手按上面的记录删掉为这次工作临时建的东西，保留结果和别人的改动。')}</p>
+        </div>
         <footer class="decision-footer">
           <button class="btn btn-ghost" type="button" data-action="cleanup-keep">${tr('保留')}</button>
           <button class="btn btn-primary" type="button" data-action="cleanup-accept">${ico('trash', 'sm')}${tr('清理')}</button>
@@ -621,7 +629,24 @@ export function createAssistantPage(element, app) {
           ${r.moreFiles ? html`<p class="footprint-note">${tr('文件太多，只列出前 {0} 个', r.files.length)}</p>` : ''}
           ${list(tr('后台进程'), r.processes.map(p => `${p.command}  (pid ${p.pid})`))}
           ${r.workdir?.files ? list(tr('工作目录'), [tr('{0} 个文件 · {1}', r.workdir.files, bytes(r.workdir.kib * 1024))]) : ''}` : ''}
+        ${others(record.others)}
       </section>`;
+  }
+
+  // Changes in the same period that match none of this conversation's commands: there to see,
+  // never counted as what it left nor offered for clean-up. Folded, one list.
+  function others(o) {
+    if (!o) return '';
+    const items = [
+      ...['packages', 'pip', 'npm', 'units', 'enabled', 'running', 'cron', 'ports', 'containers', 'images', 'volumes', 'users'].flatMap(name => o[name]?.added || []),
+      ...(o.dirs || []).map(d => d.path), ...(o.files || []), ...(o.processes || []).map(p => `${p.command}  (pid ${p.pid})`),
+    ];
+    if (!items.length) return '';
+    return html`
+      <details class="footprint-others" data-key="footprint-others">
+        <summary class="footprint-label">${tr('同期其他改动 {0} 项', items.length)}<span class="footprint-note">${tr('别的程序或人做的，不算这次留下的')}</span></summary>
+        <ul class="footprint-items">${items.slice(0, 30).map(item => html`<li class="mono" translate="no">${item}</li>`)}${items.length > 30 ? html`<li class="footprint-note">${tr('另有 {0} 项', items.length - 30)}</li>` : ''}</ul>
+      </details>`;
   }
 
   function recoveryCard() {

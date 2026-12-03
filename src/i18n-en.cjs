@@ -706,4 +706,7 @@ module.exports = {
   "会改动：": "Will change: ",
   "不碰：": "Won't touch: ",
   "附带的终端内容过长": "The attached terminal content is too long",
+  "工作目录（{0} 个文件）": "The work folder ({0} files)",
+  "同期其他改动（对不上这个对话的命令，可能是别的程序或人做的，不要动）：{0}": "Other changes in the same period (they match none of this conversation's commands, so another program or person made them; leave them alone): {0}",
+  "看起来是临时的：{0}": "Looks temporary: {0}",
 };

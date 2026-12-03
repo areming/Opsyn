@@ -67,6 +67,7 @@ const TOOLS = {
       summary: text('简洁的完整报告', 8000),
       checks: { type: 'array', maxItems: 8, items: { type: 'object', properties: { label: text('检查项：目标是否达成，并且已在服务器上实际查过。没有执行的验证（如重启主机）不要列为检查项，写进 summary', 120), status: { type: 'string', enum: ['passed', 'failed', 'unknown'] }, hostId }, required: ['label', 'status'], additionalProperties: false } },
       artifacts: { type: 'array', maxItems: 8, items: { type: 'object', properties: { label: text('名称', 80), value: text('地址、路径或版本，不含凭据', 1000), hostId }, required: ['label', 'value'], additionalProperties: false } },
+      temporary: { type: 'array', maxItems: 20, description: '你为这次工作临时建、做完仍留在服务器上的东西（测试文件、调试进程、下载的安装包、临时目录）。部署成果、有意保留的备份、别人的东西不算；没有就不填', items: { type: 'object', properties: { item: text('路径、进程（pid 和命令）或软件包', 500), hostId }, required: ['item'], additionalProperties: false } },
     },
     ['outcome', 'headline', 'summary', 'checks']),
 };

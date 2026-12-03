@@ -268,6 +268,16 @@ class AgentService {
     for (const run of this.runs.values()) if (run.task.id !== exceptTaskId) this.tell(run, hostId, what);
   }
 
+  // Files the requester put on a host for this conversation (upload_files with conversation_id):
+  // part of its work, and a result, so the record counts them as its own and never as temporary.
+  noteArrived(taskId, hostId, paths) {
+    let task;
+    try { task = this.store.get(taskId); } catch { return; }
+    const list = ((task.arrived ||= {})[hostId] ||= []);
+    task.arrived[hostId] = [...new Set([...list, ...paths.filter(p => typeof p === 'string' && p.startsWith('/'))])].slice(-200);
+    this.store.save(task);
+  }
+
   // What others did on a host this conversation works on: told, never a gate (invariant 4 note).
   tell(run, hostId, what) {
     if (!run.task.hostIds.includes(hostId)) return;
@@ -370,15 +380,24 @@ class AgentService {
     return task;
   }
 
-  // Work done and something left on the servers: ask whoever started the conversation (the person,
-  // or the delegating agent) whether to clean up the temporary things. Once per piece of work: not
-  // after a run that was itself the cleanup, nor when this run changed nothing. The caller notifies.
+  // Work done and something temporary left on the servers: ask whoever started the conversation
+  // (the person, or the delegating agent) whether to clean it up. Temporary is what this
+  // conversation made only for the work (footprint.attribute), or what the assistant named as such
+  // in its report; results and other programs' changes are never a reason to ask. Once per piece of
+  // work: not after a run that was itself the cleanup, nor when this run changed nothing. The caller notifies.
   offerCleanup(run) {
     const { task } = run;
     if (this.runs.has(task.id) || task.status !== 'completed' || run.cleaning || !run.based.size) return;
-    const hosts = Object.entries(task.footprint || {}).filter(([hostId, record]) => task.hostIds.includes(hostId) && !footprint.empty(record.result));
-    if (!hosts.length) return;
-    task.cleanupOffer = { id: randomUUID(), status: 'pending', at: now(), hostIds: hosts.map(([hostId]) => hostId) };
+    const hosts = new Set(Object.entries(task.footprint || {})
+      .filter(([hostId, record]) => task.hostIds.includes(hostId) && record.result
+        && (record.temporary ? record.temporary.length : !footprint.empty(record.result)))   // records from before 3.2.4 have no split
+      .map(([hostId]) => hostId));
+    for (const item of task.report?.temporary || []) {
+      const hostId = item.hostId || (run.based.size === 1 ? [...run.based][0] : null);
+      if (hostId && task.hostIds.includes(hostId)) hosts.add(hostId);
+    }
+    if (!hosts.size) return;
+    task.cleanupOffer = { id: randomUUID(), status: 'pending', at: now(), hostIds: [...hosts] };
     this.store.save(task, true);
   }
 
@@ -901,7 +920,7 @@ class AgentService {
       approvedPlan: task.approvedPlan,
       footprints: Object.entries(task.footprint || {})
         .filter(([hostId, record]) => task.hostIds.includes(hostId) && record.result)
-        .map(([hostId, record]) => ({ name: name(hostId), at: record.scannedAt, text: footprint.brief(record.result) })),
+        .map(([hostId, record]) => ({ name: name(hostId), at: record.scannedAt, text: footprintText(record) })),
     });
     const memo = memory.memoryMessage(task, name);
     return [
@@ -1226,6 +1245,7 @@ class AgentService {
       headline: outcome === args.outcome ? args.headline
         : tr('{0}：{1}', checks.some(c => c.status === 'failed') ? tr('有验收项未通过') : tr('有验收项未验证'), args.headline).slice(0, 160),
       summary: args.summary, checks, artifacts, at: now(),
+      ...(args.temporary?.length ? { temporary: args.temporary.filter(t => !t.hostId || task.hostIds.includes(t.hostId)).map(t => ({ item: t.item, ...(t.hostId ? { hostId: t.hostId } : {}) })) } : {}),
     };
     task.status = outcome;
     if (outcome === 'completed') task.approvedPlan = null;   // later turns in this conversation start fresh
@@ -1364,8 +1384,14 @@ class AgentService {
       try {
         const { stdout } = await this.withHostLock(hostId, () => run.remote.quietRun(hostId, footprint.scanScript(task.id), 120));
         const result = footprint.parseScan(stdout);
-        if (result.missing) { record.missing = true; record.result = null; }
-        else { record.result = run.redact.deep(result); delete record.missing; }
+        if (result.missing) { record.missing = true; record.result = null; delete record.others; delete record.temporary; }
+        else {
+          const split = footprint.attribute(result, this.trail(task, hostId));
+          record.result = run.redact.deep(split.ours);
+          if (split.others) record.others = run.redact.deep(split.others); else delete record.others;
+          record.temporary = run.redact.deep(split.temporary);
+          delete record.missing;
+        }
         record.scannedAt = now();
         delete record.error;
       } catch (error) {
@@ -1374,6 +1400,23 @@ class AgentService {
     }
     this.store.save(task, true);
     this.notify({ type: 'agent', taskId: task.id });
+  }
+
+  // What this conversation itself did on a host, for telling its changes from everyone else's:
+  // the commands it ran, the paths it wrote or uploaded to, files the requester handed over, and
+  // its results (the agreed scope, the paths it reported).
+  trail(task, hostId) {
+    const commands = [], paths = [], existed = [];
+    for (const e of task.events || []) {
+      if (e.type !== 'tool' || e.args?.hostId !== hostId || e.status === 'refused') continue;
+      if (e.name === 'run' && typeof e.args.command === 'string') commands.push(e.args.command);
+      if (e.name === 'write_file' && typeof e.args.path === 'string') { paths.push(e.args.path); if (e.args.sha256 && e.args.sha256 !== 'missing') existed.push(e.args.path); }
+      if (e.name === 'upload' && typeof e.args.directory === 'string') paths.push(e.args.directory);
+    }
+    const arrived = task.arrived?.[hostId] || [];
+    const only = task.hostIds.length === 1;
+    const reported = (task.report?.artifacts || []).filter(a => a.hostId === hostId || (!a.hostId && only)).map(a => a.value);
+    return { commands, paths: [...paths, ...arrived], existed, kept: [...(task.scope?.change || []), ...reported, ...arrived] };
   }
 
   // A connection to the hosts that hold a task's footprint, refused when a host now points elsewhere.
@@ -1443,6 +1486,15 @@ class AgentService {
     this.notify({ type: 'agent', taskId: task.id });
     return event;
   }
+}
+
+// The record as the assistant reads it: its own part, what of it looks temporary, and the rest.
+function footprintText(record) {
+  return [
+    footprint.brief(record.result),
+    record.temporary?.length ? tr('看起来是临时的：{0}', record.temporary.join(tr('；'))) : '',
+    footprint.othersBrief(record.others),
+  ].filter(Boolean).join('\n');
 }
 
 // Another agent is the requester (delegation over MCP).
