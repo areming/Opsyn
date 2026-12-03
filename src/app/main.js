@@ -49,7 +49,7 @@ function renderShell() {
       </div>
     </nav>
     <header class="topbar">
-      <span class="topbar-brand" translate="no">${brandWordmark(24)}</span>
+      <span class="topbar-brand" translate="no">${brandWordmark(22)}</span>
       <h1 class="visually-hidden" id="page-title">${tr('主机')}</h1>
       <span class="toolbar-spacer"></span>
       <div class="global-search" id="global-search-box">
