@@ -15,7 +15,7 @@
   <a href="https://www.opsyn.online"><b>介绍与演示</b></a> ·
   <a href="https://github.com/areming/Opsyn/releases/latest">下载</a> ·
   <a href="docs/mcp.md">接入智能体</a> ·
-  <a href="CHANGELOG.md">更新记录</a>
+  <a href="https://github.com/areming/Opsyn/releases">更新记录</a>
 </p>
 
 <p align="center"><img src="docs/images/hosts.png" alt="主机页：分组的主机卡片，在线主机显示实时 CPU、内存、磁盘和网速" width="880"></p>

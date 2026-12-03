@@ -40,7 +40,7 @@ Opsyn runs a local MCP server (HTTP, localhost only, token required). Turn it on
 - [README (English)](https://github.com/areming/Opsyn/blob/main/README.en.md)
 - [README (中文)](https://github.com/areming/Opsyn/blob/main/README.md)
 - [MCP setup](https://github.com/areming/Opsyn/blob/main/docs/mcp.md)
-- [Changelog](https://github.com/areming/Opsyn/blob/main/CHANGELOG.md)
+- [Releases and changes](https://github.com/areming/Opsyn/releases)
 - [Issues](https://github.com/areming/Opsyn/issues)
 
 ## 中文简介

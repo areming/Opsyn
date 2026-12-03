@@ -15,7 +15,7 @@
   <a href="https://www.opsyn.online"><b>Overview &amp; demo</b></a> ·
   <a href="https://github.com/areming/Opsyn/releases/latest">Download</a> ·
   <a href="docs/mcp.md">Connect an agent</a> ·
-  <a href="CHANGELOG.md">Changelog</a>
+  <a href="https://github.com/areming/Opsyn/releases">Changelog</a>
 </p>
 
 <p align="center"><img src="docs/images/hosts.png" alt="Hosts page: grouped host cards, online hosts showing live CPU, memory, disk and network" width="880"></p>
