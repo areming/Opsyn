@@ -200,15 +200,77 @@ p { margin: 0; }
 .brand-icon { width: 32px; height: 32px; }
 .brand-word { width: 76px; height: 24px; }
 .brand-s { stroke: var(--accent); }
-.top-nav { display: flex; align-items: center; gap: 4px; }
-.top-nav a, .lang {
-  display: inline-flex; align-items: center; justify-content: center;
+/* Main navigation (product / resources menus, FAQ, feedback) and the actions on the right. */
+.top-row { gap: 24px; }
+.main-nav { display: flex; align-items: center; gap: 2px; flex: 1; min-width: 0; }
+.top-actions { display: flex; align-items: center; gap: 4px; flex: none; }
+.nav-link, .nav-btn, .star-nav, .lang {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   min-height: 36px; padding: 0 12px;
   border-radius: var(--r-sm);
   color: var(--muted); font-size: 14px;
   transition: color var(--fast), background-color var(--fast);
 }
-.top-nav a:hover, .lang:hover { color: var(--text-strong); background: var(--hover); }
+.nav-btn { border: 0; background: transparent; font: inherit; font-size: 14px; cursor: pointer; }
+.nav-link:hover, .nav-btn:hover, .nav-btn[aria-expanded="true"], .lang:hover { color: var(--text-strong); background: var(--hover); }
+.nav-btn .chev { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; transition: transform var(--fast); }
+.nav-btn[aria-expanded="true"] .chev { transform: rotate(180deg); }
+.nav-btn:focus-visible, .nav-link:focus-visible, .nav-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.nav-item { position: relative; }
+.nav-panel {
+  position: absolute; top: calc(100% + 10px); left: -8px; z-index: 6;
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; width: 560px; padding: 8px;
+  border: 1px solid var(--line); border-radius: var(--r-md);
+  background: var(--panel); box-shadow: 0 16px 48px rgb(0 0 0 / .28), var(--edge-highlight);
+  animation: nav-in 160ms ease-out;
+}
+/* A bridge over the gap, so moving the pointer from the button to the panel keeps it open. */
+.nav-panel::before { content: ""; position: absolute; left: 0; right: 0; top: -12px; height: 12px; }
+.nav-panel[hidden] { display: none; }
+@keyframes nav-in { from { opacity: 0; transform: translateY(-4px); } }
+.nav-card { display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; border-radius: var(--r-sm); color: var(--text-strong); }
+.nav-card:hover { background: var(--hover); color: var(--text-strong); }
+.nav-card b { font-size: 14px; font-weight: 600; }
+.nav-card span { color: var(--muted); font-size: 13px; line-height: 1.5; }
+.btn-top { min-height: 36px; padding: 0 16px; margin-left: 8px; font-size: 14px; }
+.menu-btn { display: none; width: 40px; padding: 0 !important; }
+.menu-btn svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
+@media (max-width: 960px) {
+  .star-nav > span:not(.star-count) { display: none; }
+}
+@media (max-width: 860px) {
+  .menu-btn { display: inline-grid; place-items: center; }
+  .top-row { position: relative; }
+  .main-nav {
+    position: fixed; top: 60px; left: 0; right: 0; display: none; flex-direction: column; align-items: stretch; gap: 0;
+    max-height: calc(100vh - 60px); overflow: auto; overscroll-behavior: contain; padding: 8px 24px 16px;
+    border-bottom: 1px solid var(--line); background: var(--bg);
+  }
+  .top[data-open] .main-nav { display: flex; }
+  .nav-btn, .nav-link { justify-content: space-between; min-height: 44px; }
+  .nav-panel { position: static; width: auto; grid-template-columns: minmax(0, 1fr); box-shadow: none; border: 0; padding: 0 0 8px; background: transparent; animation: none; }
+  .nav-panel::before { display: none; }
+}
+@media (max-width: 600px) {
+
+  .star-nav { display: none !important; }
+  .top-actions .btn-top { display: none; }   /* the hero and the download section have it */
+}
+
+/* ── FAQ: plain questions and answers (also in the page's structured data and llms.txt) ── */
+.faq { padding-top: 120px; }
+.faq h2 { text-align: center; }
+.faq-list { max-width: 820px; margin: 40px auto 0; border-top: 1px solid var(--line); }
+.faq-item { border-bottom: 1px solid var(--line); }
+.faq-item summary {
+  display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 20px 4px;
+  color: var(--text-strong); font-size: 16px; font-weight: 600; cursor: pointer; list-style: none;
+}
+.faq-item summary::-webkit-details-marker { display: none; }
+.faq-item summary::after { content: "+"; flex: none; color: var(--muted); font-size: 20px; font-weight: 400; transition: transform var(--fast); }
+.faq-item[open] summary::after { transform: rotate(45deg); }
+.faq-item summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--r-sm); }
+.faq-item p { margin: 0; padding: 0 4px 20px; color: var(--muted); font-size: 15px; line-height: 1.7; max-width: 72ch; }
 .icon-link { width: 36px; padding: 0 !important; }
 .icon-link svg { width: 18px; height: 18px; }
 .lang {
@@ -350,7 +412,6 @@ p { margin: 0; }
 @media (max-width: 600px) {
   .wrap { width: calc(100% - 32px); }
   .hero { padding-top: 56px; }
-  .top-nav a:not(.icon-link) { display: none; }
   .agent-grid, .more-grid, .dl-grid { grid-template-columns: minmax(0, 1fr); }
   .dialog-demo { padding: 16px; }
   .msg { max-width: 94%; }

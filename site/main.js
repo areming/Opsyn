@@ -5,10 +5,48 @@
   // Chinese lives in the HTML; English replaces it. The interface itself is Chinese, so the page says so.
   const EN = {
     skip: 'Skip to content',
-    nav: 'Page',
+    nav: 'Main navigation',
     'nav.agents': 'Agents',
     'nav.safety': 'Safety',
     'nav.download': 'Download',
+    'nav.product': 'Product',
+    'nav.p.agents': 'Work with agents',
+    'nav.p.agents.d': 'Connect Claude Code, Codex or Cursor over MCP and hand server work to Opsyn',
+    'nav.p.ask': 'Ask in the terminal',
+    'nav.p.ask.d': 'Type # and a sentence; the assistant looks and acts in that terminal',
+    'nav.p.hosts': 'Hosts, files, split view',
+    'nav.p.hosts.d': 'Groups and live metrics, SFTP by drag and drop, two and four panes',
+    'nav.p.safety': 'Safety',
+    'nav.p.safety.d': 'Asks before anything risky, changes can be undone, keys stay on your machine',
+    'nav.docs': 'Resources',
+    'nav.d.guide': 'Guide',
+    'nav.d.guide.d': 'Install, add hosts, set up a model, first conversation',
+    'nav.d.mcp': 'MCP setup',
+    'nav.d.mcp.d': 'Claude Code, Codex, Gemini CLI, Cursor and more',
+    'nav.d.changelog': 'Changelog',
+    'nav.d.changelog.d': 'What changed in each version',
+    'nav.d.llms': 'For AI assistants',
+    'nav.d.llms.d': 'One plain-text page for AI assistants and search engines',
+    'nav.faq': 'FAQ',
+    'nav.issues': 'Feedback',
+    'nav.menu': 'Menu',
+    'faq.title': 'Frequently asked questions',
+    'faq.1.q': 'What is Opsyn?',
+    'faq.1.a': 'Opsyn is an open-source desktop SSH client: terminal, SFTP file manager and host monitoring, plus a server assistant that follows rules. Say what you want done in one sentence; it checks the server, acts and verifies, and asks before anything risky. Over MCP it also works as the ops collaborator for coding agents such as Claude Code and Codex.',
+    'faq.2.q': 'Is it free? Do I need an account?',
+    'faq.2.a': 'Free and open source (MIT). No account, no cloud: hosts, passwords and conversations stay on your own computer, and the assistant uses the model API you configure.',
+    'faq.3.q': 'How is it different from SSH clients like Termius, Xshell or FinalShell?',
+    'faq.3.a': 'The basics are there: terminal, SFTP, jump hosts, host groups. The difference is a constrained server assistant and MCP access built in: it investigates, acts and verifies on one or several hosts by itself, every step visible, risky ones approved first, file changes undoable; and it can take server work from the agents you already use.',
+    'faq.4.q': 'How do I let Claude Code or Codex work on my servers?',
+    'faq.4.a': 'In Opsyn, turn on Settings → MCP and copy the install command, e.g. <code>claude mcp add --transport http opsyn &lt;link&gt;</code>. Work your agent starts is then carried out and verified by Opsyn on the server; risky steps go to the agent for approval, and you can take over at any time. Passwords and the first host-key confirmation stay with you, in Opsyn.',
+    'faq.5.q': 'Will the assistant run dangerous commands on its own?',
+    'faq.5.a': 'Deleting data, restarting services and changing the firewall always need confirmation, in every mode; each host can be standard, careful or strict. The assistant only touches the hosts chosen for the conversation, with the SSH account you picked; changed files can be undone, and when it finishes it asks whether to clean up what it left behind.',
+    'faq.6.q': 'Which models does it support?',
+    'faq.6.a': 'Any OpenAI-compatible API whose model supports tool calls: DeepSeek, OpenRouter, OpenAI, or a local Ollama, for example. Save several channels and switch with a click.',
+    'faq.7.q': 'Are my passwords and keys safe?',
+    'faq.7.a': 'SSH passwords, key passphrases and model keys are encrypted by the operating system and stay on your machine. Command output sent to the model has passwords, private keys and common tokens hidden first; connected agents never get any password.',
+    'faq.8.q': 'Which systems does it run on?',
+    'faq.8.a': 'The app runs on Windows 10 / 11 (x64); macOS is coming soon. The interface is in English and Chinese. Servers are reached over SSH, mainly Linux; live metrics need Linux /proc.',
     repo: 'GitHub repository',
     'hero.line': 'Ops partner for you &amp; agents',
     'hero.title': 'The ops partner<br>for you and your agents.',
@@ -100,6 +138,31 @@
   }]));
   const zhTitle = document.title;
   const toggle = document.querySelector('[data-lang-toggle]');
+
+  // ── Top menus: open on hover (mouse) or click; Esc, a click outside or following a link closes ──
+  const top = document.querySelector('.top');
+  const menuBtn = top.querySelector('.menu-btn');
+  const menus = [...top.querySelectorAll('[data-menu]')].map(item => ({ item, btn: item.querySelector('.nav-btn'), panel: item.querySelector('.nav-panel') }));
+  let hoverTimer = 0;
+  const setMenu = (m, open) => { m.btn.setAttribute('aria-expanded', String(open)); m.panel.hidden = !open; };
+  const closeMenus = except => { for (const m of menus) if (m !== except) setMenu(m, false); };
+  const setSheet = open => { menuBtn.setAttribute('aria-expanded', String(open)); top.toggleAttribute('data-open', open); if (!open) closeMenus(); };
+  const sheet = () => getComputedStyle(menuBtn).display !== 'none';
+  for (const m of menus) {
+    m.btn.addEventListener('click', () => { const open = m.panel.hidden; closeMenus(m); setMenu(m, open); });
+    m.item.addEventListener('pointerenter', e => { if (e.pointerType !== 'mouse' || sheet()) return; clearTimeout(hoverTimer); closeMenus(m); setMenu(m, true); });
+    m.item.addEventListener('pointerleave', e => { if (e.pointerType !== 'mouse' || sheet()) return; clearTimeout(hoverTimer); hoverTimer = setTimeout(() => setMenu(m, false), 160); });
+  }
+  menuBtn.addEventListener('click', () => setSheet(!top.hasAttribute('data-open')));
+  document.addEventListener('click', e => {
+    if (e.target.closest('.nav-card, .nav-link')) { closeMenus(); setSheet(false); return; }
+    if (!e.target.closest('.top')) { closeMenus(); setSheet(false); }
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key !== 'Escape') return;
+    const open = menus.find(m => !m.panel.hidden);
+    if (open) { setMenu(open, false); open.btn.focus(); } else if (top.hasAttribute('data-open')) { setSheet(false); menuBtn.focus(); }
+  });
 
   // ── Light / dark ────────────────────────────────────
   // Dark by default (set in the page head); the button's choice is remembered.

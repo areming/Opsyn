@@ -9,14 +9,156 @@
 <meta name="theme-color" content="#eef2f6" media="(prefers-color-scheme: light)">
 <meta property="og:title" content="Opsyn · 你和你的智能体的运维协作伙伴">
 <meta property="og:description" content="SSH 终端、文件，加一个守规矩的服务器助手。Windows 版免费下载，macOS 版即将提供。">
-<meta property="og:image" content="images/hosts.png">
+<meta property="og:image" content="https://opsyn.online/images/hosts.png">
 <meta property="og:type" content="website">
+<link rel="canonical" href="https://opsyn.online/">
+<link rel="alternate" hreflang="en" href="https://opsyn.online/">
+<link rel="alternate" hreflang="zh-CN" href="https://opsyn.online/?lang=zh">
+<link rel="alternate" hreflang="x-default" href="https://opsyn.online/">
+<link rel="alternate" type="text/plain" title="Opsyn for AI assistants" href="https://opsyn.online/llms.txt">
+<meta name="keywords" content="Opsyn, SSH 客户端, AI SSH, SFTP, 服务器运维, MCP, Claude Code, Codex, AI 运维助手, SSH client, AI ops agent">
+<meta property="og:url" content="https://opsyn.online/">
+<meta property="og:site_name" content="Opsyn">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Opsyn · the ops collaborator for you and your agents">
+<meta name="twitter:description" content="Free, open-source SSH client with an AI server assistant that checks, acts and verifies, and an MCP server for Claude Code, Codex and Cursor. Keys stay on your machine.">
+<meta name="twitter:image" content="https://opsyn.online/images/hosts.png">
+<script type="application/ld+json">
+[
+ {
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "name": "Opsyn",
+  "alternateName": [
+   "Opsyn SSH"
+  ],
+  "url": "https://opsyn.online/",
+  "applicationCategory": "DeveloperApplication",
+  "applicationSubCategory": "SSH client",
+  "operatingSystem": "Windows 10, Windows 11; macOS coming soon",
+  "softwareVersion": "3.2.3",
+  "license": "https://opensource.org/licenses/MIT",
+  "isAccessibleForFree": true,
+  "offers": {
+   "@type": "Offer",
+   "price": "0",
+   "priceCurrency": "USD"
+  },
+  "downloadUrl": "https://github.com/areming/Opsyn/releases/latest",
+  "codeRepository": "https://github.com/areming/Opsyn",
+  "image": "https://opsyn.online/images/hosts.png",
+  "screenshot": [
+   "https://opsyn.online/images/hosts.png",
+   "https://opsyn.online/images/terminal-split.png",
+   "https://opsyn.online/images/assistant-approval.png"
+  ],
+  "inLanguage": [
+   "en",
+   "zh-CN"
+  ],
+  "description": "Opsyn is a free, open-source desktop SSH client (terminal, SFTP file manager, live host monitoring) with a constrained AI server assistant that investigates, acts and verifies on your servers and asks before anything risky. Through MCP it is the ops collaborator for coding agents such as Claude Code, Codex, Cursor and Gemini CLI. Keys stay on your machine; no account, no cloud.",
+  "featureList": [
+   "SSH terminal with split view (two or four panes), tabs per pane",
+   "SFTP file manager with drag-and-drop upload and download",
+   "Host groups with live CPU, memory, disk and network metrics",
+   "Jump hosts, private keys, import from ~/.ssh/config",
+   "AI server assistant: type # in the terminal or start a conversation over one or many hosts",
+   "Risky commands need approval; per-host safety levels (standard, careful, strict); file changes can be undone",
+   "MCP server for Claude Code, Codex, Cursor, Gemini CLI, VS Code and Windsurf",
+   "Any OpenAI-compatible model with tool calls (DeepSeek, OpenRouter, OpenAI, local Ollama)",
+   "Passwords and keys encrypted locally; secrets hidden before output reaches the model",
+   "English and Chinese interface, four colour palettes in dark and light, in-app updates on Windows"
+  ],
+  "keywords": "SSH client, AI SSH client, SFTP client, server management, DevOps, MCP server, Claude Code, Codex, AI ops agent, Termius alternative, Xshell alternative, FinalShell alternative"
+ },
+ {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+   {
+    "@type": "Question",
+    "name": "What is Opsyn?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Opsyn is an open-source desktop SSH client: terminal, SFTP file manager and host monitoring, plus a server assistant that follows rules. Say what you want done in one sentence; it checks the server, acts and verifies, and asks before anything risky. Over MCP it also works as the ops collaborator for coding agents such as Claude Code and Codex."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Is it free? Do I need an account?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Free and open source (MIT). No account, no cloud: hosts, passwords and conversations stay on your own computer, and the assistant uses the model API you configure."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "How is it different from SSH clients like Termius, Xshell or FinalShell?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "The basics are there: terminal, SFTP, jump hosts, host groups. The difference is a constrained server assistant and MCP access built in: it investigates, acts and verifies on one or several hosts by itself, every step visible, risky ones approved first, file changes undoable; and it can take server work from the agents you already use."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "How do I let Claude Code or Codex work on my servers?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "In Opsyn, turn on Settings → MCP and copy the install command, e.g. claude mcp add --transport http opsyn <link>. Work your agent starts is then carried out and verified by Opsyn on the server; risky steps go to the agent for approval, and you can take over at any time. Passwords and the first host-key confirmation stay with you, in Opsyn."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Will the assistant run dangerous commands on its own?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Deleting data, restarting services and changing the firewall always need confirmation, in every mode; each host can be standard, careful or strict. The assistant only touches the hosts chosen for the conversation, with the SSH account you picked; changed files can be undone, and when it finishes it asks whether to clean up what it left behind."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Which models does it support?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "Any OpenAI-compatible API whose model supports tool calls: DeepSeek, OpenRouter, OpenAI, or a local Ollama, for example. Save several channels and switch with a click."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Are my passwords and keys safe?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "SSH passwords, key passphrases and model keys are encrypted by the operating system and stay on your machine. Command output sent to the model has passwords, private keys and common tokens hidden first; connected agents never get any password."
+    }
+   },
+   {
+    "@type": "Question",
+    "name": "Which systems does it run on?",
+    "acceptedAnswer": {
+     "@type": "Answer",
+     "text": "The app runs on Windows 10 / 11 (x64); macOS is coming soon. The interface is in English and Chinese. Servers are reached over SSH, mainly Linux; live metrics need Linux /proc."
+    }
+   }
+  ]
+ },
+ {
+  "@context": "https://schema.org",
+  "@type": "WebSite",
+  "name": "Opsyn",
+  "url": "https://opsyn.online/",
+  "inLanguage": [
+   "en",
+   "zh-CN"
+  ]
+ }
+]
+</script>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="images/icon.png">
 <link rel="preload" href="fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=8">
-<link rel="stylesheet" href="palettes.css?v=8">
-<link rel="stylesheet" href="film.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
+<link rel="stylesheet" href="palettes.css?v=9">
+<link rel="stylesheet" href="film.css?v=9">
 <script>
   if (!matchMedia('(prefers-reduced-motion: reduce)').matches) document.documentElement.classList.add('intro');
   { const d = document.documentElement; let t = 'dark', l = new URLSearchParams(location.search).get('lang');
@@ -34,10 +176,29 @@
       <svg class="brand-icon" viewBox="0 0 256 256" aria-hidden="true"><defs><linearGradient id="ig" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d3e48"/><stop offset="1" stop-color="#0d1a21"/></linearGradient></defs><rect x="8" y="8" width="240" height="240" rx="56" fill="url(#ig)"/><path d="M58 76 108 128 58 180" fill="none" stroke="#7fe0c6" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/><path d="M172 106Q179.04 142.96 216 150Q179.04 157.04 172 194Q164.96 157.04 128 150Q164.96 142.96 172 106Z" fill="#d2f8ee"/></svg>
       <svg class="brand-word" viewBox="0 38 296 94" aria-hidden="true"><g fill="none" stroke-linecap="round" stroke-linejoin="round" stroke-width="12"><g stroke="currentColor"><circle cx="30" cy="70" r="24"/><path d="M72 46V124"/><circle cx="96" cy="70" r="24"/><path d="M188 46L209 94M230 46L198 124"/><path d="M246 46V94M246 66C246 54 256 46 268 46C280 46 290 54 290 66V94"/></g><path class="brand-s" d="M172 52C168 46.5 161 46 154 46C142 46 136 52 136 58.5C136 66 144 69 154 70C164 71 172 74 172 82C172 89 165 94 154 94C146 94 139 91 136 86"/></g></svg>
     </a>
-    <nav class="top-nav" aria-label="页面" data-i18n-aria="nav">
-      <a href="#agents" data-i18n="nav.agents">智能体</a>
-      <a href="#safety" data-i18n="nav.safety">安全边界</a>
-      <a href="#download" data-i18n="nav.download">下载</a>
+    <nav class="main-nav" id="main-nav" aria-label="主导航" data-i18n-aria="nav">
+      <div class="nav-item" data-menu>
+        <button class="nav-btn" type="button" aria-expanded="false" aria-controls="menu-product"><span data-i18n="nav.product">产品</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+        <div class="nav-panel" id="menu-product" hidden>
+          <a class="nav-card" href="#agents"><b data-i18n="nav.p.agents">和智能体协作</b><span data-i18n="nav.p.agents.d">通过 MCP 接 Claude Code、Codex、Cursor，把服务器上的活交给 Opsyn</span></a>
+          <a class="nav-card" href="#more"><b data-i18n="nav.p.ask">在终端里直接问</b><span data-i18n="nav.p.ask.d">命令行输入 # 一句话，助手在这个终端里查看、动手</span></a>
+          <a class="nav-card" href="#more"><b data-i18n="nav.p.hosts">主机、文件、分屏</b><span data-i18n="nav.p.hosts.d">分组和实时指标、SFTP 拖拽传输、二分屏和四分屏</span></a>
+          <a class="nav-card" href="#safety"><b data-i18n="nav.p.safety">安全边界</b><span data-i18n="nav.p.safety.d">危险操作先问你，改动可撤销，密钥只留在本机</span></a>
+        </div>
+      </div>
+      <div class="nav-item" data-menu>
+        <button class="nav-btn" type="button" aria-expanded="false" aria-controls="menu-docs"><span data-i18n="nav.docs">资源</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+        <div class="nav-panel" id="menu-docs" hidden>
+          <a class="nav-card" href="https://github.com/areming/Opsyn#readme" rel="noopener"><b data-i18n="nav.d.guide">使用说明</b><span data-i18n="nav.d.guide.d">安装、添加主机、配置模型、第一次对话</span></a>
+          <a class="nav-card" href="https://github.com/areming/Opsyn/blob/main/docs/mcp.md" rel="noopener"><b data-i18n="nav.d.mcp">MCP 接入</b><span data-i18n="nav.d.mcp.d">Claude Code、Codex、Gemini CLI、Cursor 等各家写法</span></a>
+          <a class="nav-card" href="https://github.com/areming/Opsyn/blob/main/CHANGELOG.md" rel="noopener"><b data-i18n="nav.d.changelog">更新记录</b><span data-i18n="nav.d.changelog.d">每个版本改了什么</span></a>
+          <a class="nav-card" href="llms.txt"><b data-i18n="nav.d.llms">给 AI 的介绍</b><span data-i18n="nav.d.llms.d">一页纯文本，写给 AI 助手和搜索引擎</span></a>
+        </div>
+      </div>
+      <a class="nav-link" href="#faq" data-i18n="nav.faq">常见问题</a>
+      <a class="nav-link" href="https://github.com/areming/Opsyn/issues" rel="noopener" data-i18n="nav.issues">反馈</a>
+    </nav>
+    <div class="top-actions">
       <a class="star-nav" href="https://github.com/areming/Opsyn" data-star-link aria-label="在 GitHub 上给 Opsyn 点 Star" title="在 GitHub 上给 Opsyn 点 Star" data-i18n-aria="star.aria" data-i18n-title="star.aria">
         <svg class="gh" viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
         <span>Star</span><span class="star-count" data-star-count hidden></span>
@@ -47,7 +208,9 @@
         <svg class="i-moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>
       </button>
       <button class="lang" type="button" data-lang-toggle aria-label="Switch to English" title="Switch to English">EN</button>
-    </nav>
+      <a class="btn primary btn-top" href="#download" data-i18n="nav.download">下载</a>
+      <button class="lang menu-btn" type="button" aria-expanded="false" aria-controls="main-nav" aria-label="菜单" title="菜单" data-i18n-aria="nav.menu" data-i18n-title="nav.menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+    </div>
   </div>
 </header>
 
@@ -189,6 +352,20 @@
     </div>
   </section>
 
+  <section class="wrap faq" id="faq" aria-labelledby="f-faq">
+    <h2 id="f-faq" data-i18n="faq.title">常见问题</h2>
+    <div class="faq-list">
+      <details class="faq-item" open><summary data-i18n="faq.1.q">Opsyn 是什么？</summary><p data-i18n="faq.1.a">Opsyn 是一个开源的桌面 SSH 客户端：终端、SFTP 文件管理、主机监控，再加一个守规矩的服务器助手。你用一句话说要做什么，它在服务器上查清楚、动手、验证，危险操作先问你。它也能通过 MCP 成为 Claude Code、Codex 等编程智能体的运维协作伙伴。</p></details>
+      <details class="faq-item"><summary data-i18n="faq.2.q">免费吗？要注册账户吗？</summary><p data-i18n="faq.2.a">免费，开源（MIT 许可）。没有账户，没有云端：主机、密码、对话都存在你自己的电脑上，助手用你自己配置的模型接口。</p></details>
+      <details class="faq-item"><summary data-i18n="faq.3.q">和 Termius、Xshell、FinalShell 这类 SSH 客户端有什么不同？</summary><p data-i18n="faq.3.a">终端、SFTP、跳板机、主机分组这些基础功能都有。不同在于 Opsyn 内置了一个受约束的服务器助手和 MCP 接入：它能在一台或多台主机上自己排查、执行和核实，每一步可见、风险操作要批准、改过的文件可撤销；也能把服务器上的活交给你已经在用的智能体。</p></details>
+      <details class="faq-item"><summary data-i18n="faq.4.q">怎样让 Claude Code 或 Codex 操作我的服务器？</summary><p data-i18n="faq.4.a">在 Opsyn 的 设置 → MCP 打开开关，复制安装命令，例如 <code>claude mcp add --transport http opsyn &lt;链接&gt;</code>。之后智能体发起的工作由 Opsyn 在服务器上执行和核实，风险操作交给智能体批准，你随时可以接管；密码和第一次确认服务器指纹只能由你在 Opsyn 里做。</p></details>
+      <details class="faq-item"><summary data-i18n="faq.5.q">助手会不会乱执行危险命令？</summary><p data-i18n="faq.5.a">删数据、重启服务、改防火墙等操作在任何模式下都要确认；每台主机可以设为标准、谨慎或严格。助手只能操作这次对话选中的主机，用你所选 SSH 账户的权限；改过的文件可以撤销，做完会问要不要清理留下的临时文件。</p></details>
+      <details class="faq-item"><summary data-i18n="faq.6.q">支持哪些模型？</summary><p data-i18n="faq.6.a">任何兼容 OpenAI 接口、支持工具调用的模型都可以，例如 DeepSeek、OpenRouter、OpenAI，或者本机的 Ollama。可以存多个通道，一键切换。</p></details>
+      <details class="faq-item"><summary data-i18n="faq.7.q">密码和私钥安全吗？</summary><p data-i18n="faq.7.a">SSH 密码、私钥口令和模型密钥用系统加密保存在本机，不上传。发给模型的命令输出会先隐藏密码、私钥和常见令牌；接入的智能体拿不到任何密码。</p></details>
+      <details class="faq-item"><summary data-i18n="faq.8.q">支持哪些系统？</summary><p data-i18n="faq.8.a">客户端支持 Windows 10 / 11（x64），macOS 版即将提供；界面有中文和英文。服务器端通过 SSH 连接，主要面向 Linux，实时指标需要 Linux 的 /proc。</p></details>
+    </div>
+  </section>
+
   <section class="wrap download" id="download" aria-labelledby="f-download">
     <h2 id="f-download" data-i18n="dl.title">下载</h2>
     <p class="meta" data-release-meta data-i18n="dl.meta">免费 · 当前版本见 GitHub Releases</p>
@@ -237,7 +414,7 @@
   <a class="btn primary" href="https://github.com/areming/Opsyn" data-star-link><svg class="star-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></svg><span>Star</span></a>
   <button class="copy" type="button" data-thanks-close aria-label="关闭" title="关闭" data-i18n-aria="close" data-i18n-title="close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
 </div>
-<script src="main.js?v=8" defer></script>
-<script src="film.js?v=8" defer></script>
+<script src="main.js?v=9" defer></script>
+<script src="film.js?v=9" defer></script>
 </body>
 </html>

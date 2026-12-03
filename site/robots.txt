@@ -1,0 +1,5 @@
+# Opsyn intro page: everyone, including AI assistants and search, is welcome to read it.
+User-agent: *
+Allow: /
+
+Sitemap: https://opsyn.online/sitemap.xml

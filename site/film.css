@@ -157,15 +157,18 @@ a:hover > .star-icon { fill: var(--warning); stroke: var(--warning); }
 
 /* App window */
 .win { position: absolute; inset: 0; display: flex; background: var(--bg); transition: background-color var(--slow); }
-.w-rail { flex: none; width: 64px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 12px 0; background: var(--bg-deep); border-right: 1px solid var(--line); }
-.w-mark svg { width: 30px; height: 30px; display: block; margin-bottom: 12px; }
+.w-rail { flex: none; width: 64px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 0 0 12px; background: var(--bg-deep); border-right: 1px solid var(--line); }
+/* Same as the app's top-left corner (app.css --brand-*): a 48px band, the icon 8px below its middle;
+   the wordmark's x-height 2px below the band's middle. */
+.w-mark { display: grid; place-items: center; height: 48px; margin-bottom: 16px; }
+.w-mark svg { width: 38px; height: 38px; display: block; transform: translateY(8px); }
 .w-nav { display: flex; flex-direction: column; align-items: center; gap: 2px; width: 52px; padding: 8px 0; border-radius: var(--r-md); color: var(--muted); font-size: 12px; }
 .w-nav .ico { width: 20px; height: 20px; }
 .w-nav.on { background: var(--accent-soft); color: var(--accent-text); }
 .w-set { margin-top: auto; }
 .w-main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .w-top { flex: none; display: flex; align-items: center; height: 48px; padding: 0 20px; border-bottom: 1px solid var(--line); }
-.w-word { width: 50px; height: 16px; color: var(--text-strong); }
+.w-word { width: 57px; height: 18px; color: var(--text-strong); transform: translateY(calc(18px * 15 / 94 + 2px)); }
 .w-search { display: flex; align-items: center; gap: 8px; width: 340px; height: 32px; margin: 0 auto; padding: 0 8px 0 12px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--surface-inset); color: var(--hint); font-size: 13px; }
 .w-search kbd { margin-left: auto; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 4px; font: 400 12px/18px var(--font-ui); }
 .w-body { flex: 1; min-height: 0; position: relative; }
@@ -464,7 +467,6 @@ body, .top, .btn, .shot, .agents, .safety, .dl, .msg { transition-property: back
   .film-frame { overflow: visible; height: auto; border: 0; box-shadow: none; background: transparent; }
   .film-view { border: 1px solid var(--line); border-radius: var(--r-md); background: var(--bg); }
   .film-frame.is-end .film-canvas { opacity: 1; filter: none; }
-  .top-nav a.star-nav { display: inline-flex; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -473,10 +475,10 @@ body, .top, .btn, .shot, .agents, .safety, .dl, .msg { transition-property: back
 
 /* The top bar's logo steps aside while the hero lockup is on screen. */
 .top .brand { transition: opacity 300ms ease; }
-.top .star-nav { transition: opacity 300ms ease, visibility 300ms; }
+.top .star-nav, .top .btn-top { transition: opacity 300ms ease, visibility 300ms; }
 .lockup-on .top .brand { opacity: 0; pointer-events: none; }
 /* So does its Star: the hero has its own download and Star beside the lockup. */
-.lockup-on .top .star-nav { opacity: 0; visibility: hidden; }
+.lockup-on .top .star-nav, .lockup-on .top .btn-top { opacity: 0; visibility: hidden; }
 
 /* The icon keeps its brand mint, except while the film shows another palette: then it takes that palette's accent. */
 svg path[stroke="#7fe0c6"] { transition: stroke var(--slow); }

@@ -14,8 +14,8 @@
   const html = document.documentElement;
   const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const W = 1120, H = 680;
-  // ?filmspeed=6 runs the film faster (screenshot script).
-  const SPEED = Math.min(20, Math.max(1, +new URLSearchParams(location.search).get('filmspeed') || 1));
+  // The film runs 1.3× its scripted timings (2026-12-02: 30% faster). ?filmspeed=6 runs it faster still (screenshot script).
+  const SPEED = 1.3 * Math.min(20, Math.max(1, +new URLSearchParams(location.search).get('filmspeed') || 1));
 
   const en = () => html.lang === 'en';
   const L = (zh, e) => (en() ? e : zh);
