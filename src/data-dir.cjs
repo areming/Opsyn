@@ -1,5 +1,5 @@
 // Where Opsyn keeps its data: <appData>/Opsyn.
-// Earlier names: Termlo (2.0.2 – 3.1.x) and Termus (up to 2.0.1). On first launch the newest
+// Earlier names (2.0.2 – 3.1.x, and up to 2.0.1). On first launch the newest
 // earlier folder is renamed in one step, so hosts, tasks and Electron's "Local State" (which holds
 // the key that decrypts saved passwords) move together. If the rename fails (for example a file is
 // locked), the old folder keeps being used and the move is tried again on the next launch.

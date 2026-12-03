@@ -30,7 +30,7 @@ const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runIns
 app.setName('Opsyn');
 const root = path.join(__dirname, '..');
 // userData is the data directory itself, so Electron's key for saved passwords lives with the data.
-// Must run before app ready; a packaged build moves the pre-2.0.2 "Termus" folder to "Opsyn".
+// Must run before app ready; a packaged build moves the data folder of an earlier name to "Opsyn".
 const dataPath = process.env.OPSYN_DATA_DIR || (app.isPackaged ? resolveDataDir(app.getPath('appData')).directory : path.join(root, 'data'));
 app.setPath('userData', dataPath);
 

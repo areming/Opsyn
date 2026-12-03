@@ -16,7 +16,7 @@ const { quote } = require('../agent-remote.cjs');
 const ID = /^[a-f0-9-]{36}$/;
 const workDirectory = taskId => '/tmp/opsyn-work-' + taskId;
 const baseDirectory = taskId => '/tmp/.opsyn-footprint-' + taskId;
-// Before 3.2 (Termlo): the same folders under termlo-. A task begun then keeps using them.
+// Before 3.2: the same folders under the earlier prefix. A task begun then keeps using them.
 const legacyWork = taskId => '/tmp/termlo-work-' + taskId;
 const legacyBase = taskId => '/tmp/.termlo-footprint-' + taskId;
 
