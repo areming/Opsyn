@@ -40,7 +40,7 @@ for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = 
 function renderShell() {
   render($('#app'), html`
     <nav class="rail" aria-label="${tr('主导航')}">
-      <div class="rail-brand"><a href="#hosts" data-page="hosts" title="${tr('Opsyn · 回到主机')}">${brandMark(28, 'Opsyn')}</a></div>
+      <div class="rail-brand"><a href="#hosts" data-page="hosts" title="${tr('Opsyn · 回到主机')}">${brandMark(34, 'Opsyn')}</a></div>
       <div class="rail-nav">
         ${PAGES.map(p => html`<a class="rail-item" href="#${p.id}" data-page="${p.id}">${ico(p.icon)}${p.label}</a>`)}
       </div>
@@ -49,7 +49,7 @@ function renderShell() {
       </div>
     </nav>
     <header class="topbar">
-      <span class="topbar-brand" translate="no">${brandWordmark(22)}</span>
+      <span class="topbar-brand" translate="no">${brandWordmark(24)}</span>
       <h1 class="visually-hidden" id="page-title">${tr('主机')}</h1>
       <span class="toolbar-spacer"></span>
       <div class="global-search" id="global-search-box">

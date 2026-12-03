@@ -749,7 +749,7 @@ input, textarea, [contenteditable="true"], .xterm, .msg, .output, pre, code, .de
 .brand-wordmark { display: block; flex: none; }
 /* Optical alignment with the rail icon: the box includes the descenders of p and y, so centring it
    puts the letters high. Lower it until the middle of the x-height (y 70 of 38–132) meets the icon's middle. */
-.topbar-brand .brand-wordmark { transform: translateY(calc(22px * 15 / 94)); }
+.topbar-brand .brand-wordmark { transform: translateY(calc(24px * 15 / 94)); }
 .brand-word { stroke: var(--text); }
 .brand-word-s { stroke: var(--accent-text); }
 .topbar-sep { margin: 0 calc(var(--sp-1) * -1); color: var(--line-strong); }

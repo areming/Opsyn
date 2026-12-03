@@ -368,7 +368,7 @@ export function brandWordmark(height, label = 'Opsyn') {
 // the default ink-and-mint). The small form has heavier strokes for 32 px and below.
 let markCount = 0;
 export function brandMark(size, label = '') {
-  const small = size <= 32, id = `brand-g${++markCount}`;
+  const small = size <= 40, id = `brand-g${++markCount}`;
   const [chevron, width, star] = small
     ? ['M44 70 100 128 44 186', 36, 'M178 92Q190.76 137.24 236 150Q190.76 162.76 178 208Q165.24 162.76 120 150Q165.24 137.24 178 92Z']
     : ['M58 76 108 128 58 180', 26, 'M172 106Q179.04 142.96 216 150Q179.04 157.04 172 194Q164.96 157.04 128 150Q164.96 142.96 172 106Z'];
