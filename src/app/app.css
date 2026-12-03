@@ -750,7 +750,7 @@ input, textarea, [contenteditable="true"], .xterm, .msg, .output, pre, code, .de
 /* Icon and wordmark size and place (tuned with scripts/brand-tuner.cjs). The wordmark's box includes
    the descenders of p and y, so centring it puts the letters high: it is lowered until the middle of
    the x-height (y 70 of 38–132) meets the icon's middle, and follows the icon when that moves. */
-:root { --brand-mark-size: 34px; --brand-mark-y: 6px; --brand-word-size: 22px; --brand-word-nudge: 0px; }
+:root { --brand-mark-size: 41px; --brand-mark-y: 8px; --brand-word-size: 18px; --brand-word-nudge: -6px; }   /* chosen by the product owner, 2026-12-02 */
 .rail-brand .brand-mark { width: var(--brand-mark-size); height: var(--brand-mark-size); transform: translateY(var(--brand-mark-y)); }
 .topbar-brand .brand-wordmark {
   height: var(--brand-word-size); width: calc(var(--brand-word-size) * 296 / 94);
