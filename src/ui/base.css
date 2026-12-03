@@ -1666,6 +1666,7 @@ body:has(> .app) {
 
 .decision[data-kind="plan"] { --decision-tone: var(--accent-text); }
 .decision[data-kind="question"] { --decision-tone: var(--info); }
+.decision[data-kind="cleanup"] { --decision-tone: var(--accent-text); }
 .decision[data-kind="recovery"] { --decision-tone: var(--warning); border-color: var(--warning); }
 .decision[data-kind="result"] { --decision-tone: var(--success); }
 .decision[data-kind="result"][data-outcome="incomplete"] { --decision-tone: var(--warning); }

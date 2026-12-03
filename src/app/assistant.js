@@ -85,7 +85,7 @@ function toolLabel(event) {
   }
 }
 
-const CONSOLE_STATE = { completed: 'success', failed: 'failed', timeout: 'failed', interrupted: 'failed', running: 'running', awaiting_approval: 'waiting' };
+const CONSOLE_STATE = { completed: 'success', failed: 'failed', timeout: 'failed', interrupted: 'failed', running: 'running', awaiting_approval: 'waiting', refused: 'skipped' };
 
 export function createAssistantPage(element, app) {
   const { store } = app;
@@ -332,6 +332,7 @@ export function createAssistantPage(element, app) {
             ${streamItems(running)}
             ${running && !runningTool && !task.events.at(-1)?.streaming ? thinkingStep() : ''}
             ${footprintFold(running)}
+            ${!running && task.status === 'completed' && task.cleanupOffer?.status === 'pending' ? cleanupCard() : ''}
             ${task.recovery ? recoveryCard() : ''}
             ${task.notice && !running && task.status !== 'completed' && !task.events.some(e => (e.type === 'notice' && e.content === task.notice) || (e.type === 'result' && e.report?.headline === task.notice)) ? html`<p class="msg-step" data-tone="warning">${ico('status-warning')}${task.notice}</p>` : ''}
           </div>
@@ -410,14 +411,14 @@ export function createAssistantPage(element, app) {
     const command = event.name === 'run' ? event.args?.command
       : event.name === 'read_file' || event.name === 'write_file' ? event.args?.path
       : event.name === 'web' ? (event.args?.query || event.args?.url) : event.name === 'inspect' ? `inspect ${event.args?.topic || ''} ${event.args?.target || ''}` : '';
-    const output = state === 'waiting' || state === 'skipped' ? '' : r.error ? r.error : r.output ?? (r.content ? r.content.slice(0, 4000) : r.sha256 ? `sha256 ${r.sha256}` : JSON.stringify(r, null, 2).slice(0, 2000));
+    const output = state === 'waiting' ? '' : r.error ? r.error : state === 'skipped' ? '' : r.output ?? (r.content ? r.content.slice(0, 4000) : r.sha256 ? `sha256 ${r.sha256}` : JSON.stringify(r, null, 2).slice(0, 2000));
     return html`
       <li>
         <details class="console-row" data-state="${state}">
           <summary>
             <span class="row-state">${state === 'running' ? html`<span class="glyph-spinner" aria-hidden="true"></span>` : ico({ success: 'check', waiting: 'status-warning', skipped: 'stop' }[state] || 'close', 'sm')}</span>
             <span class="console-label">${toolLabel(event)}</span>
-            <span class="console-meta">${state === 'running' ? tr('运行中') : state === 'waiting' ? (task.origin?.kind === 'agent' ? tr('等 {0} 决定', task.origin.name) : tr('等你确认')) : state === 'skipped' ? tr('未执行') : r.exitCode !== undefined && r.exitCode !== 0 ? tr('退出码 {0}', r.exitCode) : elapsed}</span>
+            <span class="console-meta">${state === 'running' ? tr('运行中') : state === 'waiting' ? (task.origin?.kind === 'agent' ? tr('等 {0} 决定', task.origin.name) : tr('等你确认')) : state === 'skipped' ? (event.refusal === 'scope' ? tr('先对齐范围') : tr('未执行')) : r.exitCode !== undefined && r.exitCode !== 0 ? tr('退出码 {0}', r.exitCode) : elapsed}</span>
             ${ico('chevron-right', 'sm')}
           </summary>
           <div class="console-detail">
@@ -574,9 +575,24 @@ export function createAssistantPage(element, app) {
         <div class="footprint-body">
           ${records.map(([hostId, record]) => footprintHost(hostId, record, records.length > 1))}
           <p class="footprint-note">${latest ? tr('统计于 {0} · ', when(latest)) : ''}${tr('Opsyn 对比第一次改动前后得出，包含这段时间里这台主机上所有人的改动')}</p>
-          ${scanned && !running && parts.length ? html`<div class="footprint-actions"><button class="btn btn-sm" type="button" data-action="cleanup" title="${tr('助手按这份记录删掉临时的东西，保留你要的结果')}">${ico('trash', 'sm')}${tr('让助手清理')}</button></div>` : ''}
+          ${scanned && !running && parts.length && task.cleanupOffer?.status !== 'pending' ? html`<div class="footprint-actions"><button class="btn btn-sm" type="button" data-action="cleanup" title="${tr('助手按这份记录删掉临时的东西，保留你要的结果')}">${ico('trash', 'sm')}${tr('让助手清理')}</button></div>` : ''}
         </div>
       </details>`;
+  }
+
+  // The work is done and left things on the servers: ask once whether to clean up the temporary
+  // ones. The assistant decides what was temporary from the record; the person only says yes or no.
+  function cleanupCard() {
+    const by = task.origin?.kind === 'agent' ? task.origin.name : '';
+    return html`
+      <article class="decision" data-kind="cleanup">
+        <header class="decision-header">${ico('trash', 'sm')}<span class="decision-kind">${by ? tr('等 {0} 决定', by) : tr('做完了')}</span><h3 class="decision-title">${tr('清理这次留下的临时东西？')}</h3></header>
+        <div class="decision-body"><p class="text-xs text-muted">${tr('助手按上面的记录删掉为这次工作临时建的东西，保留结果和别人的改动。')}</p></div>
+        <footer class="decision-footer">
+          <button class="btn btn-ghost" type="button" data-action="cleanup-keep">${tr('保留')}</button>
+          <button class="btn btn-primary" type="button" data-action="cleanup-accept">${ico('trash', 'sm')}${tr('清理')}</button>
+        </footer>
+      </article>`;
   }
 
   function footprintHost(hostId, record, named) {
@@ -847,11 +863,10 @@ export function createAssistantPage(element, app) {
 
   // Clean what the conversation left: an ordinary request. The assistant has the record (footprint)
   // in its state and decides itself; the user is asked only where the risk gate asks anyway.
-  const CLEAN_REQUEST = tr('清理这个对话在服务器上留下的临时东西，保留我要的结果。');
-  async function cleanupTask() {
+  async function cleanupTask(requestId) {
     const credentials = await secrets(task.hostIds);
     if (!credentials) return;
-    await api.agentResume({ id: task.id, message: CLEAN_REQUEST, credentials });
+    await api.agentCleanup({ id: task.id, credentials, ...(requestId ? { requestId } : {}) });
     scheduleRefresh();
   }
 
@@ -990,6 +1005,8 @@ export function createAssistantPage(element, app) {
         return scheduleRefresh();
       }
       if (action === 'cleanup') return cleanupTask();
+      if (action === 'cleanup-accept') return cleanupTask(task.cleanupOffer?.id);
+      if (action === 'cleanup-keep') { await api.agentDeclineCleanup({ id: task.id, requestId: task.cleanupOffer?.id }); return scheduleRefresh(); }
       if (action === 'undo') {
         if (!(await confirm({ title: tr('撤销本任务的文件改动？'), text: tr('被修改过的文件会恢复成任务开始前的内容；如果文件在任务之后又被改过，会跳过它并告诉你。'), action: tr('撤销改动'), tone: 'primary' }))) return;
         const credentials = await secrets(task.hostIds);

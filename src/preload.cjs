@@ -10,7 +10,7 @@ const methods = [
   'readClipboard', 'writeClipboard', 'editMenu',
   'delegateInfo', 'delegateEnable', 'delegateRotate', 'delegateInstall', 'delegateCancelTransfer',
   'agentState', 'agentTask', 'agentConfigure', 'agentTest', 'agentStart', 'agentFollowup',
-  'agentResume', 'agentAnswer', 'agentExecutePlan', 'agentApprove', 'agentPause', 'agentRemove', 'agentRecover', 'agentArchive', 'agentAddHosts',
+  'agentResume', 'agentAnswer', 'agentExecutePlan', 'agentApprove', 'agentCleanup', 'agentDeclineCleanup', 'agentPause', 'agentRemove', 'agentRecover', 'agentArchive', 'agentAddHosts',
   'agentPickAttachments', 'agentAddAttachments', 'agentDropAttachment',
 ];
 

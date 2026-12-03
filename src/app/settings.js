@@ -410,7 +410,7 @@ export function createSettingsPage(element, app) {
   on(element, 'click', '[data-action="open-release"]', () => api.openRelease(store.get().update?.result?.url).catch(fail));
   on(element, 'click', '[data-action="start-update"]', () => startUpdate());
   on(element, 'click', '[data-action="cancel-update"]', () => api.cancelUpdate().catch(fail));
-  on(element, 'click', '[data-action="install-update"]', () => restartToUpdate(store.get().update?.download?.version));
+  on(element, 'click', '[data-action="install-update"]', () => restartToUpdate(store.get().update?.download));
   app.on('update', () => { if (element.isConnected && !element.closest('[hidden]')) draw(); });
   on(element, 'click', '[data-forget]', async (_e, button) => {
     if (!(await confirm({ title: tr('删除这条指纹记录？'), text: tr('下次连接这台服务器时需要重新确认它的身份。'), action: tr('删除记录') }))) return;

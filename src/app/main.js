@@ -297,7 +297,7 @@ function updateArrived(update) {
   const state = download ? `${download.state}:${download.version}` : '';
   if (state !== lastDownloadState) {
     lastDownloadState = state;
-    if (download?.state === 'ready') toast(tr('Opsyn {0} 已下载好', download.version), { tone: 'success', action: tr('重启并更新'), onAction: () => restartToUpdate(download.version), timeout: 30000 });
+    if (download?.state === 'ready') toast(tr('Opsyn {0} 已下载好', download.version), { tone: 'success', action: tr('重启并更新'), onAction: () => restartToUpdate(download), timeout: 30000 });
     if (download?.state === 'failed') toast(tr('更新没下载成功：{0}', download.error), { tone: 'danger', action: tr('重试'), onAction: () => startUpdate(), timeout: 15000 });
   }
   if (!result?.newer || store.get().preferences.updateSeen === result.latest) return;

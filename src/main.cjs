@@ -25,7 +25,7 @@ const { resolveDataDir } = require('./data-dir.cjs');
 const atomicFile = require('./atomic-file.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
 const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
-const { downloadInstaller, cleanDownloads, canSelfUpdate, runInstaller } = require('./updater.cjs');
+const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller } = require('./updater.cjs');
 
 app.setName('Opsyn');
 const root = path.join(__dirname, '..');
@@ -280,7 +280,8 @@ async function downloadUpdate() {
       fetch: net.fetch, installer: result.installer, dir: updateDir, signal: downloadAbort.signal,
       onProgress: ({ received, total }) => publishUpdate({ download: { state: 'downloading', version, received, total, error: '' } }),
     });
-    return publishUpdate({ download: { state: 'ready', version, received: result.installer.size, total: result.installer.size, error: '' } });
+    const elevate = needsElevation(path.dirname(process.execPath));   // installed for all users: Windows asks (UAC)
+    return publishUpdate({ download: { state: 'ready', version, received: result.installer.size, total: result.installer.size, error: '', elevate } });
   } catch (error) {
     updateFile = '';
     if (error.name === 'AbortError') return publishUpdate({ download: null });   // cancelled: back to "can update"
@@ -657,6 +658,9 @@ function installHandlers() {
   handle('agentAnswer', input => ({ id: agent.answer(input).id }));
   handle('agentExecutePlan', input => ({ id: agent.executePlan(input).id }));
   handle('agentApprove', input => ({ id: agent.approve(input).id }));
+  // The person in this window: no by / note (those name a delegating agent).
+  handle('agentCleanup', ({ id, requestId, credentials } = {}) => ({ id: agent.cleanup({ id, requestId, credentials }).id }));
+  handle('agentDeclineCleanup', ({ id, requestId } = {}) => ({ id: agent.declineCleanup({ id, requestId }).id }));
   handle('agentPause', async id => { await agent.pause(id); return agent.state(); });
   handle('agentRemove', async input => {
     const { id, clean = false, credentials = {} } = typeof input === 'string' ? { id: input } : input || {};

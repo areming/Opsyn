@@ -48,6 +48,7 @@ const NEXT = {
   plan_ready: N_('看 pending 里的方案，用 decide（request_id 为方案的 request_id）确认执行；想改就 send_message 说。'),
   awaiting_reply: N_('Opsyn 说完了（见 last_message）。这组工作还有后续就 send_message 接着说；做完了就停在这里，以后同一件事也接着这个对话。'),
   completed: N_('这一步做完了，conversation_report 有完整报告。同一组工作的后续接着在这个对话里 send_message；需要清理临时的东西用 clean_up_leftovers。'),
+  cleanup: N_('做完了，conversation_report 有完整报告。服务器上留下了东西（见 pending.left）：要 Opsyn 清理为这次工作临时建的东西就 decide allow，保留就 decide deny。还有后续工作就直接 send_message，这个问题随之作废。'),
   failed: N_('见 error / last_message；可以 send_message 补充后继续。'),
   needs_input: N_('有验收项未通过或未验证，见 conversation_report；send_message 补充后继续。'),
   paused: N_('send_message 就会继续。'),
@@ -513,16 +514,17 @@ class Delegation {
     const task = this.task(ticket);
     if (!task) return { conversation_id: ticket.id, status: 'cancelled', status_text: tr('这个对话已在 Opsyn 里删除') };
     // The run may still be winding down after a gate was raised: report it as running until it lets go.
-    const status = this.agent.runs.has(task.id) && task.status !== 'running' ? 'running' : task.status;
+    // Also while it takes the record of what the work left (that decides whether to offer a clean-up).
+    const status = (this.agent.runs.has(task.id) && task.status !== 'running') || this.agent.scanning(task.id) ? 'running' : task.status;
     const pending = status === 'running' ? null : this.pending(task);
-    const concern = pending?.kind === 'concern', scoping = pending?.kind === 'scope';
+    const concern = pending?.kind === 'concern', scoping = pending?.kind === 'scope', cleanup = pending?.kind === 'cleanup';
     return {
-      conversation_id: ticket.id, status, status_text: concern ? tr('Opsyn 有不同意见，等你回应') : scoping ? tr('要动手了，范围等你认可') : STATUS_TEXT[status] ? tr(STATUS_TEXT[status]) : status, title: task.title, hosts: this.names(task.hostIds),
+      conversation_id: ticket.id, status, status_text: concern ? tr('Opsyn 有不同意见，等你回应') : scoping ? tr('要动手了，范围等你认可') : cleanup ? tr('做完了；要不要清理留下的临时东西，等你决定') : STATUS_TEXT[status] ? tr(STATUS_TEXT[status]) : status, title: task.title, hosts: this.names(task.hostIds),
       ...(pending ? { pending } : {}),
       ...(task.notice ? { notice: task.notice } : {}),
       recent_steps: this.steps(task, 8),
       ...(status !== 'running' ? { last_message: clip(lastAssistant(task), 3000) } : {}),
-      next: tr((concern ? NEXT.awaiting_concern : scoping ? NEXT.awaiting_scope : NEXT[status]) || ''),
+      next: tr((concern ? NEXT.awaiting_concern : scoping ? NEXT.awaiting_scope : cleanup ? NEXT.cleanup : NEXT[status]) || ''),
     };
   }
 
@@ -560,6 +562,14 @@ class Delegation {
     }
     if (request) {
       return { kind: 'question', request_id: request.id, questions: request.questions.map(q => ({ question: q.question, options: q.options.map(o => o.label) })), how: tr('用 send_message 回答（可以按顺序逐条写）') };
+    }
+    const offer = task.cleanupOffer;
+    if (task.status === 'completed' && offer?.status === 'pending') {
+      const left = offer.hostIds.map(hostId => ({ host: this.names([hostId])[0], left: clip(footprint.brief(task.footprint?.[hostId]?.result), 1500) })).filter(h => h.left);
+      return {
+        kind: 'cleanup', request_id: offer.id, left,
+        how: tr('清理：decide allow——Opsyn 按记录删掉为这次工作临时建的东西（工作目录、测试文件、调试进程等），保留结果和别人的改动，删除命令照样按主机安全级别请你批准；保留：decide deny。'),
+      };
     }
     if (task.status === 'plan_ready' && task.proposal) {
       const p = task.proposal;
@@ -638,7 +648,10 @@ class Delegation {
     if (!task) throw new Error(tr('对话还没开始或已删除'));
     if (typeof requestId !== 'string' || !requestId) throw new Error(tr('缺少 request_id（来自 conversation_status 的 pending）'));
     const note = typeof reason === 'string' ? reason : '';
-    if (requestId.startsWith('plan:')) {
+    if (task.cleanupOffer?.id === requestId) {
+      if (allow) this.agent.cleanup({ id: task.id, requestId, by: clientLabel(by), note });
+      else this.agent.declineCleanup({ id: task.id, requestId, by: clientLabel(by), note });
+    } else if (requestId.startsWith('plan:')) {
       const revision = Number(requestId.slice(5));
       if (!allow) this.agent.resume({ id: task.id, message: tr('不按这个方案执行{0}', note ? tr('：') + note : '') });
       else this.agent.executePlan({ id: task.id, revision });
@@ -668,7 +681,13 @@ class Delegation {
     return this.describe(ticket);
   }
 
-  cleanup({ taskId }) { return this.reply({ taskId, text: tr(CLEAN_REQUEST) }); }
+  cleanup({ taskId }) {
+    const ticket = this.ticket(taskId);
+    const task = this.task(ticket);
+    if (!task || this.agent.runs.has(task.id)) return this.reply({ taskId, text: tr(CLEAN_REQUEST) });
+    this.agent.cleanup({ id: task.id });
+    return this.describe(ticket);
+  }
 
   async pause({ taskId }) {
     const ticket = this.ticket(taskId);
@@ -887,7 +906,7 @@ class Delegation {
     }, call(({ conversation_id, wait_seconds }) => this.status({ taskId: conversation_id, waitSeconds: wait_seconds })));
     server.registerTool('decide', {
       title: tr('批准或拒绝'),
-      description: tr('对 pending 里需要批准的一步操作（或方案）做决定：decision 为 allow 或 deny。批准只对这一条具体命令有效；拒绝后 Opsyn 会换办法或说明情况。reason 会记在对话里。'),
+      description: tr('对 pending 里需要批准的一步操作（或方案、做完后的清理）做决定：decision 为 allow 或 deny。批准只对这一条具体命令有效；拒绝后 Opsyn 会换办法或说明情况。reason 会记在对话里。'),
       inputSchema: { conversation_id: id, request_id: z.string().describe('pending.request_id'), decision: z.enum(['allow', 'deny']), reason: z.string().optional().describe(tr('为什么批准或拒绝')) },
     }, call(({ conversation_id, request_id, decision, reason }) => this.approve({ taskId: conversation_id, requestId: request_id, allow: decision === 'allow', reason }, client())));
     server.registerTool('conversation_report', {

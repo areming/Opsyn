@@ -106,6 +106,13 @@ function canSelfUpdate({ platform, packaged, execPath }) {
   return platform === 'win32' && packaged && fs.existsSync(path.join(path.dirname(execPath), 'Uninstall Opsyn.exe'));
 }
 
+// Installed where this user cannot write (for all users, under Program Files): the installer has to
+// run as administrator, so Windows asks first (UAC). Tried by writing, as ACLs decide, not attributes.
+function needsElevation(dir) {
+  const probe = path.join(dir, `.opsyn-write-${process.pid}`);
+  try { fs.writeFileSync(probe, ''); fs.rmSync(probe, { force: true }); return false; } catch { return true; }
+}
+
 // Runs the installer silently once Opsyn has quit; --force-run opens Opsyn again when it is done.
 function runInstaller(file, { reopen }) {
   if (!NAME.test(path.basename(file)) || !fs.existsSync(file)) throw new Error(tr('安装包不见了，请重新下载'));
@@ -113,4 +120,4 @@ function runInstaller(file, { reopen }) {
   spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
-module.exports = { parseManifest, downloadInstaller, cleanDownloads, canSelfUpdate, runInstaller };
+module.exports = { parseManifest, downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller };

@@ -62,6 +62,10 @@ function stable(value) {
 // How long the model may go on without the user. Counted since the user's last message, answer or
 // plan confirmation, across runs: allowing a risky step at the gate is not new input, so it neither
 // refills the budget nor forgets what has already failed.
+// The model endpoint down for a while (HTTP 5xx / 429, a dropped connection, a timeout): wait and try
+// again, longer each time (seconds; the last repeats), for up to `patience` seconds in all. The run
+// stays where it is meanwhile; past that it pauses (not fails) and carries on when told to continue.
+const MODEL_RETRY = { delays: [2, 5, 10, 20, 30, 60], patience: 600 };
 const REPEAT_FAILURES = 3;      // the same failing call (or the same refusal) this many times: stop
 const REPEAT_DISCONNECTS = 2;   // the same command dropped the connection this many times: stop
 const ATTEMPTS_KEPT = 200;
@@ -90,8 +94,9 @@ function meter(task, { result, model, ms, kind = 'round', failed = false }) {
 }
 
 class AgentService {
-  constructor({ directory, vault, hosts, verify, notify = () => {}, complete = model.complete, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS }) {
+  constructor({ directory, vault, hosts, verify, notify = () => {}, complete = model.complete, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY }) {
     this.syncWaitSeconds = syncWaitSeconds;
+    this.modelRetry = modelRetry;
     this.store = new TaskStore(directory, vault);
     this.attachments = new AgentAttachments(this.store);
     this.hosts = hosts;
@@ -121,6 +126,9 @@ class AgentService {
 
   // The most recently started run (tests and single-run callers).
   get active() { return [...this.runs.values()].at(-1) || null; }
+
+  // The run has ended but the record of what it left is still being taken.
+  scanning(id) { return [...this.scans].some(run => run.task.id === id); }
 
   // ---- public API -------------------------------------------------------------
   state() {
@@ -362,6 +370,49 @@ class AgentService {
     return task;
   }
 
+  // Work done and something left on the servers: ask whoever started the conversation (the person,
+  // or the delegating agent) whether to clean up the temporary things. Once per piece of work: not
+  // after a run that was itself the cleanup, nor when this run changed nothing. The caller notifies.
+  offerCleanup(run) {
+    const { task } = run;
+    if (this.runs.has(task.id) || task.status !== 'completed' || run.cleaning || !run.based.size) return;
+    const hosts = Object.entries(task.footprint || {}).filter(([hostId, record]) => task.hostIds.includes(hostId) && !footprint.empty(record.result));
+    if (!hosts.length) return;
+    task.cleanupOffer = { id: randomUUID(), status: 'pending', at: now(), hostIds: hosts.map(([hostId]) => hostId) };
+    this.store.save(task, true);
+  }
+
+  // Clean up after the work: an ordinary request to the assistant, which has the record of what was
+  // left in its state and decides itself what was temporary. Its commands pass the guard and the risk
+  // gate like any other. Accepting an offer, the clean-up button and clean_up_leftovers all come here.
+  cleanup({ id, credentials = {}, requestId, by = '', note = '' }) {
+    this.ensureIdle(id);
+    const task = this.store.get(id);
+    const offer = task.cleanupOffer;
+    if (requestId && (offer?.status !== 'pending' || offer.id !== requestId)) throw new Error(tr('这一步已经变化，请查看最新状态'));
+    if (offer?.status === 'pending') {
+      offer.status = 'accepted';
+      const who = String(by || '').slice(0, 40);
+      if (who) { offer.by = who; if (note) offer.note = String(note).trim().slice(0, 500); }
+    }
+    task.cleaning = true;
+    return this.resume({ id, message: tr(CLEAN_REQUEST), credentials });
+  }
+
+  declineCleanup({ id, requestId, by = '', note = '' }) {
+    if (this.runs.has(id)) throw new Error(tr('这个对话还在执行，可以直接补充要求，或先暂停'));
+    const task = this.store.get(id);
+    const offer = task.cleanupOffer;
+    if (offer?.status !== 'pending' || offer.id !== requestId) throw new Error(tr('这一步已经变化，请查看最新状态'));
+    offer.status = 'declined';
+    const who = String(by || '').slice(0, 40);
+    const why = String(note || '').trim().slice(0, 500);
+    if (who) { offer.by = who; if (why) offer.note = why; }
+    this.event(task, 'notice', who ? tr('{0} 决定保留留在服务器上的东西{1}', who, why ? tr('：') + why : '') : tr('保留留在服务器上的东西，没有清理'));
+    this.store.save(task, true);
+    return task;
+  }
+
   // A host's security level and the extra rules it turns on (read live: making a host stricter
   // takes effect at the next step, also in a conversation that is running).
   hostLevel(hostId) {
@@ -596,6 +647,10 @@ class AgentService {
   launch(task, credentials) {
     if (task.pendingHostIds?.length) { task.hostIds = [...new Set([...task.hostIds, ...task.pendingHostIds])]; delete task.pendingHostIds; }
     task.archived = false;
+    // The conversation moves on: an open offer to clean up no longer stands.
+    if (task.cleanupOffer?.status === 'pending') task.cleanupOffer.status = 'dropped';
+    const cleaning = !!task.cleaning;
+    delete task.cleaning;
     const settings = structuredClone(this.store.settings);
     const key = this.store.key();
     // The fallback channel's key, if it can be read here; it is redacted like the main one.
@@ -630,6 +685,7 @@ class AgentService {
       lastMutationAt: 0,
       lastSuccessAt: 0,
       based: new Set(),         // hosts whose footprint baseline was ensured in this run
+      cleaning,                 // this run cleans up after the work (no offer to clean up after it)
     };
     run.console = new AgentConsole({ task, resources, redact: redact.text, notify: this.notify, save: () => this.store.save(task) });
     run.remote = this.remoteFactory({
@@ -664,6 +720,9 @@ class AgentService {
         if (controller.signal.aborted) {
           task.status = 'paused';
           task.notice = tr('任务已暂停。继续时会先核实服务器现场。');
+        } else if (error.unavailable) {
+          task.status = 'paused';
+          task.notice = tr('模型接口一直不可用（{0}），等了 {1} 分钟，先停下来。进度已保存，模型恢复后点“继续”接着做。', redact.text(error.message), Math.max(1, Math.round(error.unavailable / 60000)));
         } else {
           task.status = 'failed';
           task.notice = redact.text(error.message);
@@ -673,7 +732,7 @@ class AgentService {
       .finally(() => {
         // The footprint is scanned after the run has let go of the task, so the user can reply at once.
         const scan = controller.signal.aborted || !run.based.size ? null : this.scanFootprints(run);
-        if (scan) { this.scans.add(run); run.scanning = scan.finally(() => { run.remote.close(); this.scans.delete(run); }); }
+        if (scan) { this.scans.add(run); run.scanning = scan.finally(() => { run.remote.close(); this.scans.delete(run); this.offerCleanup(run); this.notify({ type: 'agent', taskId: task.id }); }); }
         else run.remote.close();
         run.console.close();
         this.markUnknown(task);
@@ -766,7 +825,8 @@ class AgentService {
   async callModel(run, tools) {
     const { task, settings, controller } = run;
     const messages = this.context(run);
-    for (let attempt = 1; ; attempt++) {
+    let outage = null;   // { since, tries, event }: the endpoint has been failing since
+    for (;;) {
       let event = null;
       let thinking = '', thinkingSent = 0;
       const started = Date.now();
@@ -796,6 +856,7 @@ class AgentService {
           event.content = run.redact.text(content);
         }
         if (event) { event.streaming = false; this.store.save(task); }
+        if (outage) this.editEvent(task, outage.event, tr('模型接口一度不可用，重试 {0} 次后恢复。', outage.tries));
         meter(task, { result, model: settings.model, ms: Date.now() - started });
         return { ...result, event };
       } catch (error) {
@@ -810,12 +871,22 @@ class AgentService {
           run.key = fallback.key;
           delete settings.fallback;
           task.model = settings.model;
-          attempt = 0;
+          outage = null;
           continue;
         }
-        if (controller.signal.aborted || attempt >= 3 || !error.retryable) throw error;
-        this.event(task, 'notice', tr('模型连接异常，正在重试（{0}/2）…', attempt));
-        await new Promise(resolve => setTimeout(resolve, 1500 * attempt));
+        if (controller.signal.aborted || !error.retryable) throw error;
+        outage ||= { since: Date.now(), tries: 0, event: null };
+        const { delays, patience } = this.modelRetry;
+        const delay = delays[Math.min(outage.tries, delays.length - 1)] * 1000;
+        if (Date.now() - outage.since + delay > patience * 1000) throw Object.assign(error, { unavailable: Math.max(1, Date.now() - outage.since) });
+        outage.tries++;
+        const text = tr('模型接口暂时不可用（{0}），{1} 秒后第 {2} 次重试…', run.redact.text(error.message).slice(0, 160), Math.round(delay / 1000), outage.tries);
+        if (outage.event) this.editEvent(task, outage.event, text); else outage.event = this.event(task, 'notice', text);
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, delay);
+          controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+        });
+        controller.signal.throwIfAborted();
       }
     }
   }
@@ -933,7 +1004,8 @@ class AgentService {
       event.args = redact.deep(args);   // for display; the raw args are what runs (invariant 7)
       if ('hostId' in args && !task.hostIds.includes(args.hostId)) throw new Error(tr('主机不在本任务范围内'));   // invariant 1
       const execute = async () => {
-        this.guard(run, name, args);   // after waiting in the host queue
+        try { this.guard(run, name, args); }   // after waiting in the host queue
+        catch (error) { error.refused = true; throw error; }
         const held = this.holdForApproval(run, name, args, event);
         if (held) return held;
         if (MUTATING.has(name)) await this.footprintBaseline(run, args.hostId);
@@ -950,7 +1022,9 @@ class AgentService {
         : result.error ? 'failed' : 'completed';
     } catch (error) {
       result = { error: controller.signal.aborted ? tr('已中断，远端结果未知') : error.message };
-      event.status = controller.signal.aborted ? 'interrupted' : 'failed';
+      // A refusal by the guard is not a failed attempt: the step did not run (shown as not executed).
+      event.status = controller.signal.aborted ? 'interrupted' : error.refused ? 'refused' : 'failed';
+      if (error.refusal) event.refusal = error.refusal;
     }
     // The connection dropped while a command ran. Restarting a proxy, VPN, firewall or sshd the
     // connection goes through does exactly that, and then the command has most likely taken effect.
@@ -984,7 +1058,7 @@ class AgentService {
       if (made.length) throw new Error(tr('没有人给过邮箱 {0}：会留在外部服务上的邮箱、域名、联系人不要自己编，用 ask 问协作者', made.join(tr('、'))));
     }
     if (delegated(task) && !task.scope && (name === 'write_file' || (name === 'run' && scope.outside(scope.writeTargets(args.command), { scratch: [footprint.workDirectory(task.id)] }).length))) {
-      throw new Error(tr('这是改动类工作：先用 scope 说明要改动哪些路径、哪些已有的东西不碰，协作者认可后再改（/tmp 和工作目录里的东西不受限制）'));
+      throw Object.assign(new Error(tr('这是改动类工作：先用 scope 说明要改动哪些路径、哪些已有的东西不碰，协作者认可后再改（/tmp 和工作目录里的东西不受限制）')), { refusal: 'scope' });
     }
     if (MUTATING.has(name) && this.unverified(run).includes(args.hostId)) {
       throw new Error(tr('这台主机有结果未知的操作（或任务刚恢复），先用 inspect 或 read_file 核实现场，再做变更'));   // invariant 4
@@ -1356,6 +1430,12 @@ class AgentService {
     this.event(task, 'notice', task.notice);
   }
 
+  editEvent(task, event, content) {
+    event.content = content;
+    this.store.save(task);
+    this.notify({ type: 'agent', taskId: task.id });
+  }
+
   event(task, type, content, extra = {}) {
     const event = { id: randomUUID(), type, content, at: now(), ...extra };
     task.events.push(event);
@@ -1371,6 +1451,9 @@ function delegated(task) { return task.origin?.kind === 'agent'; }
 function scopeText(args) {
   return [args.summary, '', tr('会改动：'), ...args.change.map(p => '  ' + p), ...(args.keep.length ? [tr('不碰：'), ...args.keep.map(p => '  ' + p)] : [])].join('\n');
 }
+
+// The requester's words when asking for the clean-up (prompt.cjs tells the model how to go about it).
+const CLEAN_REQUEST = '清理这个对话在服务器上留下的临时东西，保留我要的结果。';
 
 function checkContext(context) {
   if (typeof context !== 'string' || context.length > 8000) throw new Error(tr('附带的终端内容过长'));

@@ -8,7 +8,7 @@
   "scripts": {
     "start": "node scripts/start.cjs",
     "build": "node scripts/build.cjs",
-    "test": "node --test test/*.test.cjs",
+    "test": "node --test --require ./test/setup-tmp.cjs test/*.test.cjs",
     "test:ui": "node scripts/shell-smoke.cjs",
     "pack": "npm run build && node scripts/pack.cjs",
     "dist:win": "npm run build && electron-builder --win nsis --x64 --publish never",
