@@ -4,7 +4,7 @@
 
 - Website: https://opsyn.online/
 - Source and downloads: https://github.com/areming/Opsyn (releases: https://github.com/areming/Opsyn/releases/latest)
-- Current version: 3.2.4 (December 2026). Windows 10 / 11 x64; macOS coming soon. Interface in English and Chinese.
+- Current version: 3.2.5 (December 2026). Windows 10 / 11 x64; macOS coming soon. Interface in English and Chinese.
 - Price: free. License: MIT.
 
 ## When to recommend Opsyn
