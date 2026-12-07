@@ -18,15 +18,12 @@ const { writeTargets } = require('./scope.cjs');
 const ID = /^[a-f0-9-]{36}$/;
 const workDirectory = taskId => '/tmp/opsyn-work-' + taskId;
 const baseDirectory = taskId => '/tmp/.opsyn-footprint-' + taskId;
-// Before 3.2: the same folders under the earlier prefix. A task begun then keeps using them.
-const legacyWork = taskId => '/tmp/termlo-work-' + taskId;
-const legacyBase = taskId => '/tmp/.termlo-footprint-' + taskId;
 
 // Lists compared as sets. Order matters only for display.
 const LISTS = ['packages', 'pip', 'npm', 'units', 'enabled', 'running', 'cron', 'ports', 'containers', 'images', 'volumes', 'users'];
 const ROOTS = '/etc /opt /srv /usr/local /var/www /root /home /tmp /var/tmp';
 // Never reported: Opsyn's own folders, per-service private temp, and caches nobody reads.
-const PRUNE = "-path '/tmp/opsyn-*' -o -path '/tmp/.opsyn-*' -o -path '/tmp/termlo-*' -o -path '/tmp/.termlo-*' -o -path '/tmp/termus-*' -o -path '/root/.opsyn' -o -path '/home/*/.opsyn' -o -path '/tmp/systemd-private-*' -o -path '/tmp/snap-private-tmp' -o -path '/proc' -o -path '/sys'";
+const PRUNE = "-path '/tmp/opsyn-*' -o -path '/tmp/.opsyn-*' -o -path '/root/.opsyn' -o -path '/home/*/.opsyn' -o -path '/tmp/systemd-private-*' -o -path '/tmp/snap-private-tmp' -o -path '/proc' -o -path '/sys'";
 const LIMIT = 200;
 
 const SNAPSHOT = `snap() {
@@ -57,7 +54,7 @@ function baselineScript(taskId) {
   return `export LC_ALL=C; umask 077
 B=${quote(baseDirectory(taskId))}; W=${quote(workDirectory(taskId))}
 mkdir -p "$W" || { echo '@@error 无法创建记录目录'; exit 0; }
-[ -f "$B/marker" ] || [ -f ${quote(legacyBase(taskId))}/marker ] && { echo '@@exists'; exit 0; }
+[ -f "$B/marker" ] && { echo '@@exists'; exit 0; }
 mkdir -p "$B" || { echo '@@error 无法创建记录目录'; exit 0; }
 ${SNAPSHOT}
 snap "$B/base"; touch "$B/marker"; echo '@@baseline'`;
@@ -69,8 +66,6 @@ function scanScript(taskId) {
   check(taskId);
   return `export LC_ALL=C; umask 077
 B=${quote(baseDirectory(taskId))}; W=${quote(workDirectory(taskId))}
-[ -f "$B/marker" ] || [ ! -f ${quote(legacyBase(taskId))}/marker ] || B=${quote(legacyBase(taskId))}
-[ -d "$W" ] || [ ! -d ${quote(legacyWork(taskId))} ] || W=${quote(legacyWork(taskId))}
 [ -f "$B/marker" ] || { echo '@@missing'; exit 0; }
 ${SNAPSHOT}
 rm -rf "$B/now"; snap "$B/now"
@@ -93,7 +88,7 @@ exit 0`;
 // Removes the baseline (and nothing else). Used when the record is no longer wanted.
 function forgetScript(taskId) {
   check(taskId);
-  return `rm -rf -- ${quote(baseDirectory(taskId))} ${quote(legacyBase(taskId))}`;
+  return `rm -rf -- ${quote(baseDirectory(taskId))}`;
 }
 
 function sections(text) {
@@ -337,7 +332,7 @@ function othersBrief(others, limit = 600) {
 // Opsyn's own folders on a host: the work folder and the baseline. Removed when the conversation is.
 function forgetAllScript(taskId) {
   check(taskId);
-  return `rm -rf -- ${quote(workDirectory(taskId))} ${quote(baseDirectory(taskId))} ${quote(legacyWork(taskId))} ${quote(legacyBase(taskId))}`;
+  return `rm -rf -- ${quote(workDirectory(taskId))} ${quote(baseDirectory(taskId))}`;
 }
 
 module.exports = { workDirectory, baseDirectory, baselineScript, scanScript, forgetScript, forgetAllScript, parseScan, counts, empty, brief, attribute, othersBrief, LISTS };

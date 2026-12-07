@@ -460,7 +460,7 @@ class FileTransfers {
         report.removed.push(placed.path);
       }
       // Partial files a cut transfer left behind.
-      for (const file of record.items.flatMap(i => i.files)) if (file.size >= RESUMABLE) for (const prefix of ['opsyn', 'termlo']) await call(sftp, 'unlink', `${file.target}.${prefix}-${record.id.slice(2, 10)}.part`).catch(() => {});
+      for (const file of record.items.flatMap(i => i.files)) if (file.size >= RESUMABLE) await call(sftp, 'unlink', `${file.target}.opsyn-${record.id.slice(2, 10)}.part`).catch(() => {});
       for (const { path: target, backup } of record.backups) {
         const original = record.overwrites.find(o => o.path === target) || record.deletes.find(d => d.path === target);
         const wasDeleted = record.deletes.includes(original);

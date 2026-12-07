@@ -21,7 +21,6 @@ const configExport = require('./config-export.cjs');
 const { Delegation } = require('./delegate.cjs');
 const { migrate } = require('./migrate.cjs');
 const { identityKey, probeInventory } = require('./host-os.cjs');
-const { resolveDataDir } = require('./data-dir.cjs');
 const atomicFile = require('./atomic-file.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
 const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
@@ -30,8 +29,8 @@ const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runIns
 app.setName('Opsyn');
 const root = path.join(__dirname, '..');
 // userData is the data directory itself, so Electron's key for saved passwords lives with the data.
-// Must run before app ready; a packaged build moves the data folder of an earlier name to "Opsyn".
-const dataPath = process.env.OPSYN_DATA_DIR || (app.isPackaged ? resolveDataDir(app.getPath('appData')).directory : path.join(root, 'data'));
+// Must run before app ready.
+const dataPath = process.env.OPSYN_DATA_DIR || (app.isPackaged ? path.join(app.getPath('appData'), 'Opsyn') : path.join(root, 'data'));
 app.setPath('userData', dataPath);
 
 const indexUrl = pathToFileURL(path.join(root, 'dist/index.html')).href;
@@ -99,9 +98,7 @@ let windowLanguage = null;
 
 function loadPreferences() {
   try {
-    const saved = { ...PREFERENCE_DEFAULTS, ...JSON.parse(fs.readFileSync(path.join(dataPath, 'preferences.json'), 'utf8')) };
-    if (saved.palette === 'termlo') saved.palette = 'opsyn';   // the default palette's id before 3.2
-    return saved;
+    return { ...PREFERENCE_DEFAULTS, ...JSON.parse(fs.readFileSync(path.join(dataPath, 'preferences.json'), 'utf8')) };
   }
   catch { return { ...PREFERENCE_DEFAULTS }; }
 }
@@ -109,7 +106,7 @@ function savePreferences(input) {
   const next = { ...preferences };
   if (['dark', 'light'].includes(input.theme)) next.theme = input.theme;
   if (['system', 'zh', 'en'].includes(input.language)) next.language = input.language;
-  const palette = input.palette === 'termlo' ? 'opsyn' : input.palette;   // the default palette's id before 3.2 (settings imported from then)
+  const palette = input.palette;
   if (typeof palette === 'string' && Object.hasOwn(PALETTES, palette)) next.palette = palette;
   if (Number.isInteger(input.terminalFontSize) && input.terminalFontSize >= 11 && input.terminalFontSize <= 22) next.terminalFontSize = input.terminalFontSize;
   if (['grid', 'list'].includes(input.hostView)) next.hostView = input.hostView;
@@ -417,7 +414,7 @@ function installHandlers() {
   });
   let pendingImport = null;   // the opened file, until it is imported or another one is opened
   handle('openConfigFile', async () => {
-    const result = await dialog.showOpenDialog(window, { title: tr('导入配置'), properties: ['openFile'], filters: [{ name: tr('Opsyn 配置文件'), extensions: ['opsyn', 'termlo'] }, { name: tr('所有文件'), extensions: ['*'] }] });
+    const result = await dialog.showOpenDialog(window, { title: tr('导入配置'), properties: ['openFile'], filters: [{ name: tr('Opsyn 配置文件'), extensions: ['opsyn'] }, { name: tr('所有文件'), extensions: ['*'] }] });
     if (result.canceled || !result.filePaths[0]) return null;
     const file = result.filePaths[0];
     if (fs.statSync(file).size > 5 * 1024 * 1024) throw new Error(tr(configExport.BROKEN));

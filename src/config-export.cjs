@@ -15,11 +15,8 @@ const crypto = require('node:crypto');
 
 const MAGIC = 'OPSYN-EXPORT/2';
 const FORMAT = 'opsyn-export';
-const MAGIC_TERMLO = 'TERMLO-EXPORT/2';   // 3.1.6 – 3.1.x, under the earlier name: same format
-const FORMAT_TERMLO = 'termlo-export';
-const MAGIC_V1 = 'TERMLO-HOSTS/1';   // 3.1.6 development builds: hosts only
-// The seal is a format check, not a secret; its text stays as first written so every file opens.
-const SEAL_KEY = crypto.createHash('sha256').update('Termlo host export v1 · format seal, not a secret').digest();
+// The seal is a format check, not a secret. Its bytes never change, so every file Opsyn wrote keeps opening.
+const SEAL_KEY = Buffer.from('2e1a676340ca25cd0c4a851e84a48f676984b49b3047ba5d0f4b22b15da1ccd6', 'hex');
 const SCRYPT = { N: 2 ** 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const MAX_FILE = 5 * 1024 * 1024;
 const MAX_HOSTS = 2000;
@@ -136,11 +133,11 @@ function readExport(text) {
   if (typeof text !== 'string' || text.length > MAX_FILE) throw new Error(tr(BROKEN));
   const [head, ...rest] = text.replace(/\r/g, '').split('\n');
   const magic = head.trim();
-  if (magic !== MAGIC && magic !== MAGIC_TERMLO && magic !== MAGIC_V1) throw new Error(tr(BROKEN));
+  if (magic !== MAGIC) throw new Error(tr(BROKEN));
   let payload;
   try { payload = JSON.parse(ungcm(SEAL_KEY, Buffer.from(rest.join('').trim(), 'base64'), magic).toString('utf8')); }
   catch { throw new Error(tr(BROKEN)); }
-  const known = (magic === MAGIC && payload?.format === FORMAT && payload.version === 2) || (magic === MAGIC_TERMLO && payload?.format === FORMAT_TERMLO && payload.version === 2) || (magic === MAGIC_V1 && payload?.format === 'termlo-hosts' && payload.version === 1);
+  const known = payload?.format === FORMAT && payload.version === 2;
   if (!known || list(payload.hosts).length > MAX_HOSTS) throw new Error(tr(BROKEN));
   const hosts = list(payload.hosts).filter(h => h && typeof h === 'object' && typeof h.id === 'string').map(h => ({ id: h.id.slice(0, 100), ...pick(h, HOST_FIELDS) }));
   const ch = payload.channels;
@@ -172,8 +169,7 @@ function unlockSecrets(secrets, exportPassword, magic = MAGIC) {
   try { plain = JSON.parse(ungcm(passwordKey(exportPassword ?? '', Buffer.from(secrets.salt, 'base64')), Buffer.from(secrets.box, 'base64'), magic).toString('utf8')); }
   catch { throw new Error(tr('导出密码不对')); }
   const fill = (map, object) => { for (const [id, value] of Object.entries(object || {})) if (typeof value === 'string') map.set(id, value); };
-  if (magic === MAGIC_V1) fill(out.hosts, plain);   // v1: { hostId: password }
-  else { fill(out.hosts, plain.hosts); fill(out.channels, plain.channels); }
+  fill(out.hosts, plain.hosts); fill(out.channels, plain.channels);
   return out;
 }
 
@@ -190,5 +186,5 @@ function mergeQuickTasks(here, incoming, limit) {
 
 module.exports = {
   buildExport, readExport, unlockSecrets, planImport, withJumpHosts, sameEndpoint, mergeQuickTasks,
-  MAGIC, MAGIC_TERMLO, MAGIC_V1, MIN_PASSWORD, BROKEN, SETTING_KEYS, PARTS,
+  MAGIC, MIN_PASSWORD, BROKEN, SETTING_KEYS, PARTS,
 };

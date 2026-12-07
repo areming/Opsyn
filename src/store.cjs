@@ -35,8 +35,6 @@ class Store {
       if (data.version !== 1 || !Array.isArray(data.hosts) || typeof data.knownHosts !== 'object' || !data.knownHosts) {
         throw new Error(tr('主机数据格式不正确，请先备份 hosts.json'));
       }
-      // Before 3.2 the "choose the key file again" marker had the earlier name.
-      for (const host of data.hosts) if (host?.keyPath === '__TERMLO_KEY_REQUIRED__') host.keyPath = '__OPSYN_KEY_REQUIRED__';
       this.data = data;
     }
   }
