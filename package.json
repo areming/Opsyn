@@ -46,6 +46,7 @@
       "category": "public.app-category.developer-tools",
       "artifactName": "Opsyn-${version}-${arch}.${ext}"
     },
+    "electronLanguages": ["zh-CN", "zh-TW", "en-US"],
     "asar": true,
     "npmRebuild": false
   },
