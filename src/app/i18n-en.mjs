@@ -561,6 +561,7 @@ export default {
   "Opsyn {0} 可以更新了": "Opsyn {0} is available",
   "每天看两次 GitHub 上有没有新版本，有就提醒你；点了更新才会下载": "Looks on GitHub twice a day and tells you about a new version; downloads only when you choose to update",
   "正在后台下载新版本，下载时可以照常使用": "Downloading the new version in the background; keep working as usual",
+  "正在准备安装，Opsyn 即将关闭…": "Preparing the installation. Opsyn will close shortly…",
   "重启并更新到 {0}？": "Restart and update to {0}?",
   "打开的终端和文件连接会关闭，正在运行的助手对话会中断。安装完成后 Opsyn 会自动打开。": "Open terminals and file connections will close, and running assistant conversations will stop. Opsyn opens again once the update is installed.",
   "Opsyn 装给了所有用户，Windows 会先请求管理员权限，选“是”后继续。": " Opsyn is installed for all users, so Windows asks for administrator permission first; choose Yes to go on.",

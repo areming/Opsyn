@@ -24,7 +24,7 @@ const { identityKey, probeInventory } = require('./host-os.cjs');
 const atomicFile = require('./atomic-file.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
 const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
-const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller } = require('./updater.cjs');
+const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, lowDiskSpace } = require('./updater.cjs');
 
 app.setName('Opsyn');
 const root = path.join(__dirname, '..');
@@ -249,7 +249,7 @@ const updateDir = path.join(process.env.LOCALAPPDATA || app.getPath('temp'), 'op
 const selfUpdate = canSelfUpdate({ platform: process.platform, packaged: app.isPackaged, execPath: process.execPath });
 // download: { state: 'downloading' | 'ready' | 'failed', version, received, total, error }
 let update = { checking: false, result: null, error: '', checkedAt: 0, selfUpdate, download: null };
-let updateFile = '', downloadAbort = null;
+let updateFile = '', downloadAbort = null, installing = false;
 function publishUpdate(patch) {
   update = { ...update, ...patch };
   send({ type: 'update', update });
@@ -310,10 +310,24 @@ function installHandlers() {
   handle('checkUpdate', () => runUpdateCheck());
   handle('downloadUpdate', () => downloadUpdate());
   handle('cancelUpdate', () => { downloadAbort?.abort(); return update; });
-  // Restart into the new version: quit, the installer runs silently and opens Opsyn again.
-  handle('installUpdate', () => {
-    if (update.download?.state !== 'ready' || !updateFile) throw new Error(tr('新版本还没下载好'));
-    runInstaller(updateFile, { reopen: true });
+  // Restart into the new version: the install window comes up, Opsyn quits, the window runs the
+  // installer and closes when the new version is open. Without the window: the installer as before.
+  handle('installUpdate', async look => {
+    if (update.download?.state !== 'ready' || !updateFile || installing) throw new Error(tr('新版本还没下载好'));
+    const low = lowDiskSpace([path.dirname(process.execPath), app.getPath('temp')]);
+    if (low) throw new Error(tr('磁盘空间不足，更新未开始：{0} 剩余 {1} MB，安装约需 1 GB', low.drive, Math.floor(low.free / 1048576)));
+    installing = true;
+    const file = updateFile;
+    let shown = false;
+    try {
+      shown = await startInstallWindow({
+        file, exe: process.execPath, pid: process.pid, version: update.download.version, current: app.getVersion(),
+        elevate: !!update.download.elevate, tokens: look?.tokens, theme: preferences.theme,
+        bounds: window && !window.isDestroyed() && !window.isMinimized() ? window.getBounds() : null,
+        icon: path.join(root, 'assets', 'opsyn.ico'),
+      }, { dir: updateDir, script: path.join(__dirname, 'update-progress.ps1'), powershell: path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') });
+    } catch {}
+    if (!shown) runInstaller(file, { reopen: true });
     updateFile = '';
     quitting = true;
     app.quit();

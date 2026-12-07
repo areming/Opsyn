@@ -27,5 +27,13 @@ export async function restartToUpdate(download) {
     action: tr('重启并更新'),
     tone: 'primary',
   })) return;
-  api.installUpdate().catch(fail);
+  toast(tr('正在准备安装，Opsyn 即将关闭…'), { timeout: 15000 });
+  api.installUpdate({ tokens: lookTokens() }).catch(fail);
+}
+
+// The install window (shown while Opsyn is closed) takes the current palette and theme.
+const LOOK = ['bg', 'sidebar-bg', 'panel', 'line', 'text', 'text-strong', 'hint', 'accent', 'accent-ink', 'danger'];
+function lookTokens() {
+  const style = getComputedStyle(document.documentElement);
+  return Object.fromEntries(LOOK.map(name => [name, style.getPropertyValue(`--${name}`).trim()]));
 }

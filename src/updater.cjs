@@ -113,11 +113,122 @@ function needsElevation(dir) {
   try { fs.writeFileSync(probe, ''); fs.rmSync(probe, { force: true }); return false; } catch { return true; }
 }
 
-// Runs the installer silently once Opsyn has quit; --force-run opens Opsyn again when it is done.
-function runInstaller(file, { reopen }) {
+const installerArgs = reopen => ['--updated', '/S', ...(reopen ? ['--force-run'] : [])];
+function checkInstaller(file) {
   if (!NAME.test(path.basename(file)) || !fs.existsSync(file)) throw new Error(tr('安装包不见了，请重新下载'));
-  const args = ['--updated', '/S', ...(reopen ? ['--force-run'] : [])];
-  spawn(file, args, { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
-module.exports = { parseManifest, downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller };
+// Runs the installer silently once Opsyn has quit; --force-run opens Opsyn again when it is done.
+function runInstaller(file, { reopen }) {
+  checkInstaller(file);
+  spawn(file, installerArgs(reopen), { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
+
+// ---- the install window -----------------------------------------------------------------------
+// A silent install has no window of its own, and Opsyn has to be closed while it runs. So a small
+// window (update-progress.ps1, Windows PowerShell + WPF, both part of Windows) takes over: the
+// Opsyn mark and its wordmark being written in as Opsyn closes, installs and opens again. The
+// window starts the installer itself once Opsyn has quit; if it cannot be shown, Opsyn runs the
+// installer as before (no window), so an update never depends on it.
+
+const COLOR_KEYS = ['bg', 'sidebar-bg', 'panel', 'line', 'text', 'text-strong', 'hint', 'accent', 'accent-ink', 'danger'];
+// The default palette (tokens.css) in case the window's colours did not come through.
+const DEFAULT_COLORS = {
+  dark: { bg: '#0f131a', 'sidebar-bg': '#0b0e14', panel: '#161c25', line: '#242c39', text: '#e6ebf3', 'text-strong': '#f5f8fc', hint: '#808b9c', accent: '#7fe0c6', 'accent-ink': '#0b3a2f', danger: '#f0a0a3' },
+  light: { bg: '#eef2f6', 'sidebar-bg': '#e3e9f0', panel: '#ffffff', line: '#d3dbe4', text: '#1c2b3a', 'text-strong': '#0e1a26', hint: '#58697b', accent: '#0f7f69', 'accent-ink': '#ffffff', danger: '#b63341' },
+};
+const HEX = /^#[0-9a-f]{6}$/i;
+// color-mix(in srgb, a p, b)
+function mix(a, p, b) {
+  const ch = (hex, i) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
+  return '#' + [0, 1, 2].map(i => Math.round(ch(a, i) * p + ch(b, i) * (1 - p)).toString(16).padStart(2, '0')).join('');
+}
+
+// The window's colours from the app's current tokens (as the renderer reads them); anything that
+// is not a plain #rrggbb falls back to the default palette, so nothing else reaches the XAML.
+function windowColors(tokens, theme) {
+  const light = theme === 'light';
+  const base = DEFAULT_COLORS[light ? 'light' : 'dark'];
+  const t = Object.fromEntries(COLOR_KEYS.map(k => [k, HEX.test(tokens?.[k] || '') ? tokens[k].toLowerCase() : base[k]]));
+  // The mark as the app draws it (app.css, .brand-mark).
+  const ground = light ? t.panel : t['sidebar-bg'];
+  return {
+    panel: t.panel, line: t.line, text: t.text, hint: t.hint, accent: t.accent, accentInk: t['accent-ink'], danger: t.danger,
+    tileTop: mix(t.accent, light ? 0.16 : 0.24, ground), tileBottom: mix(t.accent, light ? 0.06 : 0.08, ground),
+    tileEdge: mix(t.accent, 0.22, t.panel), star: mix(t.accent, light ? 0.7 : 0.45, t['text-strong']),
+  };
+}
+
+function windowText({ version, current, elevate }) {
+  return {
+    title: tr('Opsyn 更新'),
+    closing: tr('正在关闭 Opsyn…'),
+    installing: tr('正在安装 Opsyn {0}…', version),
+    installingHint: elevate ? tr('请在 Windows 权限确认中选择“是”以继续') : tr('安装完成后将自动启动 Opsyn'),
+    opening: tr('正在启动 Opsyn {0}…', version),
+    openingHint: tr('安装已完成'),
+    done: tr('已更新至 {0}', version),
+    failed: tr('更新未完成'),
+    failedHint: tr('当前版本 {0} 不受影响，可稍后在 设置 → 关于 中重试', current),
+    busyHint: tr('Opsyn 的文件仍被占用，未作任何更改。\n当前版本 {0} 不受影响，可稍后在 设置 → 关于 中重试', current),
+    retrying: tr('安装未完整，正在重新安装…'),
+    broken: tr('安装未完成'),
+    brokenHint: tr('主机、密码和对话等数据均已保留。请点击“重新安装”完成安装'),
+    reinstall: tr('重新安装'),
+  };
+}
+
+function installWindowConfig({ file, exe, pid, version, current, elevate, tokens, theme, bounds, icon }) {
+  const box = bounds && ['x', 'y', 'width', 'height'].every(k => Number.isFinite(bounds[k])) ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height } : null;
+  return {
+    installer: file, args: installerArgs(true), exe, installDir: path.dirname(exe), pid, version, current, icon: icon || '',
+    bounds: box, colors: windowColors(tokens, theme), text: windowText({ version, current, elevate }),
+  };
+}
+
+// The installer unpacks into the temp folder and copies into the install folder (~400 MB now):
+// with less than this free on either, it would stop half way. Checked while Opsyn is still open.
+const INSTALL_SPACE = 1024 * 1024 * 1024;
+function lowDiskSpace(dirs, { statfs = fs.statfsSync, need = INSTALL_SPACE } = {}) {
+  for (const dir of dirs) {
+    let free;
+    try { const stat = statfs(dir); free = stat.bavail * stat.bsize; } catch { continue; }   // unknown: let the installer try
+    if (free < need) return { drive: path.parse(path.resolve(dir)).root, free };
+  }
+  return null;
+}
+
+// Shows the install window and hands the installer to it. Resolves true once the window has claimed
+// the install (quit Opsyn then), false if it could not be shown in time (run the installer directly).
+// The claim file is created exclusively by whichever side is first (update-progress.ps1, top).
+function startInstallWindow(options, { dir, script, powershell, timeout = 10000, poll = 100, spawnImpl = spawn } = {}) {
+  checkInstaller(options.file);
+  fs.mkdirSync(dir, { recursive: true });
+  const scriptFile = path.join(dir, 'install-window.ps1'), configFile = path.join(dir, 'install-window.json'), claim = configFile + '.claim';
+  fs.rmSync(claim, { force: true });
+  // Copied out of the app archive: PowerShell cannot read inside it.
+  fs.writeFileSync(scriptFile, fs.readFileSync(script));
+  let icon = '';
+  if (options.icon) try { icon = path.join(dir, 'install-window.ico'); fs.writeFileSync(icon, fs.readFileSync(options.icon)); } catch { icon = ''; }
+  fs.writeFileSync(configFile, JSON.stringify(installWindowConfig({ ...options, icon })));
+  const read = () => { try { return fs.readFileSync(claim, 'utf8'); } catch { return null; } };
+  return new Promise(resolve => {
+    const started = Date.now();
+    try {
+      const child = spawnImpl(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptFile, '-Config', configFile, '-Launch'], { stdio: 'ignore', windowsHide: true });
+      child.on?.('error', () => {});
+    } catch { return resolve(false); }
+    const check = () => {
+      const who = read();
+      if (who === 'window') return resolve(true);
+      if (who === 'fallback') return resolve(false);
+      if (Date.now() - started < timeout) return setTimeout(check, poll);
+      // Out of time: claim it for Opsyn, unless the window got there first (then it is up after all).
+      try { fs.writeFileSync(claim, 'opsyn', { flag: 'wx' }); return resolve(false); }
+      catch { setTimeout(() => resolve(read() === 'window'), 300); }
+    };
+    setTimeout(check, poll);
+  });
+}
+
+module.exports = { parseManifest, downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, installWindowConfig, windowColors, lowDiskSpace };
