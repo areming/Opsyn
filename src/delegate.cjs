@@ -30,6 +30,9 @@ const MAX_WAIT_SECONDS = 45;
 const WATCH_SECONDS = 1800, MAX_WATCH_SECONDS = 3600;
 const MAX_TICKETS = 500;
 const MAX_SESSIONS = 16;
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// The port can still be held for a moment by the Opsyn that just quit (an update, a restart).
+const LISTEN_TRIES = 30, LISTEN_RETRY_MS = 1000;
 // Statuses in which a delegated task holds its hosts (working, or waiting on its requester mid-step).
 const ACTIVE = new Set(['running', 'awaiting_approval', 'awaiting_input', 'plan_ready']);
 // Chinese keys; tr() where they are used, so the language set at startup applies.
@@ -110,12 +113,14 @@ class Delegation {
       if (saved.encryptedToken && this.vault?.isEncryptionAvailable()) token = this.vault.decryptString(Buffer.from(saved.encryptedToken, 'base64'));
       else if (typeof saved.token === 'string') token = saved.token;
     } catch { token = ''; }   // another computer or Windows user: a new token is made below
-    return { enabled: saved.enabled === true, port: Number.isInteger(saved.port) ? saved.port : DEFAULT_PORT, token: token || newToken() };
+    // Which agent each session belongs to, kept so a session from before a restart is still named.
+    const clients = saved.clients && typeof saved.clients === 'object' ? Object.fromEntries(Object.entries(saved.clients).filter(([id, name]) => SESSION_ID.test(id) && typeof name === 'string').slice(-MAX_SESSIONS).map(([id, name]) => [id, name.slice(0, 80)])) : {};
+    return { enabled: saved.enabled === true, port: Number.isInteger(saved.port) ? saved.port : DEFAULT_PORT, token: token || newToken(), clients };
   }
   writeConfig() {
-    const { enabled, port, token } = this.config;
+    const { enabled, port, token, clients } = this.config;
     const stored = this.vault?.isEncryptionAvailable() ? { encryptedToken: this.vault.encryptString(token).toString('base64') } : { token };
-    writeJson(this.file, { enabled, port, ...stored });
+    writeJson(this.file, { enabled, port, ...stored, clients });
   }
 
   info() {
@@ -753,13 +758,20 @@ class Delegation {
     if (this.server || !this.config.enabled) return;
     const port = this.portOverride ?? this.config.port;
     const server = http.createServer((req, res) => { this.serve(req, res).catch(error => { if (!res.headersSent) { res.writeHead(500); res.end(String(error.message)); } }); });
-    try {
-      await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
-      this.server = server;
-      this.port = server.address().port;
-      this.error = '';
-    } catch (error) {
-      this.error = error.code === 'EADDRINUSE' ? tr('端口 {0} 已被占用', port) : error.message;
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await new Promise((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
+        this.server = server;
+        this.port = server.address().port;
+        this.error = '';
+        break;
+      } catch (error) {
+        this.error = error.code === 'EADDRINUSE' ? tr('端口 {0} 已被占用', port) : error.message;
+        if (error.code !== 'EADDRINUSE' || attempt >= (this.listenTries ?? LISTEN_TRIES)) break;
+        this.onChange();
+        await new Promise(resolve => setTimeout(resolve, this.listenRetryMs ?? LISTEN_RETRY_MS));
+        if (!this.config.enabled || this.server) return;   // turned off, or listening already, meanwhile
+      }
     }
     this.onChange();
   }
@@ -804,7 +816,7 @@ class Delegation {
 
     const sid = req.headers['mcp-session-id'];
     let session = sid ? this.sessions.get(sid) : null;
-    if (sid && !session) return deny(404, 'session not found');
+    if (sid && !session) return this.serveEarlierSession(sid, req, res, deny);
     if (!session) {
       if (req.method !== 'POST') return deny(400, 'initialize first');
       const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
@@ -819,6 +831,30 @@ class Delegation {
     }
     session.at = Date.now();
     await session.transport.handleRequest(req, res);
+    this.rememberClient(session.transport.sessionId, session.server.server.getClientVersion()?.name);
+  }
+
+  // A session Opsyn no longer holds: begun before it restarted (an update, a restart) or dropped as
+  // the oldest of too many. Agents keep sending its id and do not always start over on a 404, so the
+  // session goes on: each request is answered by a fresh, stateless server (the tools keep no state
+  // per session), named after the agent that opened it. The token was checked as for any request.
+  async serveEarlierSession(sid, req, res, deny) {
+    if (!SESSION_ID.test(String(sid))) return deny(404, 'session not found');
+    if (req.method === 'DELETE') { delete this.config.clients[sid]; res.writeHead(200); res.end(); return; }
+    if (req.method !== 'POST') return deny(405, 'POST only');   // no listening stream for it: allowed by the spec
+    const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
+    const server = this.mcpServer(() => this.config.clients[sid]);
+    res.on('close', () => { transport.close?.().catch?.(() => {}); server.close?.().catch?.(() => {}); });
+    await server.connect(transport);
+    await transport.handleRequest(req, res);
+  }
+
+  rememberClient(sid, name) {
+    if (!sid || !name || this.config.clients[sid] === name) return;
+    const clients = { ...this.config.clients, [sid]: String(name).slice(0, 80) };
+    this.config.clients = Object.fromEntries(Object.entries(clients).slice(-MAX_SESSIONS));
+    try { this.writeConfig(); } catch {}
   }
 
   evictSessions() {
