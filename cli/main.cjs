@@ -92,7 +92,13 @@ function main(argv = process.argv.slice(2)) {
     onMarker: (kind, line) => { if (kind === 'ask') onLine(line); },
     onExit: code => quit(code),
   });
-  const assistant = createAssistant({ agent, events, shell, hostId: 'localhost' });
+  // A command typed in the assistant's reply box: echo it, run it, then show the shell prompt the
+  // assistant was holding back.
+  const fromReplyBox = (line, pending) => withScreen(c => {
+    c.out(sgr('36;1', '› ') + line + '\r\n');
+    return commands.run(c, line);
+  }, pending);
+  const assistant = createAssistant({ agent, events, shell, hostId: 'localhost', onCommand: fromReplyBox });
 
   const ctx = {
     agent, config, assistant, out,
@@ -101,10 +107,12 @@ function main(argv = process.argv.slice(2)) {
     quit: () => shell.close(),
   };
 
-  // A command (or the first-run model setup) has the screen until it finishes.
-  async function withScreen(action) {
+  // A command (or the first-run model setup) has the screen until it finishes. pending: shell output
+  // already held back elsewhere (from the assistant); then we are on a fresh line and the shell's
+  // newline has been seen.
+  async function withScreen(action, pending = null) {
     commandRunning = true;
-    held = []; heldNewline = false;
+    held = pending ? [...pending] : []; heldNewline = !!pending;
     // Let the newline after the typed line arrive first (it is on its way), else start a line ourselves.
     for (let i = 0; i < 15 && !heldNewline; i++) await new Promise(resolve => setTimeout(resolve, 20));
     if (!heldNewline) { heldNewline = true; out('\r\n'); }

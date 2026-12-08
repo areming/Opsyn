@@ -26,6 +26,7 @@ module.exports = {
   '命令': 'Commands',
   '助手工作时': 'While the assistant works',
   'Esc 中断 · 直接打字回车作为补充要求 · 确认菜单用 ↑↓ 和 ↵': 'Esc stops it · type and press Enter to add a requirement · menus use ↑↓ and Enter',
+  '答完后的回复框里：打字回车接着问 · /命令 直接执行 · Esc 回到命令行': 'In the reply box after an answer: type to ask more · /command runs it · Esc back to the shell',
   '版本、模型、主机、对话用量': 'version, model, hosts, conversation usage',
   '密钥已保存': 'key saved',
   '没有密钥': 'no key',

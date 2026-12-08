@@ -25,7 +25,8 @@ main() {
   base="${OPSYN_DOWNLOAD_BASE:-$REPO_RELEASES}"
   version="" file="" uninstall="" online="" found=""
 
-  case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in zh*|"") zh=1 ;; *) zh="" ;; esac
+  # Same rule as opsyn itself: zh*, C, POSIX or nothing set → Chinese; anything else → English.
+  case "${LC_ALL:-${LC_MESSAGES:-${LANG:-}}}" in zh*|C|C.*|POSIX|POSIX.*|"") zh=1 ;; *) zh="" ;; esac
   say() { if [ -n "$zh" ]; then printf '%s\n' "$1"; else printf '%s\n' "$2"; fi; }
   fail() { if [ -n "$zh" ]; then printf '错误：%s\n' "$1" >&2; else printf 'Error: %s\n' "$2" >&2; fi; exit 1; }
 

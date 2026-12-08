@@ -6,7 +6,13 @@ const { EventEmitter } = require('node:events');
 const { createTerminalAI } = require('../src/app/terminal-ask.js');
 const { splitKeys } = require('./prompt.cjs');
 
-function createAssistant({ agent, events, shell, hostId }) {
+// An Opsyn command typed into the assistant's reply box ("/status", "#/help", "# /new") is not a
+// question: the assistant hands the screen back and the command runs.
+const COMMAND = /^#?\s*\//;
+
+// onCommand(line, held): run "/name …"; held is the shell output the assistant was keeping back
+// (the next prompt), to show after the command.
+function createAssistant({ agent, events, shell, hostId, onCommand }) {
   // The desktop renderer's api, answered by the kernel (same shapes as the IPC handlers in src/main.cjs).
   let swallowEnter = false;
   globalThis.__opsynApi = {
@@ -44,7 +50,22 @@ function createAssistant({ agent, events, shell, hostId }) {
     get conversation() { return tab.aiTask?.id || null; },
     ask(question, context) { swallowEnter = true; ai.begin(tab, question, { context }); },
     hold: bytes => ai.hold(tab, bytes),
-    key: data => { for (const key of splitKeys(data)) if (tab.ai) ai.key(tab, key); },   // one key at a time, as xterm gives them
+    key(data) {
+      for (const key of splitKeys(data)) {   // one key at a time, as xterm gives them
+        const session = tab.ai;
+        if (!session) return;
+        const line = session.phase === 'input' && session.input?.key?.startsWith('reply:') ? session.input.text.trim() : '';
+        if ((key === '\r' || key === '\r\n') && COMMAND.test(line)) {
+          const held = session.held;
+          session.held = [];
+          session.input.text = '';
+          session.close();
+          onCommand(line.replace(/^#\s*/, ''), held);
+          return;
+        }
+        ai.key(tab, key);
+      }
+    },
     reset() { tab.aiTask = null; },
   };
 }
