@@ -58,9 +58,24 @@ bind '"\C-j": "\e[6973~\e[6974~"'
 printf '\033]6973;tty;%s\007' "$(tty)"
 `.replace(/\\\$/g, '$');
 
+// Tab completes "#/mo" to "#/model" (bash's completion for the first word of a line; a "#/…" word
+// is ours, anything else gets bash's usual completion). Not added when the user's own setup already
+// completes first words (complete -I), so theirs keeps working.
+function completion(names) {
+  if (!names.length) return '';
+  const words = names.map(name => '#/' + name).join(' ');
+  return String.raw`
+__opsyn_complete() {
+  local word="\${COMP_LINE:0:$COMP_POINT}"
+  case "$word" in '#/'*) COMPREPLY=($(compgen -W "${words}" -- "$word")) ;; *) COMPREPLY=() ;; esac
+}
+complete -p -I >/dev/null 2>&1 || complete -I -o bashdefault -o default -F __opsyn_complete
+`.replace(/\\\$/g, '$');
+}
+
 class Shell {
-  constructor({ runtime, onData, onMarker, onExit }) {
-    Object.assign(this, { runtime, onExit, device: '' });
+  constructor({ runtime, commands = [], onData, onMarker, onExit }) {
+    Object.assign(this, { runtime, commands, onExit, device: '' });
     this.parser = new MarkerParser({
       onData,
       onMarker: (kind, value) => {
@@ -72,7 +87,7 @@ class Shell {
 
   start() {
     const rc = path.join(this.runtime, 'bashrc');
-    fs.writeFileSync(rc, INTEGRATION, { mode: 0o600 });
+    fs.writeFileSync(rc, INTEGRATION + completion(this.commands), { mode: 0o600 });
     const shell = 'bash';   // the integration is for bash; zsh and fish come later
     this.child = spawn('script', ['-qfec', `exec ${shell} --rcfile '${rc}' -i`, '/dev/null'], {
       stdio: ['pipe', 'pipe', 'pipe'],

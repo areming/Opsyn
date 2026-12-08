@@ -1,8 +1,10 @@
-// /model: the model channels (same store as the desktop app's 设置 › 模型): switch, add, test, remove.
-// Configure once, switch with one choice.
+// 模型: the model channels (the same store as the desktop app's 设置 › 模型). Each channel opens to
+// 改用 / 测试连接 / 删除; 添加通道 asks for the address, model, key and name, then tests it.
 const { t } = require('../i18n.cjs');
-const { input, choose, sgr } = require('../prompt.cjs');
+const { codes } = require('../style.cjs');
+const { input, sgr } = require('../prompt.cjs');
 
+// The four questions of a new channel (also the first-run setup). Returns the saved channel, or null.
 async function add(ctx) {
   const baseUrl = await input(ctx.keys, { label: t('API 地址'), hint: t('兼容 OpenAI 的接口地址，例如 https://api.deepseek.com/v1') });
   if (!baseUrl) return null;
@@ -17,42 +19,106 @@ async function add(ctx) {
   return settings.channels.find(c => !before.has(c.id)) || null;
 }
 
-async function test(ctx, channel) {
-  ctx.out(sgr('2', t('  正在测试 {0}…', channel.name)) + '\r\n');
+// The result of a test, as a message { code, text }.
+async function check(ctx, channel) {
   try {
     const result = await ctx.agent.test({ id: channel.id });
-    ctx.out(result.toolCalling
-      ? sgr('32', t('  ✔ 可以使用：模型能正常调用工具')) + '\r\n'
-      : sgr('33', t('  ! 能连上，但模型没有调用工具，助手无法用它工作；换一个支持工具调用的模型')) + '\r\n');
+    return result.toolCalling
+      ? { code: codes.success, text: t('✔ {0} 可以使用：模型能正常调用工具', channel.name) }
+      : { code: codes.warning, text: t('! {0} 能连上，但模型没有调用工具，助手无法用它工作；请换一个支持工具调用的模型', channel.name) };
   } catch (error) {
-    ctx.out(sgr('31', '  ✕ ' + (error?.message || String(error))) + '\r\n');
+    return { code: codes.danger, text: '✕ ' + (error?.message || String(error)) };
   }
+}
+
+// Outside the panel (first-run setup): print the test result.
+async function test(ctx, channel) {
+  ctx.out(sgr(codes.hint, t('  正在测试 {0}…', channel.name)) + '\r\n');
+  const { code, text } = await check(ctx, channel);
+  ctx.out(sgr(code, '  ' + text) + '\r\n');
+}
+
+const channels = ctx => ctx.agent.state().settings;
+
+function channelView(ctx, panel, id) {
+  const page = {
+    title: channels(ctx).channels.find(c => c.id === id)?.name || '',
+    items: () => {
+      const settings = channels(ctx);
+      const channel = settings.channels.find(c => c.id === id);
+      if (!channel) return [];
+      const testing = async () => {
+        page.message = { code: codes.hint, text: t('正在测试 {0}…', channel.name) };
+        panel.draw();
+        page.message = await check(ctx, channel);
+      };
+      return [
+        ...(channel.id === settings.activeId ? [] : [{
+          label: t('改用这个通道'), hint: t('之后的提问使用 {0}', channel.model),
+          run: () => {
+            ctx.agent.configure({ op: 'use', id: channel.id });
+            page.message = { code: codes.success, text: t('✔ 已改用 {0}', channel.name) };
+            panel.note(t('模型已改用 {0}', channel.name));
+          },
+        }]),
+        { label: t('测试连接'), hint: t('发一个很小的请求，确认地址、密钥和工具调用都可用'), run: testing },
+        {
+          label: t('删除通道'), hint: t('删除后需要重新填写地址和密钥'),
+          view: () => ({
+            title: t('删除'),
+            items: () => [
+              { label: t('删除「{0}」', channel.name), valueCode: codes.danger, run: () => {
+                ctx.agent.configure({ op: 'remove', id: channel.id });
+                panel.note(t('已删除模型通道 {0}', channel.name));
+                panel.back(); panel.back();
+                panel.view.message = { code: codes.success, text: t('✔ 已删除 {0}', channel.name) };
+              } },
+              { label: t('取消'), run: () => panel.back() },
+            ],
+          }),
+        },
+      ];
+    },
+  };
+  return page;
 }
 
 module.exports = {
   name: 'model',
-  summary: () => t('模型通道：切换、添加、测试、删除'),
-  async run(ctx) {
-    const settings = ctx.agent.state().settings;
-    const options = [
-      ...settings.channels.map(c => ({
-        label: c.id === settings.activeId ? t('{0}（正在使用）', c.name) : t('改用 {0}', c.name),
-        hint: c.keyBroken ? t('密钥无法读取，请重新添加') : c.baseUrl,
-        run: async () => { if (c.id !== settings.activeId) ctx.agent.configure({ op: 'use', id: c.id }); },
-      })),
-      { label: t('添加通道…'), run: async () => { const channel = await add(ctx); if (channel) await test(ctx, channel); } },
-      ...(settings.activeId ? [{ label: t('测试当前通道'), run: () => test(ctx, settings.channels.find(c => c.id === settings.activeId)) }] : []),
-      ...(settings.channels.length ? [{
-        label: t('删除通道…'),
-        run: async () => {
-          const index = await choose(ctx.keys, { title: t('删除哪个通道？'), options: settings.channels.map(c => ({ label: c.name, hint: c.baseUrl })) });
-          if (index !== null) ctx.agent.configure({ op: 'remove', id: settings.channels[index].id });
-        },
-      }] : []),
-    ];
-    const index = await choose(ctx.keys, { title: t('模型'), options, index: Math.max(0, settings.channels.findIndex(c => c.id === settings.activeId)) });
-    if (index === null) return;
-    await options[index].run();
+  title: () => t('模型'),
+  hint: () => t('切换、添加、测试或删除模型通道'),
+  summary: ctx => {
+    const settings = channels(ctx);
+    return settings.channels.find(c => c.id === settings.activeId)?.name || t('未配置');
+  },
+  view: (ctx, panel) => {
+    const page = {
+      title: t('模型'),
+      items: () => {
+        const settings = channels(ctx);
+        return [
+          ...settings.channels.map(c => ({
+            label: c.name,
+            value: c.keyBroken ? t('密钥无法读取') : c.id === settings.activeId ? t('正在使用') : '',
+            valueCode: c.keyBroken ? codes.warning : c.id === settings.activeId ? codes.accent : codes.muted,
+            hint: `${c.baseUrl} · ${c.model}`,
+            view: () => channelView(ctx, panel, c.id),
+          })),
+          {
+            label: t('添加通道…'), hint: t('兼容 OpenAI 的接口均可，例如 DeepSeek、通义千问，或本机的 Ollama'),
+            run: async () => {
+              const channel = await panel.ask(() => add(ctx));
+              if (!channel) return;
+              panel.note(t('已添加模型通道 {0}', channel.name));
+              page.message = { code: codes.hint, text: t('正在测试 {0}…', channel.name) };
+              panel.draw();
+              page.message = await check(ctx, channel);
+            },
+          },
+        ];
+      },
+    };
+    return page;
   },
   add, test,
 };

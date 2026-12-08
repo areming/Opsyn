@@ -1,42 +1,55 @@
-// The main screen's header, printed once when opsyn starts: the Opsyn mark (a tile with › and the
-// four-point star), the lowercase wordmark with its accent s, the version, and what the assistant
-// will use. Colours follow the default palette (墨蓝 / 薄荷绿); 256 colours when the terminal has no
-// true colour, none with NO_COLOR.
+// The main screen's header, printed once when opsyn starts. The wordmark is the brand's: lowercase
+// "opsyn" with the s in the accent colour, drawn here as a small pixel font in half blocks (each
+// text row holds two pixel rows). Version and tagline sit beside it; what the assistant will use
+// below, aligned; one line of how to start.
 const { t } = require('./i18n.cjs');
-const { row, cellWidth } = require('../src/app/term-text.mjs');
+const { style, codes, cells, pad } = require('./style.cjs');
+const { row } = require('../src/app/term-text.mjs');
 
-// Pad to a number of terminal cells (a Chinese character takes two).
-const pad = (text, cells) => text + ' '.repeat(Math.max(0, cells - [...text].reduce((n, ch) => n + cellWidth(ch), 0)));
+// 4 × 6 pixels per letter: four rows of x-height, two of descender (p, y).
+const LETTERS = {
+  o: ['.##.', '#..#', '#..#', '.##.', '....', '....'],
+  p: ['###.', '#..#', '#..#', '###.', '#...', '#...'],
+  s: ['.###', '##..', '..##', '###.', '....', '....'],
+  y: ['#..#', '#..#', '#..#', '.###', '...#', '###.'],
+  n: ['###.', '#..#', '#..#', '#..#', '....', '....'],
+};
+const HALF = { '##': '█', '#.': '▀', '.#': '▄', '..': ' ' };
 
-function palette(env = process.env) {
-  if (env.NO_COLOR) return { accent: s => s, dim: s => s, bold: s => s, line: s => s };
-  const truecolor = /truecolor|24bit/i.test(env.COLORTERM || '');
-  const accent = truecolor ? '38;2;127;224;198' : '38;5;122';   // #7fe0c6
-  const line = truecolor ? '38;2;86;103;121' : '38;5;60';        // the tile's border, quiet
-  const sgr = code => s => `\x1b[${code}m${s}\x1b[0m`;
-  return { accent: sgr(accent), dim: sgr('2'), bold: sgr('1'), line: sgr(line) };
+// Three text rows of the wordmark; the s in the accent colour.
+function wordmark() {
+  return [0, 1, 2].map(r => [...'opsyn'].map(letter => {
+    const pixels = LETTERS[letter];
+    let text = '';
+    for (let x = 0; x < 4; x++) text += HALF[pixels[r * 2][x] + pixels[r * 2 + 1][x]];
+    return letter === 's' ? style.accent(text) : style.strong(text);
+  }).join(' '));
 }
 
-// info: { version, model, host, directory, mcp } (already worded); width: the terminal's columns.
-function banner(info, width = 80, env = process.env) {
-  const c = palette(env);
-  const wordmark = c.bold('op') + c.bold(c.accent('s')) + c.bold('yn');
-  const label = (name, value) => '  ' + c.dim(pad(name, 6)) + ' ' + value;
-  const lines = [
+// info: { version, model, host, directory } (already worded; model may be [code, text]);
+// width: the terminal's columns.
+function banner(info, width = 80) {
+  const mark = wordmark();
+  const markWidth = cells(mark[0]);
+  const beside = width >= markWidth + 40;   // version and tagline next to the wordmark, or below it
+  const top = beside
+    ? [mark[0] + '   ' + style.muted(info.version), mark[1] + '   ' + style.hint(t('你和你的智能体的运维协作者')), mark[2]]
+    : [...mark, '', style.muted(info.version), style.hint(t('你和你的智能体的运维协作者'))];
+  const labels = [t('模型'), t('主机'), t('目录')];
+  const labelWidth = Math.max(...labels.map(cells)) + 2;
+  // A value is text, or [code, text] to colour it (the model when none is set).
+  const field = (label, value) => row(width, [codes.hint, '  ' + pad(label, labelWidth)], Array.isArray(value) ? value : ['', value]);
+  return [
     '',
-    ' ' + c.line('╭────╮'),
-    ' ' + c.line('│') + ' ' + c.bold('›') + c.accent('✦') + ' ' + c.line('│') + '  ' + wordmark + '  ' + c.dim(info.version),
-    ' ' + c.line('╰────╯') + '  ' + c.dim(t('你和你的智能体的运维协作者')),
+    ...top.map(line => '  ' + line),
     '',
-    label(t('模型'), info.model),
-    label(t('主机'), info.host),
-    label(t('目录'), info.directory),
-    ...(info.mcp ? [label('MCP', info.mcp)] : []),
+    field(labels[0], info.model),
+    field(labels[1], info.host),
+    field(labels[2], info.directory),
     '',
-    '  ' + c.dim(t('直接输入命令执行 · # 向助手提问 · # /help 查看命令')),
+    row(width, [codes.hint, '  ' + t('# 问题 向助手提问 · # 回车 打开面板 · 其他命令照常执行')]),
     '',
-  ];
-  return lines.map(text => (text.includes('\x1b') ? text : row(width, ['', text]))).join('\r\n') + '\r\n';
+  ].join('\r\n') + '\r\n';
 }
 
-module.exports = { banner, palette };
+module.exports = { banner, wordmark };

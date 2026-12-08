@@ -5,7 +5,8 @@
 const { row, editLine, inputWindow } = require('../src/app/term-text.mjs');
 const { t } = require('./i18n.cjs');
 
-const sgr = (code, text) => `\x1b[${code}m${text}\x1b[0m`;
+const { codes, paint } = require('./style.cjs');
+const sgr = (code, text) => paint(code)(text);
 // One chunk of input can hold several keys (fast typing, paste): escape sequences, single control
 // keys, and runs of plain text.
 const KEY = /\x1b\[[0-9;?]*[~A-Za-z]|\x1bO[A-Za-z]|\x1b|\r\n|[\x00-\x1f\x7f]|[^\x00-\x1f\x7f\x1b]+/g;
@@ -28,13 +29,13 @@ function input(keys, { label, hint = '', initial = '', secret = false }) {
       const cursor = secret ? [...state.text].slice(0, state.cursor).length : state.cursor;
       const prefix = '  ' + label + ' › ';
       const view = inputWindow(shown, cursor, width() - [...prefix].length - 4);
-      const rows = [...(hint ? [row(width(), ['2', '  ' + hint])] : []), sgr('36;1', prefix) + view.shown];
+      const rows = [...(hint ? [row(width(), [codes.hint, '  ' + hint])] : []), sgr(codes.accentStrong, prefix) + view.shown];
       out('\x1b[?25h' + rows.join('\r\n') + (view.back ? `\x1b[${view.back}D` : ''));
       drawn = rows.length;
     };
     const done = value => {
       erase(drawn);
-      if (value !== null) out(row(width(), ['2', '  ' + label + ' › '], ['', secret ? '•'.repeat(Math.min(8, [...value].length)) : value]) + '\r\n');
+      if (value !== null) out(row(width(), [codes.hint, '  ' + label + ' › '], ['', secret ? '•'.repeat(Math.min(8, [...value].length)) : value]) + '\r\n');
       keys.next(null);
       resolve(value);
     };
@@ -54,18 +55,18 @@ function choose(keys, { title, options, index = 0 }) {
     const draw = () => {
       if (drawn) erase(drawn);
       const rows = [];
-      if (title) rows.push(sgr('1', '  ' + title));
+      if (title) rows.push(sgr(codes.strong, '  ' + title));
       options.forEach((option, i) => rows.push(i === index
-        ? row(width(), ['36;1', `  ❯ ${i + 1}. ${option.label}`], ['2', option.hint ? '  ' + option.hint : ''])
-        : row(width(), ['', `    ${i + 1}. ${option.label}`], ['2', option.hint ? '  ' + option.hint : ''])));
-      rows.push(row(width(), ['2', t('  ↑↓ 选择 · ↵ 确认 · Esc 取消')]));
+        ? row(width(), [codes.accentStrong, `  ❯ ${i + 1}. ${option.label}`], [codes.hint, option.hint ? '  ' + option.hint : ''])
+        : row(width(), ['', `    ${i + 1}. ${option.label}`], [codes.hint, option.hint ? '  ' + option.hint : ''])));
+      rows.push(row(width(), [codes.hint, t('  ↑↓ 选择 · ↵ 确认 · Esc 取消')]));
       out('\x1b[?25l' + rows.join('\r\n'));
       drawn = rows.length;
     };
     const done = value => {
       erase(drawn);
       out('\x1b[?25h');
-      if (value !== null) out(row(width(), ['2', `  → ${options[value].label}`]) + '\r\n');
+      if (value !== null) out(row(width(), [codes.hint, `  → ${options[value].label}`]) + '\r\n');
       keys.next(null);
       resolve(value);
     };
@@ -80,4 +81,4 @@ function choose(keys, { title, options, index = 0 }) {
   });
 }
 
-module.exports = { input, choose, sgr, splitKeys };
+module.exports = { input, choose, sgr, splitKeys, eachKey };

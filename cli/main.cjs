@@ -20,7 +20,7 @@ const USAGE = () => [
   t('用法：opsyn            进入 Opsyn（你的 shell 加上助手）'),
   t('      opsyn --version  显示版本'),
   '',
-  t('进入后：直接输入命令执行；# 问题 向助手提问；# /help 查看命令。'),
+  t('进入后：直接输入命令执行；# 问题 向助手提问；单独输入 # 打开面板。'),
 ].join('\n');
 
 // Plain text of recent output, for the assistant to see what you were looking at (redacted by the kernel).
@@ -57,6 +57,7 @@ function main(argv = process.argv.slice(2)) {
   const commands = require('./commands/index.cjs');
   const model = require('./commands/model.cjs');
   const { sgr } = require('./prompt.cjs');
+  const { codes } = require('./style.cjs');
 
   const events = new EventEmitter();
   const hosts = createHosts();
@@ -73,6 +74,7 @@ function main(argv = process.argv.slice(2)) {
 
   const shell = new Shell({
     runtime: paths.ensurePrivate(paths.runtimeDir()),
+    commands: commands.NAMES,
     onData: bytes => {
       screen.add(bytes);
       if (assistant.active && assistant.hold(bytes)) return;
@@ -95,8 +97,8 @@ function main(argv = process.argv.slice(2)) {
   // A command typed in the assistant's reply box: echo it, run it, then show the shell prompt the
   // assistant was holding back.
   const fromReplyBox = (line, pending) => withScreen(c => {
-    c.out(sgr('36;1', '› ') + line + '\r\n');
-    return commands.run(c, line);
+    c.out(sgr(codes.accentStrong, '› ') + line + '\r\n');
+    return commands.run(c, line.replace(/^#\s*/, ''));
   }, pending);
   const assistant = createAssistant({ agent, events, shell, hostId: 'localhost', onCommand: fromReplyBox });
 
@@ -117,7 +119,7 @@ function main(argv = process.argv.slice(2)) {
     for (let i = 0; i < 15 && !heldNewline; i++) await new Promise(resolve => setTimeout(resolve, 20));
     if (!heldNewline) { heldNewline = true; out('\r\n'); }
     try { await action(ctx); }
-    catch (error) { out(sgr('31', '  ✕ ' + (error?.message || String(error))) + '\r\n'); }
+    catch (error) { out(sgr(codes.danger, '  ✕ ' + (error?.message || String(error))) + '\r\n'); }
     finally {
       commandRunning = false;
       keyHandler = null;
@@ -136,14 +138,13 @@ function main(argv = process.argv.slice(2)) {
   function onLine(line) {
     if (/^#!/.test(line)) return;   // a shebang pasted at the prompt is not a question
     const text = line.replace(/^#\s*/, '').trim();
-    if (!text) return withScreen(c => commands.run(c, '/help'));
-    if (text.startsWith('/')) return withScreen(c => commands.run(c, text));
+    if (!text || text.startsWith('/')) return withScreen(c => commands.run(c, text));   // "#": the panel; "#/name": that page
     const settings = agent.state().settings;
     if (!settings.baseUrl || !settings.model || settings.keyBroken) {
       return withScreen(async c => {
-        c.out(sgr('33', t('  还没有配置模型，先添加一个（之后可用 # /model 管理）。')) + '\r\n');
+        c.out(sgr(codes.warning, t('  还没有配置模型，先添加一个（之后可在面板的「模型」里管理）。')) + '\r\n');
         const channel = await model.add(c);
-        if (channel) { await model.test(c, channel); c.out(sgr('2', t('  好了，再问一次刚才的问题即可（↑ 可以找回）')) + '\r\n'); }
+        if (channel) { await model.test(c, channel); c.out(sgr(codes.hint, t('  好了，再问一次刚才的问题即可（↑ 可以找回）')) + '\r\n'); }
       });
     }
     assistant.ask(text, screen.recent());
@@ -164,7 +165,7 @@ function main(argv = process.argv.slice(2)) {
   const active = settings.channels.find(c => c.id === settings.activeId);
   out(banner({
     version: `${VERSION} · ${t('终端版测试')}`,
-    model: active ? `${active.name}` : sgr('33', t('未配置 · 输入 # /model 添加')),
+    model: active ? active.name : [codes.warning, t('未配置 · 输入 # 打开面板添加')],
     host: hostLabel,
     directory: paths.tilde(process.cwd()),
   }, process.stdout.columns || 80));

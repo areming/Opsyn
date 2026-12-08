@@ -8,10 +8,10 @@ const { splitKeys } = require('./prompt.cjs');
 
 // An Opsyn command typed into the assistant's reply box ("/status", "#/help", "# /new") is not a
 // question: the assistant hands the screen back and the command runs.
-const COMMAND = /^#?\s*\//;
+const COMMAND = /^#\s*$|^#?\s*\//;   // "#" (the panel), "/name", "#/name", "# /name"
 
-// onCommand(line, held): run "/name …"; held is the shell output the assistant was keeping back
-// (the next prompt), to show after the command.
+// onCommand(line, held): run the line as typed ("#", "/name …"); held is the shell output the
+// assistant was keeping back (the next prompt), to show after the command.
 function createAssistant({ agent, events, shell, hostId, onCommand }) {
   // The desktop renderer's api, answered by the kernel (same shapes as the IPC handlers in src/main.cjs).
   let swallowEnter = false;
@@ -60,7 +60,7 @@ function createAssistant({ agent, events, shell, hostId, onCommand }) {
           session.held = [];
           session.input.text = '';
           session.close();
-          onCommand(line.replace(/^#\s*/, ''), held);
+          onCommand(line, held);
           return;
         }
         ai.key(tab, key);
