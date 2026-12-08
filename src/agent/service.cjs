@@ -23,6 +23,7 @@ const footprint = require('./footprint.cjs');
 const model = require('./model.cjs');
 const { createRedactor, MIN_LITERAL_LENGTH } = require('./redact.cjs');
 const { riskOf, approvalKey, levelRules, LEVELS, EXTRA_RULES } = require('./risk.cjs');
+const { LOCAL } = require('../local-session.cjs');
 const scope = require('./scope.cjs');
 const { AgentRemote, quote } = require('../agent-remote.cjs');
 const { AgentConsole } = require('../agent-console.cjs');
@@ -635,7 +636,9 @@ class AgentService {
   }
 
   addRoute(hostId, routes, auth, credentials) {
-    const route = structuredClone(this.hosts.route(hostId));
+    const given = this.hosts.route(hostId);
+    const route = structuredClone(given);
+    given.forEach((host, i) => { if (host[LOCAL] === true) route[i][LOCAL] = true; });   // the clone drops Symbol keys
     routes.set(hostId, route);
     for (const host of route) {
       const supplied = credentials[host.id] || {};

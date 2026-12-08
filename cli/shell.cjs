@@ -1,0 +1,98 @@
+// Your own shell inside opsyn, untouched: bash runs in a pseudo-terminal (util-linux `script`, no
+// native modules), opsyn passes keys in and output out. Nothing is emulated: completion, history,
+// aliases, job control, vim and top all behave as in a plain terminal.
+//
+// The one addition is a small integration script, loaded after your own ~/.bashrc (your files are
+// never changed). When Enter is pressed on a line that starts with "#", readline first tells opsyn
+// the line with an invisible escape sequence: to bash the line is a comment (it does nothing and
+// stays in history), to opsyn it is a question for the assistant or "# /command". Because readline
+// itself reports the line, editing, history recall and paste all work. A line with a space before
+// the # is left alone, which is the way to write a real comment.
+//
+// Markers: ESC ] 6973 ; <kind> ; <value> BEL. kinds: tty (the pty's device, for resizing),
+// ask (the line, base64).
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawn, execFile } = require('node:child_process');
+
+const START = '\x1b]6973;', END = '\x07';
+
+// Splits shell output into plain bytes and markers, in order, across chunk boundaries.
+class MarkerParser {
+  constructor({ onData, onMarker }) { Object.assign(this, { onData, onMarker, carry: '' }); }
+  feed(chunk) {
+    let text = this.carry + Buffer.from(chunk).toString('latin1');   // byte-preserving
+    this.carry = '';
+    for (;;) {
+      const at = text.indexOf(START);
+      if (at < 0) break;
+      const end = text.indexOf(END, at + START.length);
+      if (end < 0) { this.emit(text.slice(0, at)); this.carry = text.slice(at); return; }
+      this.emit(text.slice(0, at));
+      const body = text.slice(at + START.length, end);
+      const split = body.indexOf(';');
+      this.onMarker(split < 0 ? body : body.slice(0, split), split < 0 ? '' : body.slice(split + 1));
+      text = text.slice(end + 1);
+    }
+    // A marker may begin at the very end of this chunk.
+    for (let n = Math.min(START.length - 1, text.length); n > 0; n--) {
+      if (START.startsWith(text.slice(-n))) { this.carry = text.slice(-n); text = text.slice(0, -n); break; }
+    }
+    this.emit(text);
+  }
+  emit(text) { if (text) this.onData(Buffer.from(text, 'latin1')); }
+}
+
+const INTEGRATION = String.raw`
+stty rows "\${OPSYN_ROWS:-24}" cols "\${OPSYN_COLS:-80}" 2>/dev/null
+[ -f ~/.bashrc ] && . ~/.bashrc
+# opsyn: Enter on a line that starts with "#" tells opsyn the line first; readline then accepts it
+# as usual (it lands in history and does nothing in bash). A leading space keeps a comment a comment.
+__opsyn_enter() {
+  case "$READLINE_LINE" in '#'*) printf '\033]6973;ask;%s\007' "$(printf '%s' "$READLINE_LINE" | base64 | tr -d '\n')" ;; esac
+}
+bind -x '"\e[6973~": __opsyn_enter'
+bind '"\e[6974~": accept-line'
+bind '"\C-m": "\e[6973~\e[6974~"'
+bind '"\C-j": "\e[6973~\e[6974~"'
+printf '\033]6973;tty;%s\007' "$(tty)"
+`.replace(/\\\$/g, '$');
+
+class Shell {
+  constructor({ runtime, onData, onMarker, onExit }) {
+    Object.assign(this, { runtime, onExit, device: '' });
+    this.parser = new MarkerParser({
+      onData,
+      onMarker: (kind, value) => {
+        if (kind === 'tty') { this.device = value; this.resize(); return; }
+        if (kind === 'ask') onMarker('ask', Buffer.from(value, 'base64').toString('utf8'));
+      },
+    });
+  }
+
+  start() {
+    const rc = path.join(this.runtime, 'bashrc');
+    fs.writeFileSync(rc, INTEGRATION, { mode: 0o600 });
+    const shell = 'bash';   // the integration is for bash; zsh and fish come later
+    this.child = spawn('script', ['-qfec', `exec ${shell} --rcfile '${rc}' -i`, '/dev/null'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      env: { ...process.env, OPSYN: '1', OPSYN_ROWS: String(process.stdout.rows || 24), OPSYN_COLS: String(process.stdout.columns || 80) },
+    });
+    this.child.stdout.on('data', chunk => this.parser.feed(chunk));
+    this.child.stderr.on('data', chunk => this.parser.feed(chunk));
+    this.child.on('error', error => this.onExit(127, error));
+    this.child.on('exit', code => this.onExit(code ?? 0));
+  }
+
+  write(data) { if (this.child?.stdin.writable) this.child.stdin.write(data); }
+
+  // The pty's size follows the terminal; the kernel signals the program in front (SIGWINCH).
+  resize() {
+    if (!this.device) return;
+    execFile('stty', ['-F', this.device, 'rows', String(process.stdout.rows || 24), 'cols', String(process.stdout.columns || 80)], () => {});
+  }
+
+  close() { try { this.child?.kill('SIGHUP'); } catch {} }
+}
+
+module.exports = { Shell, MarkerParser, INTEGRATION };

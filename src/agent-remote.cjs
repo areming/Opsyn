@@ -5,6 +5,7 @@ const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const posix = require('node:path').posix;
 const { SSHSession } = require('./ssh.cjs');
+const { LocalSession, isLocalRoute } = require('./local-session.cjs');
 const quote = value => "'" + String(value).replace(/'/g, "'\\''") + "'";
 const hash = text => createHash('sha256').update(text).digest('hex');
 const call = (object, method, ...args) => new Promise((resolve,reject) => object[method](...args,(error,value) => error ? reject(error) : resolve(value)));
@@ -16,7 +17,7 @@ class AgentRemote {
     if (this.connections.get(hostId)?.connected) return this.connections.get(hostId);
     if (this.connecting.has(hostId)) return this.connecting.get(hostId);
     const promise = (async () => {
-      const ssh = new SSHSession(); ssh.on('fault', () => {}); this.connections.set(hostId, ssh);
+      const ssh = isLocalRoute(this.routes.get(hostId)) ? new LocalSession() : new SSHSession(); ssh.on('fault', () => {}); this.connections.set(hostId, ssh);
       const cancel = () => ssh.close(); this.signal.addEventListener('abort', cancel, { once: true });
       try { await ssh.connectRoute(this.routes.get(hostId), this.credentials, this.verify); this.signal.throwIfAborted(); return ssh; }
       catch (error) { ssh.close(); throw error; }
