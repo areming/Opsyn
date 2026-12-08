@@ -3,7 +3,9 @@
 //
 //   node scripts/build-cli.cjs              bundle only
 //   node scripts/build-cli.cjs --sea NODE   also inject the bundle into NODE (a Linux x64 node binary
-//                                          of the same version as the node running this script)
+//                                          of the same version as the node running this script) and
+//                                          pack the release assets cli/install.sh downloads:
+//                                          release/cli/opsyn-linux-x64.gz + .sha256
 //
 // The desktop's terminal assistant (src/app/terminal-ask.js) is built in as is; its one browser
 // import (./ui.js, which reaches window.opsyn) is replaced by cli/app-shim.mjs.
@@ -11,6 +13,8 @@ const esbuild = require('esbuild');
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
+const zlib = require('node:zlib');
+const { createHash } = require('node:crypto');
 
 const root = path.join(__dirname, '..');
 const out = path.join(root, 'release', 'cli');
@@ -57,11 +61,26 @@ function sea(bundleFile, nodeBinary) {
   return target;
 }
 
+// The release assets cli/install.sh downloads: opsyn-linux-x64.gz and its .sha256 ("<hash>  <name>").
+function releaseAssets(executable) {
+  const name = 'opsyn-linux-x64.gz';
+  const packed = path.join(out, name);
+  fs.writeFileSync(packed, zlib.gzipSync(fs.readFileSync(executable), { level: 9 }));
+  const hash = createHash('sha256').update(fs.readFileSync(packed)).digest('hex');
+  fs.writeFileSync(packed + '.sha256', `${hash}  ${name}\n`);
+  return packed;
+}
+
 if (require.main === module) (async () => {
   const file = await bundle();
   console.log('bundle:', path.relative(root, file), Math.round(fs.statSync(file).size / 1024) + ' KB');
   const at = process.argv.indexOf('--sea');
-  if (at >= 0) console.log('executable:', path.relative(root, sea(file, process.argv[at + 1])));
+  if (at >= 0) {
+    const executable = sea(file, process.argv[at + 1]);
+    const packed = releaseAssets(executable);
+    console.log('executable:', path.relative(root, executable));
+    console.log('release:', path.relative(root, packed), Math.round(fs.statSync(packed).size / 1048576) + ' MB', '(+ .sha256)');
+  }
 })().catch(error => { console.error(error.message || error); process.exitCode = 1; });
 
-module.exports = { bundle, sea };
+module.exports = { bundle, sea, releaseAssets };
