@@ -160,7 +160,20 @@ function memoryMessage(task, hostName = id => id) {
   return { role: 'user', content: parts.join('\n\n') };
 }
 
-const SUMMARY_REQUEST = `[系统请求，非用户消息] 这段对话较早的部分即将从你的上下文中移除。现在不要调用任何工具，只为接手的自己写一份工作记录（中文 Markdown，精炼，不超过 2500 字），包括：
+// A kernel overview of a host already looked at in this conversation goes to the model as the lines
+// that changed since then. The kernel still runs the whole overview (invariant 4 is about looking,
+// not about what is sent); only the repeat of an unchanged picture is left out. Returns null when a
+// change summary would not be much shorter than the overview itself.
+function overviewChanges(before, after) {
+  if (typeof before !== 'string' || typeof after !== 'string') return null;
+  const was = before.split('\n'), now = after.split('\n');
+  const had = new Set(was), has = new Set(now);
+  const lines = [...now.filter(line => !had.has(line)).map(line => '+ ' + line), ...was.filter(line => !has.has(line)).map(line => '- ' + line)];
+  const text = lines.join('\n');
+  return text.length > after.length / 2 ? null : text;
+}
+
+const SUMMARY_REQUEST =`[系统请求，非用户消息] 这段对话较早的部分即将从你的上下文中移除。现在不要调用任何工具，只为接手的自己写一份工作记录（中文 Markdown，精炼，不超过 2500 字），包括：
 1. 目标与最新要求：用户改过主意的写最新的；用户明确不要的东西也写上。
 2. 已确认的事实：关键路径、配置位置、版本、端口、架构结论（例如哪些目录是挂载的、哪些文件是符号链接、什么工具不可用）。
 3. 已做的改动和当前状态。
@@ -169,6 +182,6 @@ const SUMMARY_REQUEST = `[系统请求，非用户消息] 这段对话较早的�
 只写工具结果里确认过的事，不要猜测，不要写凭据。上一份记录里仍然有效的内容要保留。`;
 
 module.exports = {
-  OMITTED, SUMMARY_REQUEST, isUserAuthored, history, advanceSlim, compactionPoint, memoryMessage,
+  OMITTED, SUMMARY_REQUEST, isUserAuthored, history, advanceSlim, compactionPoint, memoryMessage, overviewChanges,
   limits: { SLIM_HIGH, SLIM_KEEP, COMPACT_HIGH, COMPACT_KEEP },
 };

@@ -665,6 +665,8 @@ module.exports = {
   "用户补充要求（立即生效，后续操作要遵守）：\n": "The user added a requirement (effective now; follow it from here on):\n",
   "{0}（inspect overview）：{1}": "{0} (inspect overview): {1}",
   "[系统在继续前查看了现场，非用户消息]\n": "[The system checked the servers before continuing; not from the user]\n",
+  "无变化": "No change",
+  "与本对话上次查看的概览相比，只列出变化的行（+ 新出现，- 已消失）；需要完整内容时用 inspect overview": "Only the lines that changed since the last overview in this conversation (+ new, - gone); use inspect overview for the whole picture",
   "\n不要重复执行这一步，接着完成任务。": "\nDon't run this step again; carry on with the task.",
   "规划阶段不能使用这个工具": "This tool can't be used while planning",
   "没有名为 {0} 的工具": "No tool named {0}",

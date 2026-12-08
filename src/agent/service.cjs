@@ -915,7 +915,7 @@ class AgentService {
     const { task } = run;
     const name = id => run.resources.find(h => h.id === id)?.name || id;
     const tail = last ?? prompt.tail({
-      task, hosts: run.resources, roundsLeft: run.settings.maxRounds - streakOf(task).rounds,
+      task, roundsLeft: run.settings.maxRounds - streakOf(task).rounds,
       unverified: this.unverified(run).map(name),
       approvedPlan: task.approvedPlan,
       footprints: Object.entries(task.footprint || {})
@@ -924,7 +924,7 @@ class AgentService {
     });
     const memo = memory.memoryMessage(task, name);
     return [
-      { role: 'system', content: prompt.system(task.mode) },
+      { role: 'system', content: prompt.system(task.mode, prompt.standing({ task, hosts: run.resources })) },
       task.messages[0],
       ...(memo ? [memo] : []),
       ...memory.history(task),
@@ -985,11 +985,23 @@ class AgentService {
     const hosts = [...run.mustObserve].filter(id => task.hostIds.includes(id) && !unsettled.has(id));
     if (!hosts.length) return;
     const looks = await Promise.all(hosts.map(async hostId => {
-      const result = await this.callTool(run, 'inspect', JSON.stringify({ hostId, topic: 'overview' }), tools);
+      const result = await this.lookOver(run, hostId, tools);
       return tr('{0}（inspect overview）：{1}', run.resources.find(h => h.id === hostId)?.name || hostId, JSON.stringify(result));
     }));
     task.messages.push({ role: 'user', content: tr('[系统在继续前查看了现场，非用户消息]\n') + looks.join('\n') });
     this.store.save(task);
+  }
+
+  // The kernel's own read-only overview of a host. It always runs in full and counts as the
+  // observation; what the model is handed is only what changed since the last overview of that host
+  // in this conversation (by the model or the kernel), when that is much shorter.
+  async lookOver(run, hostId, tools) {
+    const before = run.task.overviews?.[hostId];
+    const result = await this.callTool(run, 'inspect', JSON.stringify({ hostId, topic: 'overview' }), tools);
+    const changes = result.status === 'completed' && result.output !== undefined ? memory.overviewChanges(before, result.output) : null;
+    if (changes === null) return result;
+    const { output, ...rest } = result;
+    return { ...rest, changes: changes || tr('无变化'), note: tr('与本对话上次查看的概览相比，只列出变化的行（+ 新出现，- 已消失）；需要完整内容时用 inspect overview') };
   }
 
   // The call the user allowed at the risk gate, exactly as held. A new run must look at the host
@@ -1001,7 +1013,7 @@ class AgentService {
     this.replays.delete(task.id);
     const parts = [];
     if (call.args.hostId && this.unverified(run).includes(call.args.hostId)) {
-      const looked = await this.callTool(run, 'inspect', JSON.stringify({ hostId: call.args.hostId, topic: 'overview' }), tools);
+      const looked = await this.lookOver(run, call.args.hostId, tools);
       parts.push('执行前核实现场（inspect overview）：' + JSON.stringify(looked));
     }
     const result = await this.callTool(run, call.name, JSON.stringify(call.args), tools);
@@ -1056,6 +1068,8 @@ class AgentService {
       run.notices = [];
     }
     result = redact.deep(result);
+    // The last overview of each host, as the model saw it (redacted), for lookOver.
+    if (name === 'inspect' && event.args.topic === 'overview' && result.status === 'completed' && typeof result.output === 'string') (task.overviews ||= {})[event.args.hostId] = result.output;
     event.result = result;
     event.finishedAt = now();
     if (!controller.signal.aborted) this.countFailure(run, name, event.args, result, event.status);
