@@ -1,7 +1,8 @@
 // The hosts the assistant can work on: the machine opsyn runs on (localhost, reached without SSH,
 // src/local-session.cjs) and the hosts in ~/.ssh/config (read at start and when the 主机 page
-// opens; opsyn never writes it). A server you ssh to that is not in the config is added for the
-// session as you go, with the config's defaults (Host * …) applied, as ssh does.
+// opens; the 主机 page adds, changes and removes hosts there, cli/ssh-config-edit.cjs). A server
+// you ssh to that is not in the config is added for the session as you go, with the config's
+// defaults (Host * …) applied, as ssh does.
 //
 // Sign-in is OpenSSH's (auth 'ssh': ssh-agent, IdentityFile, default keys; src/ssh.cjs); host keys
 // are checked against known_hosts (cli/known-hosts.cjs). No server password is kept.
@@ -49,6 +50,8 @@ function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh',
   };
 
   const hosts = {
+    home,
+    file: configFile,
     get,
     list: () => all().map(h => ({ ...h, hasPassword: false })),
     route: id => (id === 'localhost' ? [localhost] : connectionRoute(all(), id)),

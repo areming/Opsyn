@@ -123,14 +123,13 @@ function main(argv = process.argv.slice(2)) {
     return commands.run(c, line.replace(/^#\s*/, ''));
   }, pending);
   const assistant = createAssistant({ agent, events, shell, hostId: 'localhost', onCommand: fromReplyBox });
-  const target = createTarget({ hosts, config, shell, machine, system });
+  const target = createTarget({ hosts, shell, machine, system });
 
-  // The host "#" is about now, worded: "web1（10.0.0.5）· 跟随 shell". The pinned or followed host.
+  // The host "#" is about now (the one ssh'd to in the shell, else this machine), worded: "web1（10.0.0.5）".
   const hostNow = () => {
     const now = target.now();
     const host = now.host || hosts.get('localhost');
-    const how = target.following() ? t('跟随 shell') : t('已指定');
-    return { host, label: target.label(host) + ' · ' + how, safety: target.safety(host) };
+    return { host, label: target.label(host), safety: target.safety(host) };
   };
   const ctx = {
     agent, config, assistant, out, hosts, target,
@@ -232,7 +231,7 @@ function main(argv = process.argv.slice(2)) {
     if (exiting) return;
     exiting = true;
     try { process.stdin.setRawMode(false); } catch {}
-    out(leaveScreen() + '\x1b[?25h' + NEST(0));
+    try { out(leaveScreen() + '\x1b[?25h' + NEST(0)); } catch {}   // the terminal may be gone already
     try { agent.close(); } catch {}
     shell.close({ force: true });
     process.exit(code);
@@ -255,7 +254,20 @@ function main(argv = process.argv.slice(2)) {
     }
   };
   out(NEST(1));
-  process.on('exit', () => { if (!exiting) process.stdout.write(leaveScreen() + '\x1b[?25h' + NEST(0)); });
+  // However opsyn ends, the shell ends with it: a `script` left without opsyn keeps its bash alive
+  // and spins on the closed pipe. The terminal going away (SSH dropped) shows up as a write error
+  // first when something is drawing (the assistant's spinner), before the SIGHUP.
+  process.on('exit', () => {
+    if (!exiting) { try { process.stdout.write(leaveScreen() + '\x1b[?25h' + NEST(0)); } catch {} }
+    shell.close({ force: true });
+  });
+  for (const stream of [process.stdout, process.stdin]) stream.on('error', () => quit(0));
+  process.stdin.on('end', () => quit(0));
+  process.on('uncaughtException', error => {
+    try { process.stderr.write(`opsyn: ${error?.stack || error}\n`); } catch {}
+    shell.close({ force: true });
+    process.exit(1);
+  });
   // The theme first (auto asks the terminal for its background, which takes a moment), then the
   // home page; the shell starts behind it and its first prompt waits until you go there.
   const setting = config.get('theme') || 'auto';

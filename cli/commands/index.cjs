@@ -10,11 +10,12 @@ const { codes } = require('../style.cjs');
 const { Panel, sleep } = require('../panel.cjs');
 const { header, WIDTH } = require('../banner.cjs');
 
-// In the home page's order: grouped by what they are about (group()), 退出 last.
+// In the home page's order: grouped by what they are about (group()); 连接 (主机 first: opsyn is an
+// SSH tool first) right under 开始, 退出 last.
 const COMMANDS = [
-  require('./new.cjs'),
-  require('./model.cjs'),
   require('./host.cjs'),
+  require('./model.cjs'),
+  require('./new.cjs'),
   require('./status.cjs'),
   require('./config.cjs'),
   require('./help.cjs'),
@@ -41,10 +42,14 @@ function home(ctx, panel, { launch = false, intro = 'short' } = {}) {
     // On a short terminal the brand stays and the model / host lines go (they are under 状态 too).
     header: (width, frame) => header(ctx.info(), width, frame, { fields: (process.stdout.rows || 24) >= 26 }),
     keys: t('↑↓ 选择 · ↵ 打开 · 直接输入命令进入命令行'),
-    onType: text => { panel.result.typed = text; panel.close(); },
+    onType: text => { ctx.connect = null; panel.result.typed = text; panel.close(); },
+    onBack: () => { ctx.connect = null; panel.close(); },
     intro: launch ? writeOut(intro === 'long' ? 26 : 10) : null,
     items: () => [
-      { label: launch ? t('开始') : t('返回命令行'), hint: t('在你的 shell 里工作，# 问题 随时向助手提问'), run: () => panel.close() },
+      // After a host was chosen on 主机: 开始 connects to it (ctx.connect: { name, command }).
+      ctx.connect
+        ? { label: t('连接 {0}', ctx.connect.name), hint: t('在 shell 里执行 {0}', ctx.connect.command), run: () => { panel.result.typed = ctx.connect.command + '\r'; ctx.connect = null; panel.close(); } }
+        : { label: launch ? t('开始') : t('返回命令行'), hint: t('在你的 shell 里工作，# 问题 随时向助手提问'), run: () => panel.close() },
       ...COMMANDS.map((c, i) => ({
         label: c.title(),
         hint: c.hint(),
@@ -73,7 +78,7 @@ async function run(ctx, line = '') {
     page.message = { code: codes.warning, text: t('没有 /{0} 这个命令，请从上面选择。', name) };
     return panel.open(page);
   }
-  if (args.length && command.direct) { await command.direct(ctx, args.join(' ')); return {}; }   // "#/host web1"
+  if (args.length && command.direct) return (await command.direct(ctx, args.join(' '))) || {};   // "#/host web1"
   if (command.run) { await command.run(ctx, null); return {}; }
   return panel.open(command.view(ctx, panel));
 }

@@ -13,7 +13,8 @@
 //   onBack()             → what Esc does on it (instead of going back or closing)
 //   message ({ code, text }) shown under it.
 // An item is { label, value?, valueCode?, hint?, describe?, view?: () => page, run?: async panel => …,
-// focus?: () => … (called when it becomes the chosen one) }. A page with `describe` shows every
+// more?: () => page (opened by →, when ↵ does something else), focus?: () => … (called when it
+// becomes the chosen one) }. A page with `describe` shows every
 // item's hint beside it. Changes made in the panel are noted (panel.note) and stay on screen as a
 // line each when it closes.
 const { row } = require('../src/app/term-text.mjs');
@@ -109,6 +110,7 @@ class Panel {
     if (is('up', key, letters)) this.choose((view.index + items.length - 1) % items.length);
     else if (is('down', key, letters)) this.choose((view.index + 1) % items.length);
     else if (letters && /^[1-9]$/.test(key) && Number(key) <= items.length) { this.choose(Number(key) - 1); this.activate(items[view.index]); }
+    else if (items[view.index].more && ['\x1b[C', '\x1bOC'].includes(key)) this.push(items[view.index].more());
     else if (is('open', key, letters)) this.activate(items[view.index]);
   }
 

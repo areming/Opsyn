@@ -1,6 +1,5 @@
-// Which host "#" is about. By default it follows you: at opsyn's own bash prompt it is this machine;
-// inside `ssh web1` (typed in opsyn's shell) it is web1. The 主机 page can pin one host instead
-// (config "host": a host id; "follow" or unset to follow).
+// Which host "#" is about: it follows you. At opsyn's own bash prompt it is this machine; inside
+// `ssh web1` (typed in opsyn's shell, or run from the 主机 page) it is web1.
 //
 // Inside ssh, the "#" line is typed into the remote shell, which opsyn's bash integration cannot
 // see; so opsyn follows what you type there (the desktop terminal's way: src/app/terminal-ask.js)
@@ -15,13 +14,7 @@ const SAFETY = () => ({
   strict: t('严格 · 大多数改动执行前都需要你确认'),
 });
 
-function createTarget({ hosts, config, shell, machine, system }) {
-  const pinned = () => {
-    const id = config.get('host');
-    if (!id || id === 'follow') return null;
-    try { return hosts.get(id); } catch { return null; }
-  };
-
+function createTarget({ hosts, shell, machine, system }) {
   // The ssh session in front in opsyn's shell: { argv target, host (or null: cannot be resolved) }.
   function inSsh() {
     const target = sshTarget(foreground(shell.pid));
@@ -30,18 +23,13 @@ function createTarget({ hosts, config, shell, machine, system }) {
   }
 
   return {
-    pinned,
     inSsh,
-    following: () => !pinned(),
 
     // The host for a "#" line now: { host } or { error } (said to the user, nothing starts).
     now() {
-      const host = pinned();
-      if (host && !host.local && !knownHosts.known(host)) return { error: t('{0} 的主机密钥还没有记录。请先在命令行执行 ssh {1} 连接一次，按提示确认指纹后再试。', host.name, host.name) };
-      if (host) return { host };
       const ssh = inSsh();
       if (!ssh) return { host: hosts.get('localhost') };
-      if (!ssh.host) return { error: t('无法确定 {0} 对应的主机（使用了 -J 跳板参数）。请把它写进 ~/.ssh/config（ProxyJump），或在主页「主机」里指定。', ssh.target.host) };
+      if (!ssh.host) return { error: t('无法确定 {0} 对应的主机（使用了 -J 跳板参数）。请把它写进 ~/.ssh/config（ProxyJump）后用 ssh 名称 连接。', ssh.target.host) };
       if (!knownHosts.known(ssh.host)) return { error: t('{0} 的主机密钥不在 known_hosts 中（可能设置了 StrictHostKeyChecking=no 或使用了其他 known_hosts 文件），opsyn 无法核对，暂不连接。', ssh.host.name) };
       return { host: ssh.host };
     },

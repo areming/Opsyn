@@ -1,49 +1,152 @@
-// 主机: which host "#" is about. 跟随 shell (the default): this machine at opsyn's own prompt, the
-// server you ssh'd to inside it. Or one host, pinned: this machine or a host from ~/.ssh/config.
-// "#/host web1" pins web1 straight away; "#/host follow" (or 跟随) goes back to following.
+// 主机: the servers in ~/.ssh/config, to connect to and to manage. ↵ on a host goes back to the home
+// page with 开始 turned into "连接 web1": one more ↵ and opsyn's shell runs `ssh web1`; from then on
+// "#" asks web1 (cli/target.cjs follows the ssh session). → on a host: edit, set up key sign-in,
+// delete. 添加主机… writes a new "Host" block, and can set up key sign-in on the way (ssh-copy-id:
+// the server's password is asked once, by ssh itself; opsyn keeps none).
+//
+// "#/host web1" connects straight away (the command goes to the shell).
+const fs = require('node:fs');
+const path = require('node:path');
 const { t } = require('../i18n.cjs');
 const { codes, style } = require('../style.cjs');
-const knownHosts = require('../known-hosts.cjs');
+const prompt = require('../prompt.cjs');
+const edit = require('../ssh-config-edit.cjs');
 
-const FOLLOW = ['follow', '跟随'];
+const shortAddress = host => `${host.username ? host.username + '@' : ''}${host.address}${Number(host.port) && Number(host.port) !== 22 ? ':' + host.port : ''}`;
 
-function choose(ctx, id, panel) {
-  const before = ctx.config.get('host') || 'follow';
-  ctx.config.set('host', id);
-  if (before === id) return '';
-  const text = id === 'follow' ? t('# 改为跟随 shell') : t('# 改为固定问 {0}', ctx.target.label(ctx.hosts.get(id)));
-  panel?.note(text);
-  return text;
+// ssh-copy-id needs a key to copy: one in ssh-agent or ~/.ssh/id_*.pub; else one is made (ed25519).
+function hasKey(home, env = process.env) {
+  if (env.SSH_AUTH_SOCK) return true;
+  try { return fs.readdirSync(path.join(home, '.ssh')).some(f => /^id_[\w-]+\.pub$/.test(f)); } catch { return false; }
+}
+const commandFor = (ctx, name, { setup = false } = {}) => (setup
+  ? (hasKey(ctx.hosts.home) ? '' : "ssh-keygen -q -t ed25519 -N '' -f ~/.ssh/id_ed25519 && ") + `ssh-copy-id ${name} && ssh ${name}`
+  : `ssh ${name}`);
+
+// Back to the home page, focused on 开始, which now connects (ctx.connect). Inside an ssh session the
+// command would run on that server, so it is refused there.
+function connect(ctx, panel, host, options = {}) {
+  const now = ctx.target.inSsh();
+  if (now) {
+    if (now.host?.name === host?.name) { panel.replace(home(ctx, panel)); return; }
+    panel.view.message = { code: codes.warning, text: t('当前在 {0} 上。先在命令行输入 exit 回到本机，再连接其他主机。', now.target.host) };
+    return;
+  }
+  ctx.connect = host?.local ? null : { name: host.name, command: commandFor(ctx, host.name, options) };
+  panel.replace(home(ctx, panel));
+}
+const home = (ctx, panel) => require('./index.cjs').home(ctx, panel, { launch: true, intro: null });
+
+// Asks for the address and the name (edit: starting from host's). → { name, address, user, port } or null.
+async function details(ctx, host = null) {
+  const keys = ctx.keys;
+  let parsed = null;
+  while (!parsed) {
+    const text = await prompt.input(keys, {
+      label: t('地址'), hint: t('用户名@地址，端口不是 22 时加 :端口，例如 root@203.0.113.5:2222'),
+      initial: host ? shortAddress(host) : '',
+    });
+    if (text === null || text === '') return null;
+    parsed = edit.parseAddress(text);
+    if (!parsed) ctx.out(style.warning('  ' + t('无法识别这个地址，请按 用户名@地址:端口 的格式输入。')) + '\r\n');
+  }
+  const taken = name => ctx.hosts.configured().some(h => h.name.toLowerCase() === name.toLowerCase() && h.name !== host?.name);
+  for (;;) {
+    const name = await prompt.input(keys, {
+      label: t('名称'), hint: t('之后在命令行用 ssh 名称 连接'),
+      initial: host ? host.name : edit.suggestName(parsed.address),
+    });
+    if (name === null || name === '') return null;
+    if (!edit.NAME.test(name)) ctx.out(style.warning('  ' + t('名称只能包含字母、数字、点、横线和下划线。')) + '\r\n');
+    else if (taken(name)) ctx.out(style.warning('  ' + t('已经有名为 {0} 的主机。', name)) + '\r\n');
+    else return { name, ...parsed };
+  }
+}
+
+function save(ctx, change) {
+  const file = ctx.hosts.file;
+  const text = change(edit.readConfig(file));
+  if (text === null) throw new Error(t('~/.ssh/config 里找不到这台主机自己的 Host 段（可能与其他主机共用，或来自 Include 的文件），请直接编辑该文件。'));
+  edit.writeConfig(file, text);
+  ctx.hosts.reload();
+}
+
+async function add(ctx, panel) {
+  const host = await panel.ask(async () => {
+    const value = await details(ctx);
+    if (!value) return null;
+    const how = await prompt.choose(ctx.keys, {
+      title: t('登录方式'),
+      options: [
+        { label: t('配置密钥登录（推荐）'), hint: t('连接时输入一次服务器密码，之后免密；opsyn 不保存密码') },
+        { label: t('已经可以用密钥登录') },
+      ],
+    });
+    if (how === null) return null;
+    return { ...value, setup: how === 0 };
+  });
+  if (!host) return;
+  save(ctx, text => edit.addHost(text, host));
+  panel.note(t('已添加 {0}（{1}），写入 ~/.ssh/config', host.name, shortAddress({ username: host.user, ...host })));
+  connect(ctx, panel, { name: host.name }, { setup: host.setup });
+}
+
+function manage(ctx, panel, host) {
+  const own = () => edit.editable(edit.readConfig(ctx.hosts.file), host.name);
+  return {
+    title: host.name,
+    items: () => [
+      { label: t('连接'), hint: t('回到主页，按 ↵ 在 shell 里执行 ssh {0}', host.name), run: () => connect(ctx, panel, host) },
+      { label: t('配置密钥登录'), hint: t('用 ssh-copy-id 装上本机公钥：输入一次服务器密码，之后免密'), run: () => connect(ctx, panel, host, { setup: true }) },
+      {
+        label: t('编辑'), hint: own() ? shortAddress(host) : t('与其他主机共用设置，请直接编辑 ~/.ssh/config'),
+        run: async () => {
+          if (!own()) throw new Error(t('~/.ssh/config 里找不到这台主机自己的 Host 段（可能与其他主机共用，或来自 Include 的文件），请直接编辑该文件。'));
+          const value = await panel.ask(() => details(ctx, host));
+          if (!value) return;
+          save(ctx, text => edit.updateHost(text, host.name, value));
+          panel.note(t('已修改 {0}', value.name));
+          panel.back();   // to the list, which shows the change
+        },
+      },
+      {
+        label: t('删除'), hint: t('从 ~/.ssh/config 删除这台主机'),
+        run: async () => {
+          if (!own()) throw new Error(t('~/.ssh/config 里找不到这台主机自己的 Host 段（可能与其他主机共用，或来自 Include 的文件），请直接编辑该文件。'));
+          const sure = await panel.ask(() => prompt.choose(ctx.keys, { title: t('删除 {0}？', host.name), options: [{ label: t('删除主机') }, { label: t('取消') }], index: 1 }));
+          if (sure !== 0) return;
+          save(ctx, text => edit.removeHost(text, host.name));
+          panel.note(t('已删除 {0}', host.name));
+          panel.back();
+        },
+      },
+    ],
+  };
 }
 
 function view(ctx, panel) {
   ctx.hosts.reload();
-  const page = {
+  return {
     title: t('主机'),
+    keys: t('↑↓ 选择 · ↵ 连接 · → 编辑或删除 · Esc 返回'),
     items: () => {
-      const current = ctx.config.get('host') || 'follow';
-      const mark = id => (current === id ? '✔' : '');
-      const pick = id => () => { choose(ctx, id, panel); panel.back(); };
+      const here = ctx.target.inSsh()?.host?.name;
       const local = ctx.hosts.get('localhost');
       const configured = ctx.hosts.configured();
       return [
-        { label: t('跟随 shell'), value: mark('follow'), valueCode: codes.accent, hint: t('在本机提示符下问这台机器；用 ssh 登上其他服务器后，问那台服务器'), run: pick('follow') },
-        { label: ctx.target.label(local), value: mark('localhost'), valueCode: codes.accent, hint: t('运行 opsyn 的这台机器 · 谨慎'), run: pick('localhost') },
-        ...configured.map(host => {
-          const recorded = knownHosts.known(host);
-          return {
-            label: host.name,
-            value: current === host.id ? '✔' : recorded ? '' : t('未记录主机密钥'),
-            valueCode: current === host.id ? codes.accent : codes.warning,
-            hint: `${host.username}@${host.address}${Number(host.port) !== 22 ? ':' + host.port : ''}` + (recorded ? '' : ' · ' + t('先在命令行 ssh {0} 连接一次', host.name)),
-            run: pick(host.id),
-          };
-        }),
+        { label: ctx.target.label(local), value: here ? '' : t('当前'), valueCode: codes.accent, hint: t('运行 opsyn 的这台机器'), run: () => connect(ctx, panel, local) },
+        ...configured.map(host => ({
+          label: host.name,
+          value: here === host.name ? t('已连接') : shortAddress(host),
+          valueCode: here === host.name ? codes.accent : codes.muted,
+          hint: t('↵ 连接 · → 编辑、配置密钥登录或删除'),
+          run: () => connect(ctx, panel, host),
+          more: () => manage(ctx, panel, host),
+        })),
+        { label: t('添加主机…'), gap: true, hint: t('写进 ~/.ssh/config，可顺手配置密钥登录'), run: () => add(ctx, panel) },
       ];
     },
   };
-  if (!ctx.hosts.configured().length) page.message = { code: codes.hint, text: t('~/.ssh/config 里还没有主机。写进去的主机会列在这里；没写的服务器，ssh 登上去后 # 也会跟过去。') };
-  return page;
 }
 
 module.exports = {
@@ -51,15 +154,16 @@ module.exports = {
   group: () => t('连接'),
   aliases: ['hosts'],
   title: () => t('主机'),
-  hint: () => t('# 问哪台机器：跟随 shell，或固定一台'),
+  hint: () => t('连接、添加和管理服务器'),
   view,
-  // "#/host web1": pin web1 (a host from ~/.ssh/config, by name); "#/host follow": follow again.
+  commandFor,
+  // "#/host web1": connect to web1 now (the command is typed into the shell).
   direct(ctx, name) {
     ctx.hosts.reload();
-    if (FOLLOW.includes(name)) { ctx.out(style.hint('  ⎿ ' + (choose(ctx, 'follow') || t('# 已在跟随 shell'))) + '\r\n'); return; }
-    const host = ctx.hosts.configured().find(h => h.name.toLowerCase() === name.toLowerCase())
-      || (['localhost', ctx.target.label(ctx.hosts.get('localhost')).split('（')[0]].includes(name) ? ctx.hosts.get('localhost') : null);
-    if (!host) { ctx.out(style.warning('  ' + t('~/.ssh/config 里没有名为 {0} 的主机。', name)) + '\r\n'); return; }
-    ctx.out(style.hint('  ⎿ ' + (choose(ctx, host.id) || t('# 已经固定问 {0}', ctx.target.label(host)))) + '\r\n');
+    const host = ctx.hosts.configured().find(h => h.name.toLowerCase() === name.toLowerCase());
+    if (!host) { ctx.out(style.warning('  ' + t('~/.ssh/config 里没有名为 {0} 的主机。可以在主页「主机」里添加。', name)) + '\r\n'); return null; }
+    const now = ctx.target.inSsh();
+    if (now) { ctx.out(style.warning('  ' + t('当前在 {0} 上。先在命令行输入 exit 回到本机，再连接其他主机。', now.target.host)) + '\r\n'); return null; }
+    return { typed: commandFor(ctx, host.name) + '\r' };
   },
 };
