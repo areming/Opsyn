@@ -374,8 +374,10 @@ class Session {
       }
       case 'notice':
         return sgr('33', '! ') + dim(event.content) + '\r\n';
+      case 'recovery':   // the terminal edition says how to undo (app.texts); the desktop shows it on the assistant page
+        return this.app.texts?.recovery ? dim(this.app.texts.recovery(event.count || task?.recovery?.count || 0)) + '\r\n' : '';
       default:
-        return '';   // user / answer / approval / question / recovery: shown by the prompts here
+        return '';   // user / answer / approval / question: shown by the prompts here
     }
   }
 
@@ -392,7 +394,7 @@ class Session {
       else if (r.exitCode) shown.push(row(width, ['33', tr('    退出码 {0}', r.exitCode)]));
       return shown.join('\r\n') + '\r\n';
     }
-    if (event.name === 'write_file') return row(width, ['2', tr('  ⎿ 已写入，可在助手页撤销')]) + '\r\n';
+    if (event.name === 'write_file') return row(width, ['2', this.app.texts?.written || tr('  ⎿ 已写入，可在助手页撤销')]) + '\r\n';
     return '';
   }
 

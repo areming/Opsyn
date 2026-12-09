@@ -166,6 +166,7 @@ class Panel {
   keyHint(view) {
     if (view.keys) return view.keys;
     if (view.lines) return t('↑↓ 滚动 · Esc 返回');
+    if (!view.items().length) return this.stack.length === 1 ? t('Esc 关闭') : t('Esc 返回');   // a message only
     return this.stack.length === 1 ? t('↑↓ 选择 · ↵ 打开 · Esc 关闭') : t('↑↓ 选择 · ↵ 打开 · Esc 返回');
   }
 

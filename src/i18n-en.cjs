@@ -51,6 +51,7 @@ module.exports = {
   "{0} 的私钥需要在 Opsyn 里重新选择": "The private key for {0} needs to be chosen again in Opsyn",
   "{0} 还没保存密码：请用户在 Opsyn 里填写密码并连接一次": "{0} has no saved password yet: ask the user to enter it in Opsyn and connect once",
   "{0} 还没确认过服务器指纹：请用户在 Opsyn 里连接一次": "The server fingerprint of {0} hasn't been confirmed yet: ask the user to connect once in Opsyn",
+  "{0} 的主机密钥还没有记录：请用户先在命令行执行 ssh {0} 连接一次": "The host key of {0} is not recorded yet: ask the user to connect once with ssh {0} at the prompt",
   "{0} 应为 1–20 个主机名称或 id（见 list_hosts）": "{0} must be 1–20 host names or ids (see list_hosts)",
   "有 {0} 台主机都叫“{1}”，请用 id": "{0} hosts are named “{1}”; use the id",
   "没有叫“{0}”的主机（见 list_hosts，或用 add_host 添加）": "No host named “{0}” (see list_hosts, or add it with add_host)",

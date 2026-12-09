@@ -289,6 +289,13 @@ class Delegation {
     let route;
     try { route = this.hosts.route(host.id); } catch (error) { return error.message; }
     for (const hop of route) {
+      // The terminal edition: the machine it runs on (no SSH), and hosts signing in the OpenSSH way
+      // (ssh-agent / key files, nothing typed), whose host key must be in known_hosts.
+      if (hop.auth === 'local') continue;
+      if (hop.auth === 'ssh') {
+        if (!this.hosts.known(hop)) return tr('{0} 的主机密钥还没有记录：请用户先在命令行执行 ssh {0} 连接一次', hop.name);
+        continue;
+      }
       if (hop.auth === 'key' && (hop.needsKeyFile || !hop.keyPath || hop.keyPath === '__OPSYN_KEY_REQUIRED__')) return tr('{0} 的私钥需要在 Opsyn 里重新选择', hop.name);
       if (hop.auth !== 'key' && !hop.hasPassword) return tr('{0} 还没保存密码：请用户在 Opsyn 里填写密码并连接一次', hop.name);
       if (!this.hosts.known(hop)) return tr('{0} 还没确认过服务器指纹：请用户在 Opsyn 里连接一次', hop.name);

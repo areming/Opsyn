@@ -11,6 +11,8 @@ const { t } = require('../i18n.cjs');
 const { codes, style } = require('../style.cjs');
 const prompt = require('../prompt.cjs');
 const edit = require('../ssh-config-edit.cjs');
+const { SAFETY } = require('../target.cjs');
+const { LEVELS } = require('../hosts.cjs');
 
 const shortAddress = host => `${host.username ? host.username + '@' : ''}${host.address}${Number(host.port) && Number(host.port) !== 22 ? ':' + host.port : ''}`;
 
@@ -91,6 +93,26 @@ async function add(ctx, panel) {
   connect(ctx, panel, { name: host.name }, { setup: host.setup });
 }
 
+// 安全级别: how much waits for the person on this host (src/agent/risk.cjs). Kept in opsyn's
+// settings; the assistant reads it at every step, also in a conversation already running.
+const levelName = level => SAFETY()[level].split(' · ')[0];
+function levelItem(ctx, panel, host) {
+  const current = () => ctx.hosts.get(host.id).securityLevel || 'standard';
+  return {
+    label: t('安全级别'), value: levelName(current()), hint: SAFETY()[current()],
+    view: () => ({
+      title: t('安全级别'),
+      items: () => LEVELS.map(level => ({
+        label: levelName(level), value: current() === level ? '✔' : '', valueCode: codes.accent, hint: SAFETY()[level].split(' · ')[1],
+        run: () => {
+          if (current() !== level) { ctx.hosts.setLevel(host.id, level); panel.note(t('{0} 的安全级别改为「{1}」', host.name, levelName(level))); }
+          panel.back();
+        },
+      })),
+    }),
+  };
+}
+
 function manage(ctx, panel, host) {
   const own = () => edit.editable(edit.readConfig(ctx.hosts.file), host.name);
   return {
@@ -98,6 +120,7 @@ function manage(ctx, panel, host) {
     items: () => [
       { label: t('连接'), hint: t('回到主页，按 ↵ 在 shell 里执行 ssh {0}', host.name), run: () => connect(ctx, panel, host) },
       { label: t('配置密钥登录'), hint: t('用 ssh-copy-id 装上本机公钥：输入一次服务器密码，之后免密'), run: () => connect(ctx, panel, host, { setup: true }) },
+      levelItem(ctx, panel, host),
       {
         label: t('编辑'), hint: own() ? shortAddress(host) : t('与其他主机共用设置，请直接编辑 ~/.ssh/config'),
         run: async () => {
@@ -128,18 +151,18 @@ function view(ctx, panel) {
   ctx.hosts.reload();
   return {
     title: t('主机'),
-    keys: t('↑↓ 选择 · ↵ 连接 · → 编辑或删除 · Esc 返回'),
+    keys: t('↑↓ 选择 · ↵ 连接 · → 安全级别、编辑或删除 · Esc 返回'),
     items: () => {
       const here = ctx.target.inSsh()?.host?.name;
       const local = ctx.hosts.get('localhost');
       const configured = ctx.hosts.configured();
       return [
-        { label: ctx.target.label(local), value: here ? '' : t('当前'), valueCode: codes.accent, hint: t('运行 opsyn 的这台机器'), run: () => connect(ctx, panel, local) },
+        { label: ctx.target.label(local), value: here ? '' : t('当前'), valueCode: codes.accent, hint: t('运行 opsyn 的这台机器'), run: () => connect(ctx, panel, local), more: () => ({ title: ctx.target.label(local), items: () => [levelItem(ctx, panel, local)] }) },
         ...configured.map(host => ({
           label: host.name,
           value: here === host.name ? t('已连接') : shortAddress(host),
           valueCode: here === host.name ? codes.accent : codes.muted,
-          hint: t('↵ 连接 · → 编辑、配置密钥登录或删除'),
+          hint: t('↵ 连接 · → 安全级别、编辑、配置密钥登录或删除'),
           run: () => connect(ctx, panel, host),
           more: () => manage(ctx, panel, host),
         })),

@@ -26,7 +26,7 @@ function rows(ctx) {
     [t('备用模型'), [['', fallback ? fallback.name : t('无')]]],
     [t('主机'), [['', s.host]]],
     [t('安全级别'), [['', s.safety || '']]],
-    ['MCP', [[codes.hint, t('测试版暂未包含')]]],
+    ['MCP', (([word, code]) => [[code, word]])(require('./mcp.cjs').state(ctx))],
     [t('当前对话'), u ? [['', t('{0} 次模型调用 · {1} tokens（缓存 {2}%）', u.calls, u.tokens, u.cached)]] : [[codes.hint, t('还没有')]]],
   ];
 }

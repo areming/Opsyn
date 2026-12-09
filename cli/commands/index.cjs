@@ -15,7 +15,11 @@ const { header, WIDTH } = require('../banner.cjs');
 const COMMANDS = [
   require('./host.cjs'),
   require('./model.cjs'),
+  require('./mcp.cjs'),
   require('./new.cjs'),
+  require('./conversations.cjs'),
+  require('./undo.cjs'),
+  require('./clean.cjs'),
   require('./status.cjs'),
   require('./config.cjs'),
   require('./help.cjs'),

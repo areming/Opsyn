@@ -23,6 +23,8 @@ const USAGE = () => [
   '',
   t('用法：opsyn            进入 Opsyn（你的 shell 加上助手）'),
   t('      opsyn --version  显示版本'),
+  t('      opsyn -p "问题" [--host 名称]  只问一次，回答打印到标准输出（适合脚本）'),
+  t('      opsyn mcp serve  只提供 MCP（不进主界面，可放在 tmux 或 systemd 用户服务里）'),
   '',
   t('进入后：开始 进入命令行，命令照常执行；# 问题 向助手提问；单独输入 # 回到主页。'),
 ].join('\n');
@@ -48,6 +50,47 @@ function screenMemory() {
   };
 }
 
+// `opsyn mcp serve`: only the MCP service, no shell and no screen (for tmux or a systemd user unit
+// the person sets up). It serves whether or not MCP is turned on in the settings, and does not turn
+// it on. Ends on Ctrl+C / SIGTERM.
+function serveMcp(args, dir) {
+  if (args[0] !== 'serve') { process.stderr.write(t('用法：opsyn mcp serve') + '\n'); process.exitCode = 2; return; }
+  const { AgentService } = require('../src/agent/service.cjs');
+  const { createHosts } = require('./hosts.cjs');
+  const { vault } = require('./vault.cjs');
+  const { verifyHost } = require('./target.cjs');
+  const { createMcp } = require('./mcp.cjs');
+  const hosts = createHosts({ config: require('./config.cjs').createConfig(dir) });
+  let mcp = null, said = '';
+  const agent = new AgentService({ directory: dir, vault, hosts, verify: verifyHost, notify: () => mcp?.changed() });
+  const say = () => {
+    const m = mcp.info();
+    const text = m.serving ? t('MCP 已在 {0} 提供。接入 Claude Code：{1}', `127.0.0.1:${m.port}`, m.commands[0].command)
+      : m.other ? t('端口 {0} 由另一个 Opsyn 提供，它退出后由这里接管。', m.port)
+      : t('未能监听端口 {0}：{1}，稍后重试。', m.port, m.error || '');
+    if (text !== said) { said = text; process.stdout.write(text + '\n'); }
+  };
+  mcp = createMcp({ dir, agent, hosts, verify: verifyHost, vault, always: true, onChange: () => mcp && say() });
+  const stop = async () => { await mcp.close(); agent.close(); process.exit(0); };
+  for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, stop);
+  mcp.start();
+}
+
+// `opsyn -p "问题" [--host 名称]` (cli/print.cjs): the answer on standard output, no screen.
+function printOnce(argv, dir) {
+  const { AgentService } = require('../src/agent/service.cjs');
+  const { createHosts } = require('./hosts.cjs');
+  const { vault } = require('./vault.cjs');
+  const { verifyHost } = require('./target.cjs');
+  const hosts = createHosts({ config: require('./config.cjs').createConfig(dir) });
+  const agent = new AgentService({ directory: dir, vault, hosts, verify: verifyHost, notify: () => {} });
+  const stop = () => { agent.close(); process.exit(130); };
+  process.on('SIGINT', stop);
+  require('./print.cjs').runOnce({ argv, agent, hosts })
+    .catch(error => { process.stderr.write((error?.message || String(error)) + '\n'); return 1; })
+    .then(code => { agent.close(); process.exit(code); });
+}
+
 function main(argv = process.argv.slice(2)) {
   if (argv.includes('--version') || argv.includes('-v')) { process.stdout.write(VERSION + '\n'); return; }
   const dir = paths.ensurePrivate(paths.configDir());
@@ -56,6 +99,8 @@ function main(argv = process.argv.slice(2)) {
   setLanguage(language === 'zh' || language === 'en' ? language : systemLanguage());
   if (argv.includes('--help') || argv.includes('-h')) { process.stdout.write(USAGE() + '\n'); return; }
   if (process.platform !== 'linux' && !process.env.OPSYN_ANY_PLATFORM) { process.stderr.write(t('Opsyn 终端版目前只支持 Linux。') + '\n'); process.exitCode = 1; return; }
+  if (argv[0] === 'mcp') return serveMcp(argv.slice(1), dir);
+  if (argv.some(a => a === '-p' || a === '--print' || a.startsWith('--print='))) return printOnce(argv, dir);
   // The shell inside opsyn has OPSYN=1: a second opsyn there would only stack one inside the other.
   if (process.env.OPSYN === '1') { process.stderr.write(t('当前已在 opsyn 中运行。输入 # 并回车可回到主页，输入 #/exit 退出 opsyn。') + '\n'); process.exitCode = 1; return; }
   if (!process.stdin.isTTY || !process.stdout.isTTY) { process.stderr.write(t('opsyn 需要在终端里运行。') + '\n'); process.exitCode = 1; return; }
@@ -77,12 +122,15 @@ function main(argv = process.argv.slice(2)) {
   const { codes } = require('./style.cjs');
 
   const events = new EventEmitter();
-  const hosts = createHosts();
+  const hosts = createHosts({ config });
   const { createTarget, verifyHost } = require('./target.cjs');
   const { trackLine } = require('../src/app/terminal-ask.js');
   const { questionOnScreen } = require('../src/app/term-text.mjs');
   // Host keys are checked against known_hosts (cli/target.cjs verifyHost); never taken on trust.
-  const agent = new AgentService({ directory: dir, vault, hosts, verify: verifyHost, notify: message => events.emit(message.type, message) });
+  let mcp = null;
+  const agent = new AgentService({ directory: dir, vault, hosts, verify: verifyHost, notify: message => { events.emit(message.type, message); mcp?.changed(); } });
+  // MCP (cli/mcp.cjs): served while this opsyn runs, once turned on.
+  mcp = require('./mcp.cjs').createMcp({ dir, agent, hosts, verify: verifyHost, vault });
   const machine = require('node:os').hostname();
   const system = require('./hosts.cjs').systemName();
   const screen = screenMemory();
@@ -132,7 +180,8 @@ function main(argv = process.argv.slice(2)) {
     return { host, label: target.label(host), safety: target.safety(host) };
   };
   const ctx = {
-    agent, config, assistant, out, hosts, target,
+    agent, config, assistant, out, hosts, target, mcp,
+    context: () => screen.recent(),   // what is on the screen, for the assistant
     keys: { next: handler => { keyHandler = handler; } },
     status: () => {
       const now = hostNow();
@@ -183,6 +232,7 @@ function main(argv = process.argv.slice(2)) {
         out(bytes);
       }
       if (result?.typed) shell.write(result.typed);   // typed on the home page: it goes on to the shell
+      if (result?.after) result.after();   // work for the assistant (#/clean), once the shell has the screen again
     }
   }
 
@@ -278,6 +328,7 @@ function main(argv = process.argv.slice(2)) {
     process.stdout.on('resize', () => shell.resize());
     for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => quit(0));
     shell.start();
+    mcp.start();   // if turned on; quietly waits for the port if another opsyn has it
     withScreen(async c => {
       const result = await commands.launch(c);
       out(compact(c.info(), process.stdout.columns || 80) + '\r\n');

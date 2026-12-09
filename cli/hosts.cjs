@@ -28,17 +28,23 @@ const fromConfig = entry => ({
   auth: 'ssh', group: '', color: '', securityLevel: 'standard', operatingSystem: null,
 });
 
-function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh', 'config') } = {}) {
+// config: opsyn's settings, where each host's chosen security level is kept ("levels": { id: level });
+// without one a host keeps its default.
+const LEVELS = ['standard', 'careful', 'strict'];
+function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh', 'config'), config = null } = {}) {
+  const chosen = () => config?.get('levels') || {};
+  const withLevel = host => { const level = chosen()[host.id]; if (LEVELS.includes(level)) host.securityLevel = level; return host; };
   const localhost = {
     id: 'localhost', name: 'localhost', address: '127.0.0.1', port: 0, username: os.userInfo().username,
     auth: 'local', group: '', tags: '', color: '', keyPath: '', jumpHostId: '',
     [LOCAL]: true, local: true, securityLevel: 'careful', operatingSystem: { name: systemName() },
   };
+  withLevel(localhost);
   let configured = [];   // from ~/.ssh/config
   const added = [];      // servers you went to that the config does not name
   const configText = () => { try { return fs.readFileSync(configFile, 'utf8'); } catch { return ''; } };
   const parse = (extra = '') => {
-    try { return parseSshConfig(configText() + extra, { homeDir: home, file: configFile }).hosts.map(fromConfig); }
+    try { return parseSshConfig(configText() + extra, { homeDir: home, file: configFile }).hosts.map(fromConfig).map(withLevel); }
     catch { return []; }
   };
 
@@ -58,6 +64,14 @@ function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh',
     password: () => '',
     configured: () => configured,
     reload() { configured = parse(); },
+    // A host's security level, kept in opsyn's settings; the kernel reads it at every step.
+    setLevel(id, level) {
+      if (!LEVELS.includes(level)) throw new Error(`bad level ${level}`);
+      const host = get(id);
+      config?.set('levels', { ...chosen(), [id]: level });
+      host.securityLevel = level;
+      return host;
+    },
 
     // The host for `ssh [user@]name [-p port]` typed in the shell: the config's entry for name (as
     // ssh would resolve it, Host * defaults included), with user and port from the command line.
@@ -71,6 +85,7 @@ function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh',
       if (existing) return existing;
       host.name = user || port ? `${host.username}@${name}${port ? ':' + port : ''}` : name;
       host.id = all().some(h => h.id === host.name) ? `ssh:${host.username}@${name}:${host.port}` : host.name;   // the name, as for config hosts
+      withLevel(host);
       added.push(host);
       return host;
     },
@@ -79,4 +94,4 @@ function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh',
   return hosts;
 }
 
-module.exports = { createHosts, systemName };
+module.exports = { createHosts, systemName, LEVELS };
