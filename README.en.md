@@ -36,6 +36,22 @@ The full overview and a product demo are at **[www.opsyn.online](https://www.ops
    - Or open the assistant page, pick hosts and describe the job: it inspects first, proposes a plan, then runs it and verifies each goal.
    - Deleting data, restarting services or touching the firewall stops first and shows the exact command. Edited files can be undone; say "clean up" to remove temporary files the work left behind.
 
+## Linux terminal edition
+
+Opsyn in a Linux terminal, on a server or a desktop: your own bash works as usual, and `#` plus a sentence asks the assistant. Hosts are the ones in `~/.ssh/config`; host keys are trusted only from `known_hosts`.
+
+```sh
+curl -fsSL https://opsyn.online/install.sh | sh
+opsyn
+```
+
+It installs one file, `opsyn` (Linux x86_64, no Node needed), and changes no shell configuration and installs no system service. You can also download `opsyn-linux-x64.gz` and its `.sha256` from [Releases](https://github.com/areming/Opsyn/releases/latest) and run `sh install.sh`.
+
+- The first run sets up a model. Then choose Start on the home page to reach the command line and ask, for example, `# the disk is nearly full`; `#` on its own returns to the home page.
+- After `ssh web1` inside opsyn, `#` asks about web1. The Hosts page connects, adds (written to `~/.ssh/config`, with key login set up if you like), edits and deletes hosts, and sets a safety level per host.
+- `#/undo` puts changed files back, `#/resume` continues an earlier conversation, `#/clean` removes what the work left behind, and `#/mcp` lets Claude Code and other agents connect.
+- In scripts: `journalctl -u nginx | opsyn -p "why does it fail to start"` prints the answer on standard output; steps that need your approval are never decided there.
+
 ## Connect Claude Code and other agents
 
 Turn on Settings → MCP, copy the link, then:

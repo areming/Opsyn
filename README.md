@@ -36,6 +36,22 @@ Opsyn 是一个 SSH 终端和文件客户端，带一个守规矩的服务器助
    - 或者到助手页，选好主机，说出要做的事：它先看现场、给出方案，确认后执行并逐项验证。
    - 删数据、重启服务、改防火墙这类操作会停下来给出确切命令，你允许了才执行；改过的文件可以撤销，说一句"清理"删掉过程中留下的临时文件。
 
+## Linux 终端版
+
+在 Linux 服务器或桌面的终端里用 Opsyn：你自己的 bash 照常用，`#` 加一句话问助手。主机就是 `~/.ssh/config` 里的那些，指纹只认 `known_hosts`。
+
+```sh
+curl -fsSL https://opsyn.online/install.sh | sh
+opsyn
+```
+
+只装一个文件 `opsyn`（Linux x86_64，不需要 Node），不改 shell 配置、不装系统服务；也可以从 [Releases](https://github.com/areming/Opsyn/releases/latest) 下载 `opsyn-linux-x64.gz` 和 `.sha256` 后执行 `sh install.sh`。
+
+- 第一次运行先配置模型，之后主页选「开始」进入命令行，`# 磁盘快满了` 这样提问；单独输入 `#` 回到主页。
+- 在 opsyn 里 `ssh web1` 之后，`#` 问的就是 web1。主机页可以连接、添加（写进 `~/.ssh/config`，可顺手配置密钥登录）、编辑、删除，并按主机设安全级别。
+- `#/undo` 撤销文件改动，`#/resume` 接着以前的对话，`#/clean` 清理工作留下的临时文件，`#/mcp` 让 Claude Code 等智能体接入。
+- 脚本里用：`journalctl -u nginx | opsyn -p "为什么启动失败"`，回答打印到标准输出；需要你确认的操作不会在这里代你决定。
+
 ## 接入 Claude Code 等智能体
 
 在 设置 → MCP 打开开关、复制链接，然后：

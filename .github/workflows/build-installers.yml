@@ -38,6 +38,27 @@ jobs:
             release/*/latest.yml
           if-no-files-found: error
 
+  # The terminal edition (cli/): one Linux x64 executable with Node built in, gzipped, plus its
+  # sha256 — the files cli/install.sh downloads from the release page.
+  linux-cli:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.13.0
+          cache: npm
+      - run: npm ci
+      - run: node scripts/build-cli.cjs --sea "$(command -v node)"
+      - run: ./release/cli/opsyn --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opsyn-linux-cli
+          path: |
+            release/cli/opsyn-linux-x64.gz
+            release/cli/opsyn-linux-x64.gz.sha256
+          if-no-files-found: error
+
   # macOS is built on request only (2026-12-01): run the workflow by hand from a tag with "mac" ticked.
   macos:
     if: github.event_name == 'workflow_dispatch' && inputs.mac
@@ -66,11 +87,12 @@ jobs:
           path: release/*/Opsyn-*.dmg
           if-no-files-found: error
 
-  # Windows first (2026-11-28): a release needs the Windows installer; macOS installers are
-  # attached when their builds pass and never hold the release back (or are skipped).
+  # Windows first (2026-11-28): a release needs the Windows installer and, from 3.3.0, the terminal
+  # edition (install.sh downloads the latest release's); macOS installers are attached when their
+  # builds pass and never hold the release back (or are skipped).
   release:
-    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success'
-    needs: [windows, macos]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.windows.result == 'success' && needs.linux-cli.result == 'success'
+    needs: [windows, linux-cli, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -85,8 +107,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mapfile -d '' files < <(find release-upload -type f \( -name 'Opsyn-Setup-*.exe' -o -name 'latest.yml' -o -name 'Opsyn-*.dmg' \) -print0)
+          mapfile -d '' files < <(find release-upload -type f \( -name 'Opsyn-Setup-*.exe' -o -name 'latest.yml' -o -name 'Opsyn-*.dmg' -o -name 'opsyn-linux-x64.gz*' \) -print0)
           find release-upload -type f -name 'Opsyn-Setup-*.exe' | grep -q . || { echo 'no Windows installer'; exit 1; }
+          find release-upload -type f -name 'opsyn-linux-x64.gz.sha256' | grep -q . || { echo 'no terminal edition'; exit 1; }
           echo "publishing ${#files[@]} installer(s)"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${files[@]}" --clobber

@@ -1,6 +1,6 @@
 {
   "name": "opsyn",
-  "version": "3.2.9",
+  "version": "3.3.0",
   "description": "Local-first SSH, SFTP and server agent desktop client",
   "private": true,
   "license": "MIT",
@@ -19,7 +19,7 @@
     "productName": "Opsyn",
     "electronDist": "node_modules/electron/dist",
     "directories": {
-      "output": "release/3.2.9"
+      "output": "release/3.3.0"
     },
     "files": [
       "src/**/*",
@@ -46,7 +46,11 @@
       "category": "public.app-category.developer-tools",
       "artifactName": "Opsyn-${version}-${arch}.${ext}"
     },
-    "electronLanguages": ["zh-CN", "zh-TW", "en-US"],
+    "electronLanguages": [
+      "zh-CN",
+      "zh-TW",
+      "en-US"
+    ],
     "asar": true,
     "npmRebuild": false
   },
@@ -63,6 +67,7 @@
     "electron": "44.9.2",
     "electron-builder": "26.15.3",
     "esbuild": "0.28.2",
-    "playwright-core": "1.64.1"
+    "playwright-core": "1.64.1",
+    "postject": "1.0.0-alpha.6"
   }
 }
