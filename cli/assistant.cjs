@@ -48,7 +48,14 @@ function createAssistant({ agent, events, shell, hostId, onCommand }) {
   return {
     get active() { return !!tab.ai; },
     get conversation() { return tab.aiTask?.id || null; },
-    ask(question, context) { swallowEnter = true; ai.begin(tab, question, { context }); },
+    // hostId: the host this question is about (a different one than last time starts a new
+    // conversation). remote: the line was typed into an ssh session, where opsyn held the Enter back;
+    // the assistant's own Enter then goes through to the remote shell, as in the desktop app.
+    ask(question, context, { hostId: target = hostId, remote = false } = {}) {
+      if (target !== tab.hostId) { tab.hostId = target; tab.aiTask = null; }
+      swallowEnter = !remote;
+      ai.begin(tab, question, { context });
+    },
     hold: bytes => ai.hold(tab, bytes),
     key(data) {
       for (const key of splitKeys(data)) {   // one key at a time, as xterm gives them

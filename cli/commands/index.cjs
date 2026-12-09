@@ -14,6 +14,7 @@ const { header, WIDTH } = require('../banner.cjs');
 const COMMANDS = [
   require('./new.cjs'),
   require('./model.cjs'),
+  require('./host.cjs'),
   require('./status.cjs'),
   require('./config.cjs'),
   require('./help.cjs'),
@@ -63,7 +64,7 @@ const writeOut = ms => async panel => {
 
 // line: what followed "#": "" (the home page), "/name …". Resolves { typed } (see Panel.open).
 async function run(ctx, line = '') {
-  const name = line.trim().replace(/^\//, '').split(/\s+/)[0];
+  const [name = '', ...args] = line.trim().replace(/^\//, '').split(/\s+/);
   const panel = new Panel(ctx);
   if (!name) return panel.open(home(ctx, panel));
   const command = find(name);
@@ -72,6 +73,7 @@ async function run(ctx, line = '') {
     page.message = { code: codes.warning, text: t('没有 /{0} 这个命令，请从上面选择。', name) };
     return panel.open(page);
   }
+  if (args.length && command.direct) { await command.direct(ctx, args.join(' ')); return {}; }   // "#/host web1"
   if (command.run) { await command.run(ctx, null); return {}; }
   return panel.open(command.view(ctx, panel));
 }

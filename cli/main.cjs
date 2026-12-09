@@ -35,9 +35,16 @@ function screenMemory() {
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
     .replace(/\x1b[@-Z\\-_]/g, '')
     .replace(/\r/g, '');
+  let alternate = false;   // a full-screen program (vim, less, top) has the terminal
   return {
-    add(bytes) { text = (text + plain(bytes)).slice(-24000); },
+    add(bytes) {
+      const raw = bytes.toString('latin1');
+      for (const m of raw.matchAll(/\x1b\[\?(?:1049|1047|47)([hl])/g)) alternate = m[1] === 'h';
+      text = (text + plain(bytes)).slice(-24000);
+    },
+    alternate: () => alternate,
     recent: (lines = 40) => text.split('\n').slice(-lines).join('\n').trim(),
+    lastLine: () => text.slice(text.lastIndexOf('\n') + 1),
   };
 }
 
@@ -66,16 +73,18 @@ function main(argv = process.argv.slice(2)) {
   const { leaveScreen } = require('./panel.cjs');
   const commands = require('./commands/index.cjs');
   const model = require('./commands/model.cjs');
-  const { sgr } = require('./prompt.cjs');
+  const { sgr, splitKeys } = require('./prompt.cjs');
   const { codes } = require('./style.cjs');
 
   const events = new EventEmitter();
   const hosts = createHosts();
-  const agent = new AgentService({ directory: dir, vault, hosts, verify: async () => true, notify: message => events.emit(message.type, message) });
-  // The machine opsyn runs on, by its own name; how careful the assistant is there, said in words.
+  const { createTarget, verifyHost } = require('./target.cjs');
+  const { trackLine } = require('../src/app/terminal-ask.js');
+  const { questionOnScreen } = require('../src/app/term-text.mjs');
+  // Host keys are checked against known_hosts (cli/target.cjs verifyHost); never taken on trust.
+  const agent = new AgentService({ directory: dir, vault, hosts, verify: verifyHost, notify: message => events.emit(message.type, message) });
   const machine = require('node:os').hostname();
-  const hostLabel = t('{0}（{1}）', machine, require('./hosts.cjs').systemName());
-  const safety = t('谨慎 · 危险操作和更多改动执行前需要你确认');
+  const system = require('./hosts.cjs').systemName();
   const screen = screenMemory();
   const out = text => process.stdout.write(text);
 
@@ -114,21 +123,33 @@ function main(argv = process.argv.slice(2)) {
     return commands.run(c, line.replace(/^#\s*/, ''));
   }, pending);
   const assistant = createAssistant({ agent, events, shell, hostId: 'localhost', onCommand: fromReplyBox });
+  const target = createTarget({ hosts, config, shell, machine, system });
 
+  // The host "#" is about now, worded: "web1（10.0.0.5）· 跟随 shell". The pinned or followed host.
+  const hostNow = () => {
+    const now = target.now();
+    const host = now.host || hosts.get('localhost');
+    const how = target.following() ? t('跟随 shell') : t('已指定');
+    return { host, label: target.label(host) + ' · ' + how, safety: target.safety(host) };
+  };
   const ctx = {
-    agent, config, assistant, out,
+    agent, config, assistant, out, hosts, target,
     keys: { next: handler => { keyHandler = handler; } },
-    status: () => ({ version: `${VERSION} · ${t('终端版测试')}`, directory: paths.tilde(dir), host: hostLabel, safety }),
+    status: () => {
+      const now = hostNow();
+      return { version: `${VERSION} · ${t('终端版测试')}`, directory: paths.tilde(dir), host: now.label, safety: now.safety };
+    },
     // What the home page shows: version, the model in use, the host, the working directory.
     info: () => {
       const settings = agent.state().settings;
       const active = settings.channels.find(c => c.id === settings.activeId);
+      const now = hostNow();
       return {
         version: `${VERSION} · ${t('终端版测试')}`,
         model: active ? active.name : [codes.warning, t('未配置 · 在「模型」里添加')],
-        host: hostLabel,
-        machine,
-        safety,
+        host: now.label,
+        machine: now.host.local ? machine : now.host.name,
+        safety: now.safety,
         directory: paths.tilde(process.cwd()),
       };
     },
@@ -166,19 +187,45 @@ function main(argv = process.argv.slice(2)) {
     }
   }
 
-  function onLine(line) {
-    if (/^#!/.test(line)) return;   // a shebang pasted at the prompt is not a question
+  // A "#" line. remote: typed into an ssh session in the shell; its Enter was held back, so the
+  // remote shell still has the line: it is cleared and a fresh prompt asked for (Ctrl+U, Enter),
+  // except for a question, where the assistant sends the Enter itself (the line stays as a comment).
+  function onLine(line, { remote = false } = {}) {
+    if (/^#!/.test(line)) { if (remote) shell.write('\r'); return; }   // a shebang pasted at the prompt is not a question
     const text = line.replace(/^#\s*/, '').trim();
-    if (!text || text.startsWith('/')) return withScreen(c => commands.run(c, text));   // "#": the home page; "#/name": that page
+    const screenFor = action => { if (remote) shell.write('\x15\r'); return withScreen(action); };
+    if (!text || text.startsWith('/')) return screenFor(c => commands.run(c, text));   // "#": the home page; "#/name": that page
     const settings = agent.state().settings;
+    const now = target.now();
+    if (now.error) return screenFor(async c => { c.out(sgr(codes.warning, '  ' + now.error) + '\r\n'); });
     if (!settings.baseUrl || !settings.model || settings.keyBroken) {
-      return withScreen(async c => {
+      return screenFor(async c => {
         c.out(sgr(codes.warning, t('  还没有配置模型，先添加一个（之后可在主页的「模型」里管理）。')) + '\r\n');
         const channel = await model.add(c);
         if (channel) { await model.test(c, channel); c.out(sgr(codes.hint, t('  好了，再问一次刚才的问题即可（↑ 可以找回）')) + '\r\n'); }
       });
     }
-    assistant.ask(text, screen.recent());
+    assistant.ask(text, screen.recent(), { hostId: now.host.id, remote });
+  }
+
+  // Keys typed while an ssh session is in front: "#" lines there are opsyn's too. What was typed on
+  // the line is followed; when it cannot be (history, completion), the line on the screen decides.
+  const typed = { line: '' };
+  function sshLine(text) {
+    if (text !== '\r') return false;
+    const line = typed.line;
+    if (line != null && !/^\s*#/.test(line)) return false;
+    if (screen.alternate() || !target.inSsh()) return false;   // vim, less, top… have the keys
+    if (line != null) {
+      typed.line = '';
+      onLine(line.trim(), { remote: true });
+      return true;
+    }
+    const question = questionOnScreen(screen.lastLine());
+    if (!question) return false;
+    typed.line = '';
+    onLine('# ' + question, { remote: true });
+    return true;
   }
 
   function quit(code = 0) {
@@ -197,9 +244,15 @@ function main(argv = process.argv.slice(2)) {
   const key = data => {
     const text = stripLateReply(data.toString('utf8'));
     if (!text) return;
-    if (assistant.active) return assistant.key(text);
-    if (commandRunning) { keyHandler?.(text); return; }   // keys outside a prompt are dropped
-    shell.write(text);
+    // Key by key: a chunk can hold several (fast typing, or a slow link batching them), and an
+    // Enter in the middle may hand the keys after it to the assistant or a command.
+    for (const k of splitKeys(text)) {
+      if (assistant.active) { assistant.key(k); continue; }
+      if (commandRunning) { keyHandler?.(k); continue; }   // keys outside a prompt are dropped
+      if (sshLine(k)) continue;
+      trackLine(typed, k);
+      shell.write(k);
+    }
   };
   out(NEST(1));
   process.on('exit', () => { if (!exiting) process.stdout.write(leaveScreen() + '\x1b[?25h' + NEST(0)); });

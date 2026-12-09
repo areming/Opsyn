@@ -527,6 +527,7 @@ module.exports = {
   "跳板机无法连接 {0}:{1}，转发超时": "The jump host can't reach {0}:{1}; forwarding timed out",
   "这台主机的私钥需在本机重新选择": "This host's private key needs to be chosen again on this computer",
   "私钥文件无效或大于 1 MB": "The private key file is invalid or larger than 1 MB",
+  "无法登录 {0}：没有运行中的 ssh-agent，也没有不需要口令的私钥。请先用 ssh-add 添加密钥。": "Cannot sign in to {0}: no ssh-agent is running and no private key without a passphrase was found. Add a key with ssh-add first.",
   "连接在认证完成前已关闭": "The connection closed before authentication finished",
   "终端输入过长": "Terminal input is too long",
   "终端尚未连接": "The terminal isn't connected yet",

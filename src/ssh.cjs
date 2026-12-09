@@ -13,6 +13,30 @@ function remotePath(value) {
   if (typeof value !== 'string' || !value || value.includes('\0') || value.length > 8192) throw new Error(tr('远程路径无效'));
   return value;
 }
+// auth 'ssh' (the terminal edition) signs in the way OpenSSH does, and never with a password: the
+// keys in ssh-agent (SSH_AUTH_SOCK), then the host's IdentityFile, or else the default keys in
+// ~/.ssh. A key file that needs a passphrase is skipped (add it to ssh-agent with ssh-add).
+const DEFAULT_KEYS = ['id_ed25519', 'id_ecdsa', 'id_rsa'];
+function sshAuthMethods(host, { env = process.env, home = require('node:os').homedir() } = {}) {
+  const { utils } = require('ssh2');
+  const methods = [];
+  if (env.SSH_AUTH_SOCK) methods.push({ type: 'agent', username: host.username, agent: env.SSH_AUTH_SOCK });
+  const files = host.keyPath ? [host.keyPath] : DEFAULT_KEYS.map(name => path.join(home, '.ssh', name));
+  for (const file of files) {
+    let key;
+    try {
+      const stat = fs.statSync(file);
+      if (!stat.isFile() || stat.size > 1024 * 1024) continue;
+      key = fs.readFileSync(file);
+    } catch { continue; }
+    const parsed = utils.parseKey(key);
+    if (parsed instanceof Error) continue;   // needs a passphrase, or not a key
+    methods.push({ type: 'publickey', username: host.username, key });
+  }
+  if (!methods.length) throw new Error(tr('无法登录 {0}：没有运行中的 ssh-agent，也没有不需要口令的私钥。请先用 ssh-add 添加密钥。', host.name));
+  return methods;
+}
+
 class SSHSession extends EventEmitter {
   constructor() {
     super(); this.client = new Client(); this.closed = false; this.connected = false; this.transferring = false; this.hops = [];
@@ -60,13 +84,15 @@ class SSHSession extends EventEmitter {
   async connect(host, credentials, verifyHost, socket) {
     if (this.closed) throw new Error(tr('连接已取消'));
     const client = this.client;
+    let refusal = null;
     const options = {
       host: host.address, port: host.port, username: host.username,
       readyTimeout: 120000, keepaliveInterval: 15000, keepaliveCountMax: 3,
       ...(socket ? { sock: socket } : {}),
       hostVerifier: (key, callback) => {
         const fingerprint = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
-        Promise.resolve().then(() => verifyHost(fingerprint)).then(accept => callback(!!accept), () => callback(false));
+        // A verifier that throws refuses the key and says why (the connection fails with its message).
+        Promise.resolve().then(() => verifyHost(fingerprint)).then(accept => callback(!!accept), error => { refusal = error; callback(false); });
       },
     };
     if (host.auth === 'key') {
@@ -75,9 +101,11 @@ class SSHSession extends EventEmitter {
       if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error(tr('私钥文件无效或大于 1 MB'));
       options.privateKey = fs.readFileSync(host.keyPath);
       options.passphrase = credentials.passphrase || undefined;
+    } else if (host.auth === 'ssh') {
+      options.authHandler = sshAuthMethods(host);
     } else { options.password = credentials.password; }
     await new Promise((resolve, reject) => {
-      const fail = error => { cleanup(); reject(error); };
+      const fail = error => { cleanup(); reject(refusal instanceof Error ? refusal : error); };
       const close = () => fail(new Error(tr('连接在认证完成前已关闭')));
       const ready = () => { cleanup(); this.connected = true; resolve(); };
       const cleanup = () => { client.off('error', fail); client.off('close', close); client.off('ready', ready); };
@@ -238,4 +266,4 @@ class SSHSession extends EventEmitter {
     this.emit('status', 'closed');
   }
 }
-module.exports = { SSHSession, remotePath };
+module.exports = { SSHSession, remotePath, sshAuthMethods };
