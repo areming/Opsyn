@@ -98,16 +98,19 @@ export function createHostsPage(element, app) {
     return tag ? html`<span class="badge ${tag[1]} level-tag" title="${tr('安全级别：{0}（设置 → 安全级别）', tag[0])}">${tag[0]}</span>` : '';
   }
 
+  // A terminal on its way (one click on the card): the status light turns while it connects.
+  const connecting = (host, online) => !online && (store.get().sessions || []).some(s => s.kind === 'terminal' && s.hostId === host.id && s.status === 'connecting');
+
   function card(host, online) {
     const target = targetOf(host);
     const facts = specs(host);
     const telemetry = app.telemetry;
     return html`
-      <article class="host-card" data-host="${host.id}" data-online="${online}" draggable="true" style="view-transition-name: host-${host.id}">
+      <article class="host-card" data-host="${host.id}" data-online="${online}" data-connecting="${connecting(host, online)}" aria-busy="${connecting(host, online)}" draggable="true" style="view-transition-name: host-${host.id}">
         <header class="host-card-head">
           <span class="host-pulse" aria-hidden="true"></span>
           <div class="host-card-main">
-            <h3 class="host-card-title"><a class="card-link truncate" href="#terminal" data-action="terminal" title="${tr('打开终端')}" draggable="false">${host.name}</a>${levelTag(host)}</h3>
+            <h3 class="host-card-title"><a class="card-link truncate" href="#terminal" data-action="connect" title="${tr('单击连接，双击打开终端')}" draggable="false">${host.name}</a>${levelTag(host)}</h3>
             <p class="host-card-target"><span class="mono truncate" translate="no">${target}</span>${via(host)}</p>
           </div>
           ${OS_LABEL(host) ? html`<span class="host-os truncate" title="${OS_LABEL(host)}">${OS_LABEL(host).replace(/ LTS$/, '')}</span>` : ''}
@@ -124,10 +127,10 @@ export function createHostsPage(element, app) {
   function row(host, online) {
     const facts = specs(host);
     return html`
-      <li class="host-line" data-host="${host.id}" data-online="${online}" draggable="true" style="view-transition-name: host-${host.id}">
+      <li class="host-line" data-host="${host.id}" data-online="${online}" data-connecting="${connecting(host, online)}" aria-busy="${connecting(host, online)}" draggable="true" style="view-transition-name: host-${host.id}">
         ${glyph(host)}
         <div class="host-line-main">
-          <span class="host-line-head"><a class="host-line-name card-link truncate" href="#terminal" data-action="terminal" draggable="false" title="${OS_LABEL(host) || tr('打开终端')}">${host.name}</a>${levelTag(host)}</span>
+          <span class="host-line-head"><a class="host-line-name card-link truncate" href="#terminal" data-action="connect" draggable="false" title="${tr('单击连接，双击打开终端')}">${host.name}</a>${levelTag(host)}</span>
           <span class="host-line-target"><span class="mono truncate" translate="no">${targetOf(host)}</span>${via(host)}</span>
         </div>
         ${online
@@ -494,6 +497,7 @@ export function createHostsPage(element, app) {
     if (action === 'transfer') return transferMenu(target);
     if (action === 'group-menu') return groupMenu(target);
     if (!host) return;
+    if (action === 'connect') return;   // the card's own click and double click below
     if (action === 'terminal') return app.navigate('terminal', { hostId });
     if (action === 'files') return app.navigate('files', { hostId });
     if (action === 'assistant') return app.navigate('assistant', { hostIds: [hostId] });
@@ -502,6 +506,20 @@ export function createHostsPage(element, app) {
     if (action === 'copy') return copyAddress(host);
     if (action === 'delete') return remove(host);
   });
+
+  // One click on a host (its name or the card itself): connect here, the page stays. A double click:
+  // its terminal tab. Buttons, menus and fields in the card keep their own clicks.
+  const SKIP = 'button, input, select, textarea, label, [data-action]:not([data-action="connect"]), .live-off';
+  on(element, 'click', '.host-card, .host-line', (event, item) => {
+    if (event.target.closest(SKIP) || event.detail > 1) return;
+    app.connectHost(item.dataset.host);
+  });
+  on(element, 'dblclick', '.host-card, .host-line', (event, item) => {
+    if (event.target.closest(SKIP)) return;
+    app.navigate('terminal', { hostId: item.dataset.host, reuse: true });
+  });
+  // A double click would select the card's text.
+  on(element, 'mousedown', '.host-card, .host-line', event => { if (event.detail > 1 && !event.target.closest(SKIP)) event.preventDefault(); });
 
   const copyAddress = host => api.writeClipboard(`${host.username}@${host.address}`).then(() => toast(tr('已复制地址'))).catch(fail);
   async function moveTo(host) {

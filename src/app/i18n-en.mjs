@@ -1,6 +1,11 @@
 // English for the interface (src/app/i18n.mjs). Keys are the Chinese text as written in the code.
 // Keep {0} {1}… placeholders; leading / trailing spaces matter where text is joined.
 export default {
+  "，": ", ",
+  "单击连接，双击打开终端": "Click to connect, double-click to open the terminal",
+  "{0} 连接失败：{1}": "Could not connect to {0}: {1}",
+  "{0} 个终端已连接": "{0} terminal connected||{0} terminals connected",
+  "{0} 个正在连接": "{0} connecting",
   "Opsyn 对比第一次改动前后得出；对不上这个对话命令的改动另列，不算它留下的": "Opsyn compared before the first change and after; changes that match none of this conversation's commands are listed apart and not counted as left by it",
   "同期其他改动 {0} 项": "{0} other changes in the same period",
   "别的程序或人做的，不算这次留下的": "made by other programs or people, not left by this conversation",

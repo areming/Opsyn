@@ -280,6 +280,23 @@
 }
 @keyframes ripple { 0% { transform: scale(1); opacity: 0.55; } 70%, 100% { transform: scale(2.8); opacity: 0; } }
 @keyframes breathe { 50% { opacity: 0.45; } }
+/* Connecting from the hosts page (one click): the card's light turns into a small spinner, the
+   line's tile breathes. Nothing else on the card changes; a failure just puts it back. */
+.host-card[data-connecting="true"] .host-pulse { box-shadow: none; border: 1.5px solid var(--accent); border-right-color: transparent; animation: spin 0.8s linear infinite; }
+.host-line[data-connecting="true"] .host-glyph { color: var(--accent-text); border-color: var(--accent); animation: breathe 1.2s var(--ease-in-out) infinite; }
+.host-card, .host-line { cursor: default; }
+/* 终端 on the rail: how many terminals are connected; breathes while one is connecting. */
+.rail-item { position: relative; }
+.rail-count {
+  position: absolute; top: 2px; left: calc(50% + 6px); min-width: 16px; height: 16px; padding: 0 4px;
+  border-radius: var(--r-round); background: var(--accent); color: var(--accent-ink); box-shadow: 0 0 0 2px var(--sidebar-bg);
+  font-size: var(--fs-xs); font-weight: var(--fw-strong); line-height: 16px; text-align: center; font-variant-numeric: tabular-nums;
+}
+.rail-count:empty { min-width: 8px; width: 8px; height: 8px; padding: 0; top: 5px; }
+.rail-count[data-connecting="true"] { animation: breathe 1.2s var(--ease-in-out) infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .host-card[data-connecting="true"] .host-pulse, .host-line[data-connecting="true"] .host-glyph, .rail-count[data-connecting="true"] { animation: none; }
+}
 
 .host-idle { display: flex; flex: 1; flex-direction: column; justify-content: space-between; gap: var(--sp-3); min-height: calc(var(--sp-8) * 2); }
 .host-idle-action { display: flex; align-items: center; gap: var(--sp-3); margin-top: auto; }
@@ -356,6 +373,10 @@
 .terminal-telemetry .ring { width: 16px; height: 16px; }
 .terminal-telemetry .ring-track, .terminal-telemetry .ring-fill { stroke-width: 6; }
 .terminal-telemetry .tm-net .tm-key:not(:first-child) { margin-left: var(--sp-2); }
+/* Values keep their width as the numbers change, so the strip does not twitch each sample. */
+.terminal-telemetry .tm-val { min-width: 4ch; text-align: right; }
+.terminal-telemetry .tm-net .tm-val { min-width: 9ch; }
+.terminal-telemetry .tm-uptime .tm-val { min-width: 0; }
 
 @media (max-width: 1180px) {
   .terminal-telemetry .tm-uptime, .terminal-status-os { display: none; }

@@ -306,6 +306,27 @@ function updateArrived(update) {
   else toast(tr('Opsyn {0} 可以更新了', result.latest), { action: tr('查看'), onAction: () => api.openRelease(result.url).catch(fail), timeout: 15000 });
 }
 
+// ---- open terminals on the rail ----------------------------------------------------------
+// 终端 carries the number of connected terminals; while one is connecting, the number (or a dot)
+// breathes. Hosts are connected from the hosts page with one click, so this is where they show.
+let terminalCount = '';
+function showTerminalCount() {
+  const terminals = (store.get().sessions || []).filter(s => s.kind === 'terminal');
+  const ready = terminals.filter(s => s.status === 'ready').length;
+  const connecting = terminals.filter(s => s.status === 'connecting').length;
+  const key = ready + ':' + connecting;
+  if (key === terminalCount) return;
+  terminalCount = key;
+  const rail = $('.rail-item[data-page="terminal"]');
+  if (!rail) return;
+  let badge = $('.rail-count', rail);
+  if (!ready && !connecting) { badge?.remove(); rail.removeAttribute('title'); return; }
+  if (!badge) { badge = document.createElement('span'); badge.className = 'rail-count'; rail.append(badge); }
+  badge.textContent = ready ? String(ready) : '';
+  badge.dataset.connecting = String(connecting > 0);
+  rail.title = [ready ? tr('{0} 个终端已连接', ready) : '', connecting ? tr('{0} 个正在连接', connecting) : ''].filter(Boolean).join(tr('，'));
+}
+
 // ---- delegated work ---------------------------------------------------------------------
 // Another agent's task is under way: the brand star twinkles (as the tray icon does) and 助手
 // carries a dot that says who asked for what. Waiting for that agent to decide: a still dot.
@@ -333,6 +354,9 @@ async function boot() {
   pages.hosts = createHostsPage($('#view-hosts'), app);
   pages.terminal = createTerminalPage($('#view-terminal'), app);
   app.closeTerminals = hostId => pages.terminal.closeHost(hostId);
+  app.connectHost = hostId => pages.terminal.connectHost(hostId);
+  store.subscribe(showTerminalCount);
+  showTerminalCount();
   pages.files = createFilesPage($('#view-files'), app);
   pages.assistant = createAssistantPage($('#view-assistant'), app);
   pages.settings = createSettingsPage($('#view-settings'), app);

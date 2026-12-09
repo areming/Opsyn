@@ -3,7 +3,7 @@ import { tr } from './i18n.mjs';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
-import { api, html, ico, render, $, $$, on, fail, menu, contextMenu, message, uid, sectionItems, sectionRows } from './ui.js';
+import { api, html, ico, render, $, $$, on, fail, menu, contextMenu, message, toast, uid, sectionItems, sectionRows } from './ui.js';
 import { groupHosts } from './host-order.mjs';
 import { SemanticHighlights } from './terminal-highlights.js';
 import { view } from './telemetry.js';
@@ -153,6 +153,7 @@ export function createTerminalPage(element, app) {
   const shown = () => groups.slice(0, layout);
 
   function select(tab) {
+    if (tab) tab.background = false;
     const g = tab && groupOf(tab);
     if (g) { g.current = tab; focused = groups.indexOf(g); }
     place();
@@ -224,8 +225,21 @@ export function createTerminalPage(element, app) {
     } catch { /* not visible yet */ }
   }
 
+  const unseen = tab => tab.background && element.hidden && tabs.includes(tab);
+
+  // One click on the hosts page: connect without leaving it. A host already open (or opening) is left
+  // alone; one whose terminal dropped is reconnected.
+  function connectHost(hostId) {
+    const own = tabs.filter(t => t.hostId === hostId);
+    if (own.some(t => t.status === 'ready' || t.status === 'connecting')) return;
+    const dropped = own[0];
+    if (dropped) { dropped.background = true; return connect(dropped); }
+    open(hostId, null, { background: true });
+  }
+
   async function connect(tab, { force = false, reason = '' } = {}) {
     const credentials = await app.credentials(tab.hostId, { force, reason });
+    if (!credentials && unseen(tab)) return close(tab);
     if (!credentials) { tab.status = 'closed'; tab.term.writeln(tr('\r\n[2m已取消连接。按 Enter 重新连接。[0m')); drawTabs(); publish(); return; }
     tab.status = 'connecting';
     drawTabs(); publish();
@@ -243,13 +257,20 @@ export function createTerminalPage(element, app) {
       tab.status = 'failed';
       drawTabs(); publish();
       if (AUTH_FAILURE.test(text)) return connect(tab, { force: true, reason: tr('登录失败，请检查后重试。') });
+      if (unseen(tab)) {
+        const hostId = tab.hostId;
+        close(tab);
+        toast(tr('{0} 连接失败：{1}', app.hostLabel(hostId), text), { tone: 'danger', action: tr('重试'), onAction: () => connectHost(hostId) });
+        return;
+      }
       tab.term.writeln(tr('\r\n[31m连接失败：{0}[0m', text));
       tab.term.writeln(tr('[2m按 Enter 重新连接。[0m'));
     }
   }
 
   // into: the pane whose + was clicked; else the first empty pane on screen, else the focused one.
-  function open(hostId, into = null) {
+  // background: opened from the hosts page (one click), which stays where it is.
+  function open(hostId, into = null, { background = false } = {}) {
     for (let i = 0; i < layout; i++) group(i);
     const target = groups[into ?? -1] && into < layout ? groups[into] : shown().find(g => !g.tabs.length) || groups[focused];
     const pane = document.createElement('div');
@@ -274,7 +295,7 @@ export function createTerminalPage(element, app) {
     term.loadAddon(search);
     term.open(pane);
     const highlights = new SemanticHighlights(term, preferences.terminalHighlights !== false);
-    const tab = { id: uid('t'), hostId, term, fit, search, pane, highlights, status: 'connecting', line: '' };
+    const tab = { id: uid('t'), hostId, term, fit, search, pane, highlights, status: 'connecting', line: '', background };
     // The bundled font may still be loading: re-measure once it is ready.
     fontsReady.then(() => { term.options.fontFamily = fontFamily(store.get().preferences.terminalFont); fitTab(tab); });
     tabs.push(tab);
@@ -331,7 +352,8 @@ export function createTerminalPage(element, app) {
     // Clicking into a pane focuses it (without moving anything).
     term.textarea?.addEventListener('focus', () => { const g = groupOf(tab); if (active !== tab && g?.current === tab) { focused = groups.indexOf(g); place(); drawTabs(); } });
     target.tabs.push(tab);
-    select(tab);
+    if (background) { if (!target.current) target.current = tab; place(); drawTabs(); publish(); }
+    else select(tab);
     connect(tab);
     return tab;
   }
@@ -507,8 +529,13 @@ export function createTerminalPage(element, app) {
     closeHost(hostId) {
       for (const tab of tabs.filter(t => t.hostId === hostId)) close(tab);
     },
+    connectHost,
+    // reuse (a double click on a host): its tab if it has one, newest connected first.
     show(params) {
-      if (params?.hostId) open(params.hostId);
+      const own = params?.reuse ? tabs.filter(t => t.hostId === params.hostId) : [];
+      const mine = own.filter(t => t.status === 'ready').at(-1) || own.at(-1);
+      if (mine) select(mine);
+      else if (params?.hostId) open(params.hostId);
       else if (active) requestAnimationFrame(() => { fitVisible(); active.term.focus(); });
     },
   };
