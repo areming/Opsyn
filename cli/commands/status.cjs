@@ -25,6 +25,7 @@ function rows(ctx) {
       : [[codes.warning, t('未配置，在「模型」里添加')]]],
     [t('备用模型'), [['', fallback ? fallback.name : t('无')]]],
     [t('主机'), [['', s.host]]],
+    [t('安全级别'), [['', s.safety || '']]],
     ['MCP', [[codes.hint, t('测试版暂未包含')]]],
     [t('当前对话'), u ? [['', t('{0} 次模型调用 · {1} tokens（缓存 {2}%）', u.calls, u.tokens, u.cached)]] : [[codes.hint, t('还没有')]]],
   ];
@@ -32,6 +33,7 @@ function rows(ctx) {
 
 module.exports = {
   name: 'status',
+  group: () => t('通用'),
   title: () => t('状态'),
   hint: () => t('版本、数据目录、模型、主机和本次对话的用量'),
   summary: ctx => ctx.status().version,

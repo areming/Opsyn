@@ -8,7 +8,7 @@ function lines() {
   const keys = [
     [t('普通命令'), t('和平常的 shell 一样执行')],
     [t('# 问题'), t('向助手提问或交代任务，做完把 shell 交还；接着问继续同一段对话')],
-    ['#', t('打开这个面板')],
+    ['#', t('回到主页')],
     [t('#/命令'), t('直接打开对应页面，Tab 可补全，例如 #/model')],
     [t(' # 注释'), t('行首先打空格，就是普通的 shell 注释')],
   ];
@@ -34,6 +34,7 @@ function lines() {
 
 module.exports = {
   name: 'help',
+  group: () => t('通用'),
   title: () => t('帮助'),
   hint: () => t('用法、快捷键和全部命令'),
   view: () => ({ title: t('帮助'), lines }),

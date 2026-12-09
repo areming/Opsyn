@@ -1,113 +1,170 @@
-// The Opsyn panel: "#" alone opens it at the top (状态 / 模型 / 对话 / 设置 / 帮助 / 退出), "#/name"
-// opens it at that page. Drawn in place below the prompt, like the assistant's menus.
+// The Opsyn panel: a full screen of its own (the terminal's alternate screen, so the shell's
+// scrollback is left as it was). `opsyn` starts on its home page, focused on 开始; "#" alone at the
+// shell prompt opens it again, "#/name" opens it at that page.
 //
-//   ↑↓ (j k) choose · ↵ (→) open · Esc (←) back, and close at the first page · Ctrl+C close
+//   ↑↓ choose · ↵ (→) open · Esc (←) back, and close at the first page · Ctrl+C close
+//   (j k l h q and 1–9 too, except on the home page, where typing a command goes to the shell)
 //
-// A page (view) is { title, items: () => [...] } or { title, lines: () => [...] }, plus an optional
-// message ({ code, text }) shown under it. An item is { label, value?, valueCode?, hint?, view?: () =>
-// page, run?: async panel => … }. Changes made in the panel are noted (panel.note) and stay on
-// screen as a line each when it closes.
+// A page (view) is { title, items: () => [...] } or { title, lines: () => [...] }, plus optional:
+//   header(width, frame) → rows drawn above the items instead of the title row (the home page)
+//   intro(panel)         → an animation played before the page takes keys (skipped by any key)
+//   onType(text)         → typed text on this page (instead of j k / digits)
+//   step                 → "2/3" for the first-run setup's progress dots
+//   onBack()             → what Esc does on it (instead of going back or closing)
+//   message ({ code, text }) shown under it.
+// An item is { label, value?, valueCode?, hint?, describe?, view?: () => page, run?: async panel => …,
+// focus?: () => … (called when it becomes the chosen one) }. A page with `describe` shows every
+// item's hint beside it. Changes made in the panel are noted (panel.note) and stay on screen as a
+// line each when it closes.
 const { row } = require('../src/app/term-text.mjs');
 const { eachKey } = require('./prompt.cjs');
-const { codes, cells, pad } = require('./style.cjs');
+const { codes, cells, pad, blend } = require('./style.cjs');
 const { t } = require('./i18n.cjs');
 
-const out = text => process.stdout.write(text);
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+let shown = 0;   // panels on the alternate screen now
 const KEYS = {
   up: ['\x1b[A', '\x1bOA', 'k'], down: ['\x1b[B', '\x1bOB', 'j'],
   open: ['\r', '\r\n', '\x1b[C', '\x1bOC', 'l'], back: ['\x1b', '\x1b[D', '\x1bOD', 'h', 'q'],
 };
-const is = (name, key) => KEYS[name].includes(key);
+const LETTER_KEYS = new Set(['k', 'j', 'l', 'h', 'q']);
+const is = (name, key, letters = true) => KEYS[name].includes(key) && (letters || !LETTER_KEYS.has(key));
+const printable = key => !/[\x00-\x1f\x7f]/.test(key);
+
+// Animation is on unless the setting turns it off or there is no colour (NO_COLOR, a dumb terminal).
+const motionOn = ctx => ctx.config?.get('motion') !== false && !process.env.NO_COLOR && process.env.TERM !== 'dumb';
 
 class Panel {
-  constructor(ctx) { Object.assign(this, { ctx, stack: [], drawn: 0, notes: [], busy: false, closed: false }); }
+  constructor(ctx) {
+    Object.assign(this, { ctx, stack: [], notes: [], busy: false, closed: false, queue: [], result: {} });
+    this.out = ctx.write || (text => process.stdout.write(text));   // ctx.write: tests read the screen there
+  }
 
-  // Shows the page; resolves when the panel closes.
+  // Shows the page on the alternate screen; resolves { typed } when the panel closes (typed: text
+  // typed on the home page, for the shell).
   open(view) {
     return new Promise(resolve => {
       this.resolve = resolve;
       this.stack = [view];
+      this.focusChosen();
+      this.out('\x1b[?1049h\x1b[?25l\x1b[H\x1b[2J');
+      shown++;
+      this.onResize = () => this.draw();
+      process.stdout.on('resize', this.onResize);
       this.attach();
-      this.draw();
+      if (view.intro && motionOn(this.ctx)) {
+        this.busy = true;
+        view.intro(this).finally(() => {
+          this.busy = false;
+          this.draw();
+          for (const key of this.queue.splice(0)) this.key(key);
+        });
+      } else this.draw();
     });
   }
 
   get view() { return this.stack.at(-1); }
+  get motion() { return motionOn(this.ctx); }
   attach() { this.ctx.keys.next(eachKey(key => this.key(key))); }
-  push(view) { this.stack.push(view); this.draw(); }
-  back() { if (this.stack.length > 1) { this.stack.pop(); this.draw(); } else this.close(); }
+  push(view) { this.stack.push(view); this.focusChosen(); this.draw(); }
+  replace(view) { this.stack = [view]; this.focusChosen(); this.draw(); }
+  back() { if (this.view.onBack) return this.view.onBack(); if (this.stack.length > 1) { this.stack.pop(); this.focusChosen(); this.draw(); } else this.close(); }
   note(text) { this.notes.push(text); }
 
   close() {
     if (this.closed) return;
     this.closed = true;
-    this.erase();
-    out('\x1b[?25h');
-    for (const text of this.notes) out(row(this.width(), [codes.hint, '  ⎿ ' + text]) + '\r\n');
+    process.stdout.off('resize', this.onResize);
+    this.out('\x1b[?1049l\x1b[?25h');
+    shown--;
+    for (const text of this.notes) this.out(row(this.width(), [codes.hint, '  ⎿ ' + text]) + '\r\n');
     this.ctx.keys.next(null);
-    this.resolve();
+    this.resolve(this.result);
   }
 
-  // Hands the screen to a line input or pick list (cli/prompt.cjs), then comes back.
+  // Hands the screen to a line input or pick list (cli/prompt.cjs), under the page's title, then comes back.
   async ask(fn) {
-    this.erase();
-    out('\x1b[?25h');
+    this.out('\x1b[H\x1b[2J' + this.titleRow(this.width()) + '\r\n\r\n\x1b[?25h');
     try { return await fn(); }
     finally { if (!this.closed) { this.attach(); this.draw(); } }
   }
 
   // ---- keys ----
   key(key) {
-    if (this.busy || this.closed) return;
+    if (this.closed) return;
+    if (this.busy) { this.skip = true; this.queue.push(key); return; }
     if (key === '\x03') return this.close();
-    if (is('back', key)) return this.back();
     const view = this.view;
+    const letters = !view.onType;
+    if (view.onType && printable(key)) return view.onType(key);
+    if (is('back', key, letters)) return this.back();
     if (view.lines) {   // scroll a long page
-      const step = is('up', key) ? -1 : is('down', key) ? 1 : 0;
+      const step = is('up', key, letters) ? -1 : is('down', key, letters) ? 1 : 0;
       if (step) { view.offset = (view.offset || 0) + step; this.draw(); }
       return;
     }
     const items = view.items();
     if (!items.length) return;
     view.index = Math.min(view.index || 0, items.length - 1);
-    if (is('up', key)) { view.index = (view.index + items.length - 1) % items.length; this.draw(); }
-    else if (is('down', key)) { view.index = (view.index + 1) % items.length; this.draw(); }
-    else if (/^[1-9]$/.test(key) && Number(key) <= items.length) { view.index = Number(key) - 1; this.activate(items[view.index]); }
-    else if (is('open', key)) this.activate(items[view.index]);
+    if (is('up', key, letters)) this.choose((view.index + items.length - 1) % items.length);
+    else if (is('down', key, letters)) this.choose((view.index + 1) % items.length);
+    else if (letters && /^[1-9]$/.test(key) && Number(key) <= items.length) { this.choose(Number(key) - 1); this.activate(items[view.index]); }
+    else if (is('open', key, letters)) this.activate(items[view.index]);
   }
 
+  // Moves the choice; the newly chosen label comes up from the muted colour (about 120 ms).
+  choose(index) {
+    const view = this.view;
+    view.index = index;
+    this.focusChosen();
+    if (!this.motion) return this.draw();
+    const run = (this.fading = {});
+    (async () => {
+      for (const step of [0.35, 0.7, 1]) {
+        if (this.fading !== run || this.closed) return;
+        view.fade = step;
+        this.draw();
+        if (step < 1) await sleep(40);
+      }
+      view.fade = 1;
+    })();
+  }
+
+  focusChosen() { const view = this.view; if (view.items) view.items()[view.index || 0]?.focus?.(); }
+
   async activate(item) {
+    if (!item) return;
     if (item.view) return this.push(item.view());
     if (!item.run) return;
     this.busy = true;
     try { await item.run(this); }
     catch (error) { this.view.message = { code: codes.danger, text: '✕ ' + (error?.message || String(error)) }; }
-    finally { this.busy = false; }
+    finally { this.busy = false; this.queue = []; }
     if (!this.closed) this.draw();
   }
 
   // ---- drawing ----
   width() { return Math.max(40, Math.min(process.stdout.columns || 80, 100)); }
 
-  erase() {
-    if (this.drawn) out('\r' + (this.drawn > 1 ? `\x1b[${this.drawn - 1}A` : '') + '\x1b[J');
-    this.drawn = 0;
-  }
-
-  draw() {
+  // frame: what an intro is drawing (passed to the page's header).
+  draw(frame) {
     if (this.closed) return;
     const width = this.width(), view = this.view;
-    const rows = [this.titleRow(width), ''];
-    if (view.lines) rows.push(...this.pageRows(width, view));
-    else rows.push(...this.itemRows(width, view));
-    if (view.message) rows.push('', row(width, [view.message.code || '', '  ' + view.message.text]));
-    const keys = view.lines
-      ? t('↑↓ 滚动 · Esc 返回')
-      : t('↑↓ 选择 · ↵ 打开 · Esc 返回');
-    rows.push('', row(width, [codes.hint, '  ' + (this.stack.length === 1 ? keys.replace(t('Esc 返回'), t('Esc 关闭')) : keys)]));
-    this.erase();
-    out('\x1b[?25l' + rows.join('\r\n'));
-    this.drawn = rows.length;
+    const rows = view.header ? [...view.header(width, frame), ''] : ['', this.titleRow(width), ''];
+    if (view.step) rows.splice(view.header ? rows.length : 2, 0, ...this.stepRows(width, view.step));
+    if (!frame) {
+      if (view.lines) rows.push(...this.pageRows(width, view));
+      else rows.push(...this.itemRows(width, view));
+      if (view.message) rows.push('', row(width, [view.message.code || '', '  ' + view.message.text]));
+      rows.push('', row(width, [codes.hint, '  ' + this.keyHint(view)]));
+    }
+    this.out('\x1b[?25l\x1b[H' + rows.map(r => r + '\x1b[K').join('\r\n') + '\x1b[J');
+  }
+
+  keyHint(view) {
+    if (view.keys) return view.keys;
+    if (view.lines) return t('↑↓ 滚动 · Esc 返回');
+    return this.stack.length === 1 ? t('↑↓ 选择 · ↵ 打开 · Esc 关闭') : t('↑↓ 选择 · ↵ 打开 · Esc 返回');
   }
 
   // "Opsyn › 模型 › DeepSeek ────────"
@@ -118,18 +175,35 @@ class Panel {
     return row(width, [codes.accentStrong, '  Opsyn'], ...path.map((p, i) => [i === path.length - 1 ? codes.strong : codes.hint, ' › ' + p]), [codes.line, ' ' + rule]);
   }
 
+  // "● ● ○  第 2 步，共 3 步"
+  stepRows(width, step) {
+    const [at, of] = step.split('/').map(Number);
+    const dots = Array.from({ length: of }, (_, i) => [i < at ? codes.accent : codes.line, i ? ' ●' : '  ●']);
+    return [row(width, ...dots, [codes.hint, '  ' + t('第 {0} 步，共 {1} 步', at, of)]), ''];
+  }
+
   itemRows(width, view) {
     const items = view.items();
     view.index = Math.min(view.index || 0, Math.max(0, items.length - 1));
     const labelWidth = Math.max(8, ...items.map(item => cells(item.label))) + 3;
-    const rows = items.map((item, i) => {
+    const fade = view.fade ?? 1;
+    // Grouped pages: the group's name in a column of its own, beside the group's first item (no extra
+    // rows, so the page stays short as items are added); gap: a blank row before the item.
+    const groupWidth = Math.max(0, ...items.map(item => cells(item.group || '')));
+    const gutter = groupWidth ? groupWidth + 2 : 0;
+    const rows = [];
+    items.forEach((item, i) => {
       const chosen = i === view.index;
-      return row(width,
-        [chosen ? codes.accent : '', chosen ? '  ❯ ' : '    '],
-        [chosen ? codes.accentStrong : '', pad(item.label, labelWidth)],
-        [item.valueCode || codes.muted, item.value || '']);
+      const first = item.group && item.group !== items[i - 1]?.group;
+      if (item.gap && i) rows.push('');
+      const labelCode = chosen ? (fade < 1 ? blend('muted', 'accent', fade) + ';1' : codes.accentStrong) : '';
+      const side = view.describe ? [chosen ? codes.muted : codes.hint, item.hint || ''] : [item.valueCode || codes.muted, item.value || ''];
+      rows.push(row(width,
+        [codes.hint, '  ' + pad(first ? item.group : '', gutter)],
+        [chosen ? codes.accent : '', chosen ? '❯ ' : '  '],
+        [labelCode, pad(item.label, labelWidth)], side));
     });
-    const hint = items[view.index]?.hint;
+    const hint = !view.describe && items[view.index]?.hint;
     if (hint) rows.push('', row(width, [codes.hint, '    ' + hint]));
     return rows;
   }
@@ -137,7 +211,7 @@ class Panel {
   // A page of lines (each [[code, text], …]), scrolled to fit the terminal.
   pageRows(width, view) {
     const lines = view.lines();
-    const room = Math.max(5, (process.stdout.rows || 24) - 9);
+    const room = Math.max(5, (process.stdout.rows || 24) - 8);
     view.offset = Math.max(0, Math.min(view.offset || 0, lines.length - room));
     const shown = lines.slice(view.offset, view.offset + room).map(parts => row(width, ['', '  '], ...parts));
     if (lines.length > room) shown.push(row(width, [codes.hint, '  ' + t('第 {0}–{1} 行，共 {2} 行', view.offset + 1, view.offset + shown.length, lines.length)]));
@@ -145,4 +219,9 @@ class Panel {
   }
 }
 
-module.exports = { Panel };
+// What to write when opsyn exits: leave the alternate screen only if a panel has it. Leaving it
+// otherwise is not harmless: the terminal also restores the cursor saved when the panel last
+// opened, so the cursor jumps back up the screen.
+const leaveScreen = () => (shown > 0 ? '\x1b[?1049l' : '');
+
+module.exports = { Panel, sleep, motionOn, leaveScreen };

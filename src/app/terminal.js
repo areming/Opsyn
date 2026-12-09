@@ -235,6 +235,7 @@ export function createTerminalPage(element, app) {
       await api.connect(tab.id, tab.hostId, credentials, { cols: tab.term.cols, rows: tab.term.rows });
       tab.status = 'ready';
       tab.line = '';
+      tab.nested = false;
       drawTabs(); publish();
       fitTab(tab);
     } catch (error) {
@@ -277,13 +278,19 @@ export function createTerminalPage(element, app) {
     // The bundled font may still be loading: re-measure once it is ready.
     fontsReady.then(() => { term.options.fontFamily = fontFamily(store.get().preferences.terminalFont); fitTab(tab); });
     tabs.push(tab);
+    // opsyn (the terminal edition) running in this tab says so (ESC ] 6973 ; nest ; 1 BEL) and
+    // handles "#" itself until it says it has ended (… nest ; 0).
+    term.parser.registerOscHandler(6973, data => {
+      if (data === 'nest;1' || data === 'nest;0') tab.nested = data === 'nest;1';
+      return true;
+    });
 
     term.onData(data => {
       if (tab.ai) { ai.key(tab, data); return; }   // the assistant has this terminal until it hands it back
       if (tab.status === 'ready') {
         // "# 问题" + Enter: the shell gets it as a comment (does nothing, and the question stays
         // in the scrollback); the assistant takes over this terminal.
-        const question = data === '\r' ? questionOf(tab) : null;
+        const question = data === '\r' && !tab.nested ? questionOf(tab) : null;
         if (question) {
           tab.line = '';
           if (!app.store.get().preferences.askedInTerminal) app.setPreferences({ askedInTerminal: true });

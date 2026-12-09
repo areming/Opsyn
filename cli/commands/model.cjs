@@ -10,7 +10,7 @@ async function add(ctx) {
   if (!baseUrl) return null;
   const model = await input(ctx.keys, { label: t('模型'), hint: t('模型名称，例如 deepseek-chat') });
   if (!model) return null;
-  const apiKey = await input(ctx.keys, { label: t('API 密钥'), hint: t('只保存在本机的 Opsyn 数据目录；本机接口可留空'), secret: true });
+  const apiKey = await input(ctx.keys, { label: t('API 密钥'), hint: t('只保存在这台机器的 Opsyn 数据目录，仅当前用户可读；Ollama 等本地服务可留空'), secret: true });
   if (apiKey === null) return null;
   const name = await input(ctx.keys, { label: t('名称'), hint: t('可留空，自动取名') });
   if (name === null) return null;
@@ -85,6 +85,7 @@ function channelView(ctx, panel, id) {
 
 module.exports = {
   name: 'model',
+  group: () => t('连接'),
   title: () => t('模型'),
   hint: () => t('切换、添加、测试或删除模型通道'),
   summary: ctx => {
@@ -105,7 +106,7 @@ module.exports = {
             view: () => channelView(ctx, panel, c.id),
           })),
           {
-            label: t('添加通道…'), hint: t('兼容 OpenAI 的接口均可，例如 DeepSeek、通义千问，或本机的 Ollama'),
+            label: t('添加通道…'), hint: t('兼容 OpenAI 的接口均可，例如 DeepSeek、通义千问，或在这台机器上运行的 Ollama'),
             run: async () => {
               const channel = await panel.ask(() => add(ctx));
               if (!channel) return;
@@ -120,5 +121,5 @@ module.exports = {
     };
     return page;
   },
-  add, test,
+  add, test, check,
 };

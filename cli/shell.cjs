@@ -9,7 +9,7 @@
 // itself reports the line, editing, history recall and paste all work. A line with a space before
 // the # is left alone, which is the way to write a real comment.
 //
-// Markers: ESC ] 6973 ; <kind> ; <value> BEL. kinds: tty (the pty's device, for resizing),
+// Markers: ESC ] 6973 ; <kind> ; <value> BEL. kinds: tty (the pty's device, for resizing, and bash's pid),
 // ask (the line, base64).
 const fs = require('node:fs');
 const path = require('node:path');
@@ -55,7 +55,7 @@ bind -x '"\e[6973~": __opsyn_enter'
 bind '"\e[6974~": accept-line'
 bind '"\C-m": "\e[6973~\e[6974~"'
 bind '"\C-j": "\e[6973~\e[6974~"'
-printf '\033]6973;tty;%s\007' "$(tty)"
+printf '\033]6973;tty;%s;%s\007' "$(tty)" "$$"
 `.replace(/\\\$/g, '$');
 
 // Tab completes "#/mo" to "#/model" (bash's completion for the first word of a line; a "#/…" word
@@ -79,7 +79,13 @@ class Shell {
     this.parser = new MarkerParser({
       onData,
       onMarker: (kind, value) => {
-        if (kind === 'tty') { this.device = value; this.resize(); return; }
+        if (kind === 'tty') {   // "<device>;<bash's pid>"
+          const at = value.lastIndexOf(';');
+          this.device = value.slice(0, at);
+          this.pid = Number(value.slice(at + 1));
+          this.resize();
+          return;
+        }
         if (kind === 'ask') onMarker('ask', Buffer.from(value, 'base64').toString('utf8'));
       },
     });
@@ -96,7 +102,7 @@ class Shell {
     this.child.stdout.on('data', chunk => this.parser.feed(chunk));
     this.child.stderr.on('data', chunk => this.parser.feed(chunk));
     this.child.on('error', error => this.onExit(127, error));
-    this.child.on('exit', code => this.onExit(code ?? 0));
+    this.child.on('exit', code => { this.ended = true; this.onExit(code ?? 0); });
   }
 
   write(data) { if (this.child?.stdin.writable) this.child.stdin.write(data); }
@@ -107,7 +113,15 @@ class Shell {
     execFile('stty', ['-F', this.device, 'rows', String(process.stdout.rows || 24), 'cols', String(process.stdout.columns || 80)], () => {});
   }
 
-  close() { try { this.child?.kill('SIGHUP'); } catch {} }
+  // Ends the shell: bash gets SIGHUP (it saves its history and hangs up its jobs, as when a terminal
+  // closes) and script follows when bash is gone. script itself ignores SIGHUP, so it is never the
+  // one signalled for a clean close. force (opsyn is exiting this moment): script is killed too,
+  // which closes the pty, and the kernel hangs up whatever is still on it.
+  close({ force = false } = {}) {
+    if (this.ended) return;   // already gone (its pid may belong to someone else by now)
+    if (this.pid > 1) { try { process.kill(this.pid, 'SIGHUP'); } catch {} }
+    if (force || !(this.pid > 1)) { try { this.child?.kill('SIGKILL'); } catch {} }
+  }
 }
 
 module.exports = { Shell, MarkerParser, INTEGRATION };

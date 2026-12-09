@@ -30,4 +30,4 @@ function createHosts() {
   };
 }
 
-module.exports = { createHosts };
+module.exports = { createHosts, systemName };

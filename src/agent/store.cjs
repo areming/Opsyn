@@ -227,8 +227,13 @@ function rounds(value) {
 }
 
 function defaultName(url, model) {
-  const known = { 'openrouter.ai': 'OpenRouter', 'api.deepseek.com': 'DeepSeek', 'api.openai.com': 'OpenAI', '127.0.0.1': tr('本机'), localhost: tr('本机') };
-  return `${known[url.hostname] || url.hostname} · ${model.split('/').at(-1)}`.slice(0, 40);
+  const known = { 'openrouter.ai': 'OpenRouter', 'api.deepseek.com': 'DeepSeek', 'api.openai.com': 'OpenAI' };
+  // A service on this computer is named by what usually listens on its port, else by the address itself.
+  const local = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)
+    ? ({ 11434: 'Ollama', 1234: 'LM Studio' }[url.port] || `localhost:${url.port || (url.protocol === 'https:' ? 443 : 80)}`)
+    : null;
+  const name = `${local || known[url.hostname] || url.hostname} · ${model.split('/').at(-1)}`;
+  return name.length > 40 ? name.slice(0, 39) + '…' : name;
 }
 
 // Settings saved before 3.1 held one endpoint (and a fallback model on the same endpoint and key):

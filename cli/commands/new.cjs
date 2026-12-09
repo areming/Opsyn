@@ -6,6 +6,7 @@ const { usage } = require('./status.cjs');
 
 module.exports = {
   name: 'new',
+  group: () => t('对话'),
   aliases: ['clear'],
   title: () => t('新对话'),
   hint: () => t('下一个 # 问题开始新对话；不选则接着当前对话'),
