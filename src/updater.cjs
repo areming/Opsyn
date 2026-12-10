@@ -50,8 +50,23 @@ async function hashFile(file, algorithm) {
 
 // Downloads into dir, reporting { received, total }. Returns the path of the checked installer.
 // A file already there from an earlier run is reused when it still checks out.
-async function downloadInstaller({ fetch, installer, dir, onProgress = () => {}, signal }) {
-  if (!NAME.test(installer?.name || '')) throw new Error(tr('安装包名称不对'));
+// No data for stallMs (a connection that went dead, or never answers): stopped with a reason, so the
+// user can retry instead of watching a bar that does not move.
+async function downloadInstaller({ signal, stallMs = 30000, onProgress = () => {}, ...options }) {
+  if (!NAME.test(options.installer?.name || '')) throw new Error(tr('安装包名称不对'));
+  const stall = new AbortController();
+  let timer = null;
+  const alive = () => { clearTimeout(timer); timer = setTimeout(() => stall.abort(), stallMs); };
+  alive();
+  try {
+    return await download({ ...options, onProgress, alive, signal: signal ? AbortSignal.any([signal, stall.signal]) : stall.signal });
+  } catch (error) {
+    if (stall.signal.aborted && !signal?.aborted) throw new Error(tr('连接 GitHub 长时间没有响应，请重试'));
+    throw error;
+  } finally { clearTimeout(timer); }
+}
+
+async function download({ fetch, installer, dir, onProgress, signal, alive }) {
   fs.mkdirSync(dir, { recursive: true });
   const expected = await expectedHash({ fetch, installer, signal });
   const target = path.join(dir, installer.name);
@@ -71,6 +86,7 @@ async function downloadInstaller({ fetch, installer, dir, onProgress = () => {},
     for await (const chunk of response.body) {
       const buffer = Buffer.from(chunk);
       received += buffer.length;
+      alive();
       if (received > installer.size) throw new Error(tr('下载的文件比发布页上的大，已停止'));
       hash.update(buffer);
       if (!out.write(buffer)) await new Promise(resolve => out.once('drain', resolve));
@@ -118,7 +134,8 @@ function checkInstaller(file) {
   if (!NAME.test(path.basename(file)) || !fs.existsSync(file)) throw new Error(tr('安装包不见了，请重新下载'));
 }
 
-// Runs the installer silently once Opsyn has quit; --force-run opens Opsyn again when it is done.
+// Runs the installer silently once Opsyn has quit; --force-run has it open Opsyn when it is done
+// (the install window opens Opsyn itself, once its progress has run to the end).
 function runInstaller(file, { reopen }) {
   checkInstaller(file);
   spawn(file, installerArgs(reopen), { detached: true, stdio: 'ignore', windowsHide: true }).unref();
@@ -166,7 +183,6 @@ function windowText({ version, current, elevate }) {
     installing: tr('正在安装 Opsyn {0}…', version),
     installingHint: elevate ? tr('请在 Windows 权限确认中选择“是”以继续') : tr('安装完成后将自动启动 Opsyn'),
     opening: tr('正在启动 Opsyn {0}…', version),
-    openingHint: tr('安装已完成'),
     done: tr('已更新至 {0}', version),
     failed: tr('更新未完成'),
     failedHint: tr('当前版本 {0} 不受影响，可稍后在 设置 → 关于 中重试', current),
@@ -181,7 +197,7 @@ function windowText({ version, current, elevate }) {
 function installWindowConfig({ file, exe, pid, version, current, elevate, tokens, theme, bounds, icon }) {
   const box = bounds && ['x', 'y', 'width', 'height'].every(k => Number.isFinite(bounds[k])) ? { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height } : null;
   return {
-    installer: file, args: installerArgs(true), exe, installDir: path.dirname(exe), pid, version, current, icon: icon || '',
+    installer: file, args: installerArgs(false), exe, installDir: path.dirname(exe), pid, version, current, icon: icon || '',
     bounds: box, colors: windowColors(tokens, theme), text: windowText({ version, current, elevate }),
   };
 }

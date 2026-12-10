@@ -6,6 +6,8 @@ const { EventEmitter } = require('node:events');
 const { createTerminalAI } = require('../src/app/terminal-ask.js');
 const { splitKeys } = require('./prompt.cjs');
 const { t } = require('./i18n.cjs');
+const { codes } = require('./style.cjs');
+const { SAFETY } = require('./target.cjs');
 
 // An Opsyn command typed into the assistant's reply box ("/status", "#/help", "# /new") is not a
 // question: the assistant hands the screen back and the command runs.
@@ -13,14 +15,22 @@ const COMMAND = /^#\s*$|^#?\s*\//;   // "#" (the panel), "/name", "#/name", "# /
 
 // onCommand(line, held): run the line as typed ("#", "/name …"); held is the shell output the
 // assistant was keeping back (the next prompt), to show after the command.
-function createAssistant({ agent, events, shell, hostId, onCommand }) {
+// 自动: the assistant acts, risky steps ask. 先出方案 (the kernel's plan mode): it only looks, with no
+// tool that can change a server, and proposes a plan that runs once you accept it. Shift+Tab switches.
+const MODE = () => ({ auto: t('自动'), plan: t('先出方案') });
+const level = id => (SAFETY()[id] || SAFETY().standard).split(' · ')[0];   // the word alone: 标准 / 谨慎 / 严格
+const tokens = n => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n));
+
+// status(hostId): { host, level } of the host a question is about; mcp(): MCP is served here.
+function createAssistant({ agent, events, shell, hostId, onCommand, status = () => ({}), mcp = () => false }) {
   // The desktop renderer's api, answered by the kernel (same shapes as the IPC handlers in src/main.cjs).
   let swallowEnter = false;
   let cleaning = null;   // the conversation whose next resume is a clean-up
+  let mode = 'auto';
   globalThis.__opsynApi = {
     agentState: async () => agent.state(),
     agentTask: async id => agent.task(id),
-    agentStart: async input => ({ id: agent.start(input).id }),
+    agentStart: async input => ({ id: agent.start({ ...input, mode }).id }),
     // A clean-up (#/clean) goes through the kernel's own cleanup(), which marks the run as the
     // clean-up and settles a pending offer, rather than an ordinary follow-up.
     agentResume: async input => {
@@ -29,11 +39,12 @@ function createAssistant({ agent, events, shell, hostId, onCommand }) {
         const offer = agent.task(input.id).cleanupOffer;
         return { id: agent.cleanup({ id: input.id, credentials: input.credentials, requestId: offer?.status === 'pending' ? offer.id : undefined }).id };
       }
-      return { id: agent.resume(input).id };
+      return { id: agent.resume({ ...input, mode }).id };
     },
     agentAnswer: async input => ({ id: agent.answer(input).id }),
     agentApprove: async input => ({ id: agent.approve(input).id }),
-    agentExecutePlan: async input => ({ id: agent.executePlan(input).id }),
+    // Accepting the plan ends 先出方案, so "继续" after an interruption goes on with the work.
+    agentExecutePlan: async input => { const { id } = agent.executePlan(input); mode = 'auto'; return { id }; },
     agentFollowup: async input => agent.followup(input),
     agentPause: async id => { await agent.pause(id); return agent.state(); },
     // The desktop presses Enter for the user (the question is still on the shell line). Here the
@@ -51,7 +62,20 @@ function createAssistant({ agent, events, shell, hostId, onCommand }) {
     focus() {},
   };
   const tab = { id: 'shell', hostId, term, ai: null, line: '', aiTask: null, status: 'ready' };
+  // The line under the input: host · mode · safety level · tokens of this conversation · MCP. The
+  // host is looked up (~/.ssh/config) at most twice a second: the spinner redraws far more often.
+  let seen = { at: 0, id: '', now: {} };
+  const statusLine = () => {
+    if (Date.now() - seen.at > 500 || seen.id !== tab.hostId) seen = { at: Date.now(), id: tab.hostId, now: status(tab.hostId) };
+    const { now } = seen;
+    let used = 0;
+    try { const u = tab.aiTask && agent.task(tab.aiTask.id).usage; used = u ? (u.prompt || 0) + (u.completion || 0) : 0; } catch {}
+    const rest = [level(now.level), used ? tokens(used) + ' tokens' : '', mcp() ? 'MCP' : '', t('Shift+Tab 切换模式')].filter(Boolean);
+    return [[codes.hint, '  ' + (now.host ? now.host + ' · ' : '')], [mode === 'plan' ? codes.accent : codes.hint, MODE()[mode]], [codes.hint, ' · ' + rest.join(' · ')]];
+  };
+  const toggleMode = () => { mode = mode === 'plan' ? 'auto' : 'plan'; return mode; };
   const app = Object.assign(new EventEmitter(), {
+    statusLine, toggleMode,
     credentials: async () => ({}),
     // Where undo lives here (the desktop says "on the assistant page").
     texts: {
@@ -65,6 +89,8 @@ function createAssistant({ agent, events, shell, hostId, onCommand }) {
 
   return {
     get active() { return !!tab.ai; },
+    get mode() { return { id: mode, label: MODE()[mode] }; },
+    toggleMode,
     get conversation() { return tab.aiTask?.id || null; },
     // hostId: the host this question is about (a different one than last time starts a new
     // conversation). remote: the line was typed into an ssh session, where opsyn held the Enter back;

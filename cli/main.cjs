@@ -119,7 +119,8 @@ function main(argv = process.argv.slice(2)) {
   const commands = require('./commands/index.cjs');
   const model = require('./commands/model.cjs');
   const { sgr, splitKeys } = require('./prompt.cjs');
-  const { codes } = require('./style.cjs');
+  const { codes, cells } = require('./style.cjs');
+  const { foreground } = require('./foreground.cjs');
 
   const events = new EventEmitter();
   const hosts = createHosts({ config });
@@ -170,7 +171,9 @@ function main(argv = process.argv.slice(2)) {
     c.out(sgr(codes.accentStrong, '› ') + line + '\r\n');
     return commands.run(c, line.replace(/^#\s*/, ''));
   }, pending);
-  const assistant = createAssistant({ agent, events, shell, hostId: 'localhost', onCommand: fromReplyBox });
+  const assistant = createAssistant({ agent, events, shell, hostId: 'localhost', onCommand: fromReplyBox,
+    status: id => { try { const host = hosts.get(id); return { host: host.local ? machine : host.name, level: host.securityLevel }; } catch { return {}; } },
+    mcp: () => !!mcp?.info().serving });
   const target = createTarget({ hosts, shell, machine, system });
 
   // The host "#" is about now (the one ssh'd to in the shell, else this machine), worded: "web1（10.0.0.5）".
@@ -277,6 +280,25 @@ function main(argv = process.argv.slice(2)) {
     return true;
   }
 
+  // Shift+Tab at the prompt: 自动 / 先出方案 for the next question, said at the right end of the line
+  // (nothing scrolls, the prompt stays as it is). Only on an empty line or one starting with "#" —
+  // elsewhere it is the shell's (completion) — and never while another program has the keys. Inside ssh
+  // only opsyn's "#" lines: an empty line there may be any program's.
+  function switchMode(key) {
+    if (key !== '\x1b[Z' || typed.line == null || screen.alternate()) return false;
+    const asking = /^#/.test(typed.line);
+    if (!asking && typed.line !== '') return false;
+    if (foreground(shell.pid) && !(asking && target.inSsh())) return false;
+    const width = process.stdout.columns || 80;
+    const room = width - cells(screen.lastLine()) - 3;
+    const labels = [t('模式：自动'), t('模式：先出方案')];
+    if (Math.max(...labels.map(cells)) > room) return false;
+    const plan = assistant.toggleMode() === 'plan';
+    const label = labels[plan ? 1 : 0], widest = Math.max(...labels.map(cells));
+    out(`\x1b7\x1b[${width - widest}G\x1b[K\x1b[${width - cells(label)}G` + sgr(plan ? codes.accent : codes.hint, label) + '\x1b8');
+    return true;
+  }
+
   function quit(code = 0) {
     if (exiting) return;
     exiting = true;
@@ -298,6 +320,7 @@ function main(argv = process.argv.slice(2)) {
     for (const k of splitKeys(text)) {
       if (assistant.active) { assistant.key(k); continue; }
       if (commandRunning) { keyHandler?.(k); continue; }   // keys outside a prompt are dropped
+      if (switchMode(k)) continue;
       if (sshLine(k)) continue;
       trackLine(typed, k);
       shell.write(k);

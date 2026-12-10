@@ -286,8 +286,9 @@ class AgentService {
     run.notices = [...(run.notices || []), tr('{0}：{1}', host, what)].slice(-10);
   }
 
-  resume({ id, message = '', credentials = {}, attachmentIds = [], hostIds, answer, context = '' }) {
+  resume({ id, message = '', credentials = {}, attachmentIds = [], hostIds, answer, context = '', mode }) {
     this.ensureIdle(id);
+    if (mode !== undefined && !['auto', 'plan'].includes(mode)) throw new Error(tr('任务模式无效'));
     const task = this.store.get(id);
     if (typeof message !== 'string' || message.length > 12000) throw new Error(tr('补充内容过长'));
     checkContext(context);
@@ -316,6 +317,7 @@ class AgentService {
     }
     this.attachments.validate(attachmentIds, task);
     const attachments = this.attachments.bind(attachmentIds, task);
+    if (mode !== undefined) task.mode = mode;   // the person switched between 自动 and 先出方案 (terminal edition)
     if (task.mode === 'plan' || task.mode === 'auto') task.proposal = null;   // a reply reopens the plan
     task.recovery = null;
     resetStreak(task);

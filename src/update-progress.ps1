@@ -8,7 +8,8 @@
 # "fallback", and if Opsyn gave up waiting it claimed first ("opsyn"). Either way Opsyn runs the
 # installer itself, and the window, if it came up late, closes. The installer never runs twice.
 # Stages, each from a real signal: Opsyn closing (its process ends) -> installing (installer runs;
-# then the installed exe's version is checked) -> opening (the new Opsyn shows a window) -> done.
+# then the installed exe's version is checked) -> finishing (the wordmark is written to its end) ->
+# opening (only now the new Opsyn is started, by this window) -> done (its window is up: this one fades).
 # The installer removes the old program files before it copies the new ones, so it cannot roll back.
 # What keeps the old version usable: nothing starts until every process running from the install
 # folder has ended (a locked file is what leaves an install half done; still busy after 20 s: no
@@ -159,7 +160,7 @@ function Step-Stage {
       $s.target = 0.1 + 0.8 * (1 - [Math]::Exp(-(Get-Seconds) / 9))
       if ($s.installer.HasExited) {
         switch (Get-Installed) {
-          'new' { Enter-Stage 'opening'; Set-Text $t.opening $t.openingHint $false }
+          'new' { Enter-Stage 'finishing'; Set-Text $t.done $t.opening $false }
           'old' { Enter-Stage 'failed'; Set-Text $t.failed $t.failedHint $true; Start-Opsyn }
           default {
             if ($s.attempts -lt 2) { $hint.Text = $t.retrying; [void](Start-Install) }
@@ -168,13 +169,13 @@ function Step-Stage {
         }
       }
     }
+    'finishing' { $s.target = 1.0; if ($s.shown -ge 0.995) { Enter-Stage 'opening'; Start-Opsyn } }
     'opening' {
-      $s.target = [Math]::Min(0.97, 0.9 + (Get-Seconds) * 0.01)
-      # The installer opens the new version; if it has not after 15 s, open it here (one instance wins).
+      # Not up after 15 s: once more (one instance wins).
       if ((Get-Seconds) -gt 15 -and -not $s.started) { $s.started = $true; Start-Opsyn }
-      if ((Test-Opsyn-Window) -or (Get-Seconds) -gt 30) { Enter-Stage 'done'; Set-Text $t.done '' $false }
+      if ((Test-Opsyn-Window) -or (Get-Seconds) -gt 30) { Enter-Stage 'done' }
     }
-    'done' { $s.target = 1.0; if ($s.shown -ge 0.999 -and (Get-Seconds) -gt 1.4) { $window.Close() } }
+    'done' { if (-not $motion) { $window.Close() } }   # with motion: faded out by the timer
     'failed' { if ((Get-Seconds) -gt 8) { $window.Close() } }
     'broken' { }
   }
@@ -190,9 +191,13 @@ $timer.Add_Tick({
     try { Step-Stage } catch { Enter-Stage 'failed'; Set-Text $t.failed $t.failedHint $true }
   }
   # The wordmark is written in as the work goes: ink 6..290 of the 296-wide mark.
-  $s.shown += ($s.target - $s.shown) * $(if ($motion) { 0.12 } else { 1 })
+  $s.shown += ($s.target - $s.shown) * $(if (-not $motion) { 1 } elseif ($s.stage -eq 'finishing') { 0.24 } else { 0.12 })
   $reveal.Rect = [Windows.Rect]::new(0, 0, 4 + 290 * $s.shown, 94)
-  if ($motion -and ($s.stage -eq 'closing' -or $s.stage -eq 'installing' -or $s.stage -eq 'opening')) {
+  if ($motion -and $s.stage -eq 'done') {
+    $window.Opacity = [Math]::Max(0.0, $window.Opacity - 0.2)   # 0.0: Max(int, int) would round it back to 1
+    if ($window.Opacity -le 0) { $window.Close(); return }
+  }
+  if ($motion -and $s.stage -in 'closing', 'installing', 'finishing', 'opening') {
     $phase = [Math]::Sin(($now.TimeOfDay.TotalMilliseconds / 1100) * [Math]::PI)
     $k = 1 + 0.16 * $phase * $phase
     $starScale.ScaleX = $k; $starScale.ScaleY = $k; $starTurn.Angle = 25 * $phase * $phase
@@ -202,6 +207,8 @@ $timer.Add_Tick({
 $window.Add_ContentRendered({
   if (Set-Claim 'window') { $timer.Start() } else { $window.Close() }
 })
+# This window is what opens Opsyn again, so it stays until it has (Alt+F4 does nothing before that).
+$window.Add_Closing({ if ($timer.IsEnabled -and $s.stage -in 'closing', 'installing', 'finishing') { $_.Cancel = $true } })
 $window.Add_KeyDown({ if ($_.Key -eq 'Escape' -and ($s.stage -eq 'failed' -or $s.stage -eq 'broken')) { $window.Close() } })
 # The installer with its own window: it shows what is wrong and can be retried there.
 $reinstall.Add_Click({ try { Start-Process -FilePath $cfg.installer } catch {}; $window.Close() })

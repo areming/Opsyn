@@ -259,15 +259,16 @@ class Session {
       const seconds = Math.floor((Date.now() - this.since) / 1000);
       rows.push(row(width, ['36', glyph + ' '], ...shimmer(this.label || tr('思考中'), this.frame), ['2', tr('  {0}s · Esc 中断', seconds)]));
       if (this.preview && !this.label.startsWith(tr('运行'))) rows.push(row(width, ['2', '  ⎿ ' + this.preview]));
+      const status = this.statusRow(width);
       // Typed while it works: Enter sends it as an instruction that applies at once (like 补充 in the assistant page).
       if (this.ahead?.text) {
         rows.push(row(width, ['2', tr('  ↵ 作为补充要求发送 · Ctrl+C 清空 · Esc 中断')]));
         const { shown, back } = inputWindow(this.ahead.text, this.ahead.cursor, width - 4);
         rows.push(sgr('36;1', '› ') + shown);
-        this.write(SHOW_CURSOR + rows.join('\r\n') + (back ? `\x1b[${back}D` : ''));
-        this.live = rows.length;
+        this.writeInput(rows, back, status);
         return;
       }
+      if (status) rows.push(status);
     } else if (this.phase === 'menu') {
       const { options, index } = this.menu;
       options.forEach((option, i) => rows.push(i === index
@@ -278,12 +279,24 @@ class Session {
       rows.push(row(width, ['2', this.input.hint]));
       const { shown, back } = inputWindow(this.input.text, this.input.cursor, width - 4);
       rows.push(sgr('36;1', '› ') + shown);
-      // The terminal cursor sits where the next character goes (clearLive starts with \r, so it can be anywhere on the row).
-      this.write(SHOW_CURSOR + rows.join('\r\n') + (back ? `\x1b[${back}D` : ''));
-      this.live = rows.length;
+      this.writeInput(rows, back, this.statusRow(width));
       return;
     }
     this.write(HIDE_CURSOR + rows.join('\r\n'));
+    this.live = rows.length;
+  }
+  // The terminal edition's status line (app.statusLine: host, mode, safety level, tokens); the desktop
+  // has its own status bar under the terminal.
+  statusRow(width) {
+    const parts = this.app.statusLine?.(this.tab);
+    return parts?.length ? row(width, ...parts) : '';
+  }
+  // rows ending with the input line, and the status line under it. The terminal cursor ends where the
+  // next character goes: the status line is written first, then the input line above it. clearLive
+  // starts with \r and erases downwards, so it takes the status line with it.
+  writeInput(rows, back, status) {
+    const input = rows.at(-1), above = rows.slice(0, -1).map(line => line + '\r\n').join('');
+    this.write(SHOW_CURSOR + above + (status ? '\r\n' + status + '\r\x1b[1A' : '') + input + (back ? `\x1b[${back}D` : ''));
     this.live = rows.length;
   }
   redraw() { if (this.phase !== 'ended') { this.clearLive(); this.draw(); } }
@@ -543,6 +556,7 @@ class Session {
     }
     if (this.phase === 'input') {
       const input = this.input;
+      if (data === '\x1b[Z' && this.app.toggleMode) { this.app.toggleMode(); this.redraw(); return; }   // Shift+Tab: the terminal edition's mode
       if (data === '\r') {
         const text = input.text.trim();
         if (!text) { if (input.key.startsWith('reply:')) this.close(); return; }

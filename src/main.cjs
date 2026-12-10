@@ -1,6 +1,6 @@
 // Opsyn 2.0 main process: hosts, terminals, files, assistant, settings.
 const { tr, setLanguage } = require('./i18n.cjs');
-const { app, BrowserWindow, ipcMain, dialog, safeStorage, clipboard, Menu, shell, Tray, nativeImage, net, systemPreferences } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, clipboard, Menu, shell, Tray, nativeImage, net, session: electronSession, systemPreferences } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -264,27 +264,36 @@ async function runUpdateCheck() {
     return publishUpdate({ checking: false, error: error.message, checkedAt: Date.now() });
   }
 }
+// Each download gets its own session: no HTTP cache (the installer is kept in updateDir) and, above
+// all, its own connection. GitHub's downloads are HTTP/2, so a cancelled download's connection would
+// be reused; when that one crawls, the next download waits behind it and receives nothing.
+function downloadSession() {
+  const own = electronSession.fromPartition(`opsyn-update-${Date.now()}`, { cache: false });
+  return { fetch: (url, options) => own.fetch(url, options), close: () => own.closeAllConnections().catch(() => {}) };
+}
 async function downloadUpdate() {
   const result = update.result;
   if (!selfUpdate) throw new Error(tr('这个版本不能在应用内更新，请到发布页下载'));
   if (!result?.newer || !result.installer) throw new Error(tr('这个版本没有 Windows 安装包，请到发布页下载'));
   if (update.download?.state === 'downloading' || (update.download?.state === 'ready' && update.download.version === result.latest)) return update;
   const version = result.latest;
-  downloadAbort = new AbortController();
+  const abort = downloadAbort = new AbortController();
+  const connection = downloadSession();
   publishUpdate({ download: { state: 'downloading', version, received: 0, total: result.installer.size, error: '' } });
   try {
     updateFile = await downloadInstaller({
-      fetch: net.fetch, installer: result.installer, dir: updateDir, signal: downloadAbort.signal,
+      fetch: connection.fetch, installer: result.installer, dir: updateDir, signal: abort.signal,
       onProgress: ({ received, total }) => publishUpdate({ download: { state: 'downloading', version, received, total, error: '' } }),
     });
     const elevate = needsElevation(path.dirname(process.execPath));   // installed for all users: Windows asks (UAC)
     return publishUpdate({ download: { state: 'ready', version, received: result.installer.size, total: result.installer.size, error: '', elevate } });
   } catch (error) {
     updateFile = '';
-    if (error.name === 'AbortError') return publishUpdate({ download: null });   // cancelled: back to "can update"
+    if (abort.signal.aborted) return publishUpdate({ download: null });   // cancelled: back to "can update"
     return publishUpdate({ download: { state: 'failed', version, received: 0, total: result.installer.size, error: error.message } });
   } finally {
     downloadAbort = null;
+    connection.close();
   }
 }
 function scheduleUpdateChecks() {

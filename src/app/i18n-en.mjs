@@ -576,6 +576,7 @@ export default {
   "Opsyn {0} 已下载好": "Opsyn {0} is ready to install",
   "更新没下载成功：{0}": "The update did not download: {0}",
   "重试": "Retry",
+  "正在连接 GitHub，准备下载 {0}…": "Connecting to GitHub to download {0}…",
   "正在下载 {0}：{1} / {2}": "Downloading {0}: {1} / {2}",
   "{0} 已下载好，重启后完成更新": "{0} is downloaded; restart to finish updating",
   "没下载成功：{0}": "Download failed: {0}",

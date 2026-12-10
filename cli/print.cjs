@@ -27,14 +27,17 @@ function parseArgs(argv) {
   return { question: question.trim(), host };
 }
 
-function readStdin(stdin = process.stdin) {
+// Piped text, read to its end. Started by ssh, a CI job or another program, standard input is often
+// open with nothing ever written to it: without a first byte in `wait` ms, go on without it.
+function readStdin(stdin = process.stdin, { wait = 10000, onSilent = () => {} } = {}) {
   if (stdin.isTTY) return Promise.resolve('');
   return new Promise(resolve => {
     let text = '';
+    const timer = setTimeout(() => { stdin.pause(); stdin.unref?.(); onSilent(); resolve(''); }, wait);
     stdin.setEncoding('utf8');
-    stdin.on('data', chunk => { if (text.length < MAX_CONTEXT * 4) text += chunk; });
-    stdin.on('end', () => resolve(text));
-    stdin.on('error', () => resolve(text));
+    stdin.on('data', chunk => { clearTimeout(timer); if (text.length < MAX_CONTEXT * 4) text += chunk; });
+    stdin.on('end', () => { clearTimeout(timer); resolve(text); });
+    stdin.on('error', () => { clearTimeout(timer); resolve(text); });
   });
 }
 
@@ -75,7 +78,7 @@ async function runOnce({ argv, agent, hosts, io = {} }) {
     if (!knownHosts.known(host)) { err(t('{0} 的主机密钥还没有记录。请先在命令行执行 ssh {1} 连接一次，按提示确认指纹后再试。', host.name, host.name) + '\n'); return 1; }
   }
 
-  let context = (await readStdin(io.stdin)).trim();
+  let context = (await readStdin(io.stdin, { wait: io.stdinWait, onSilent: () => err(t('标准输入 10 秒内没有内容，按没有附带内容继续。') + '\n') })).trim();
   if (context.length > MAX_CONTEXT) context = context.slice(-MAX_CONTEXT);
   const { id } = agent.start({ prompt: args.question, hostIds: [host.id], context, origin: 'terminal' });
 

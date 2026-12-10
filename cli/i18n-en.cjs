@@ -11,6 +11,15 @@ module.exports = {
   '标准 · 删除、停服务、改防火墙等危险操作执行前需要你确认': 'standard · risky operations (deleting, stopping services, firewall changes) wait for your approval',
   '严格 · 大多数改动执行前都需要你确认': 'strict · most changes wait for your approval',
 
+  // ---- mode, the status line ----
+  '自动': 'auto',
+  '先出方案': 'plan first',
+  '模式': 'Mode',
+  '模式：自动': 'mode: auto',
+  '模式：先出方案': 'mode: plan first',
+  'Shift+Tab 切换模式': 'Shift+Tab switches mode',
+  '切换模式：自动，或先出方案（只查看，确认方案后才改动）': 'switch mode: auto, or plan first (looks only; changes start once you accept the plan)',
+
   // ---- opsyn -p ----
   '      opsyn -p "问题" [--host 名称]  只问一次，回答打印到标准输出（适合脚本）': '       opsyn -p "question" [--host name]  ask once, the answer on standard output (for scripts)',
   '不认识的参数：{0}': 'Unknown argument: {0}',
@@ -20,6 +29,7 @@ module.exports = {
   '回答问题：{0}': 'answer a question: {0}',
   '确认方案：{0}': 'approve the plan: {0}',
   '你的回复': 'your reply',
+  '标准输入 10 秒内没有内容，按没有附带内容继续。': 'Nothing arrived on standard input within 10 seconds; continuing without it.',
   '还没有配置模型。先运行 opsyn，在「模型」里添加。': 'No model is set up yet. Run opsyn and add one under Model.',
   '~/.ssh/config 里没有名为 {0} 的主机。': 'There is no host named {0} in ~/.ssh/config.',
   '需要你决定：{0}': 'Needs you: {0}',

@@ -187,7 +187,8 @@ export function createSettingsPage(element, app) {
     const result = update?.result;
     const download = update?.download;
     const inApp = canUpdateInApp(update);
-    const updateLine = download?.state === 'downloading' ? tr('正在下载 {0}：{1} / {2}', download.version, bytes(download.received), bytes(download.total))
+    const updateLine = download?.state === 'downloading' && !download.received ? tr('正在连接 GitHub，准备下载 {0}…', download.version)
+      : download?.state === 'downloading' ? tr('正在下载 {0}：{1} / {2}', download.version, bytes(download.received), bytes(download.total))
       : download?.state === 'ready' ? tr('{0} 已下载好，重启后完成更新', download.version)
       : download?.state === 'failed' ? tr('没下载成功：{0}', download.error)
       : update?.checking ? tr('正在检查…')
@@ -299,7 +300,7 @@ export function createSettingsPage(element, app) {
           <header><h2 class="title-lg" id="s-about">${tr('关于')}</h2></header>
           <div class="card settings-card settings-about">
             <div class="setting">
-              <span class="setting-text"><span>Opsyn ${version}</span>${updateLine ? html`<span class="text-xs update-line ${updateTone}" aria-live="${download?.state === 'downloading' ? 'off' : 'polite'}">${updateLine}</span>` : ''}${download?.state === 'downloading' ? html`<progress class="update-progress" max="100" value="${downloadPercent(download)}" aria-label="${tr('下载进度')}"></progress>` : ''}</span>
+              <span class="setting-text"><span>Opsyn ${version}</span>${updateLine ? html`<span class="text-xs update-line ${updateTone}" aria-live="${download?.state === 'downloading' ? 'off' : 'polite'}">${updateLine}</span>` : ''}${download?.state === 'downloading' ? html`<progress class="update-progress" max="100" ${download.received ? raw(`value="${downloadPercent(download)}"`) : ''} aria-label="${tr('下载进度')}"></progress>` : ''}</span>
               <div class="btn-group">
                 ${updateButton}
                 ${download?.state === 'downloading' || download?.state === 'ready' ? '' : html`<button class="btn btn-sm" type="button" data-action="check-update" ${update?.checking ? raw('disabled aria-busy="true"') : ''}>${ico('refresh', 'sm')}${tr('检查更新')}</button>`}
