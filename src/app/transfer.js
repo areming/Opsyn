@@ -23,7 +23,7 @@ export async function exportConfig(app) {
   const tasks = quickTasks(preferences);
   const secrets = hosts.filter(h => h.hasPassword).length + channels.filter(c => c.hasKey).length;
   const { value, form } = await dialog({
-    title: tr('导出配置'),
+    icon: 'download', title: tr('导出配置'),
     wide: true,
     body: html`
       <p class="field-help">${tr('生成一个只有 Opsyn 能打开的文件，改动过就无法导入。对话记录和主机指纹不导出。')}</p>
@@ -45,7 +45,7 @@ export async function exportConfig(app) {
           <input class="input" id="x-password" name="exportPassword" type="password" minlength="8" autocomplete="new-password" placeholder="${tr('至少 8 位，导入时要输入…')}">
           <p class="field-help">${tr('密码和密钥用它再加密一层。忘了它就只能导入其余内容。')}</p>
         </div>` : ''}`,
-    actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('导出'), value: 'ok', tone: 'primary' }],
+    actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('导出'), value: 'ok', tone: 'primary' }],
     onOpen(element) {
       const box = $('#x-with', element);
       box?.addEventListener('change', () => {
@@ -86,7 +86,7 @@ export async function importConfig(app, { onDone } = {}) {
   for (;;) {
     const on = name => !picked || picked.parts.includes(name);
     const { value, form } = await dialog({
-      title: tr('导入配置 · {0}', preview.file),
+      icon: 'import', title: tr('导入配置 · {0}', preview.file),
       wide: true,
       body: html`
         <p class="field-help">${preview.exportedAt ? tr('导出于 {0}。', new Date(preview.exportedAt).toLocaleString(LOCALE)) : ''}${tr('这台电脑上已有的主机和通道会跳过。')}</p>
@@ -109,7 +109,7 @@ export async function importConfig(app, { onDone } = {}) {
             <label class="field-label" for="i-password">${tr('导出密码')}</label>
             <input class="input" id="i-password" name="exportPassword" type="password" autocomplete="off" value="${password}" placeholder="${tr('导出时设的密码；留空则不导入密码和密钥…')}">
           </div>` : ''}`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('导入'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('导入'), value: 'ok', tone: 'primary' }],
       onOpen: element => $('#i-password', element)?.focus(),
     });
     if (value !== 'ok') return;

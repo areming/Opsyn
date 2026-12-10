@@ -21,7 +21,7 @@ export function startUpdate() {
 export async function restartToUpdate(download) {
   if (!download) return;
   if (!await confirm({
-    title: tr('重启并更新到 {0}？', download.version),
+    icon: 'refresh', title: tr('重启并更新到 {0}？', download.version),
     text: tr('打开的终端和文件连接会关闭，正在运行的助手对话会中断。安装完成后 Opsyn 会自动打开。')
       + (download.elevate ? tr('Opsyn 装给了所有用户，Windows 会先请求管理员权限，选“是”后继续。') : ''),
     action: tr('重启并更新'),

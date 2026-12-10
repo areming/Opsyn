@@ -480,7 +480,7 @@ export function createAssistantPage(element, app) {
         </div>
         <footer class="decision-footer">
           <span class="hint" title="${tr('改过的文件都可以撤销')}">${tr('确认后助手会自己做完，危险操作仍会先问你')}</span>
-          <button class="btn btn-ghost" type="button" data-action="revise">${tr('修改方案')}</button>
+          <button class="btn" type="button" data-action="revise">${tr('修改方案')}</button>
           <button class="btn btn-primary" type="button" data-action="execute" data-revision="${p.revision}" ${p.questions.length ? raw('disabled') : ''}>${ico('play', 'sm')}${tr('执行方案')}</button>
         </footer>
       </article>`;
@@ -507,8 +507,8 @@ export function createAssistantPage(element, app) {
         </div>
         <footer class="decision-footer">
           <span class="hint">${tr('只允许这一次')}</span>
-          <button class="btn btn-ghost" type="button" data-action="deny">${tr('不执行')}</button>
-          <button class="btn btn-danger" type="button" data-action="allow" data-request="${r.id}">${ico('play', 'sm')}${tr('允许执行')}</button>
+          <button class="btn" type="button" data-action="deny">${tr('不执行')}</button>
+          <button class="btn btn-warning" type="button" data-action="allow" data-request="${r.id}">${ico('play', 'sm')}${tr('允许执行')}</button>
         </footer>
       </article>`;
   }
@@ -528,7 +528,7 @@ export function createAssistantPage(element, app) {
         </div>
         <footer class="decision-footer">
           <span class="hint">${tr('范围内自己做完，越出范围会再问')}</span>
-          <button class="btn btn-ghost" type="button" data-action="deny">${tr('不认可')}</button>
+          <button class="btn" type="button" data-action="deny">${tr('不认可')}</button>
           <button class="btn btn-primary" type="button" data-action="allow" data-request="${r.id}">${ico('check', 'sm')}${tr('认可范围')}</button>
         </footer>
       </article>`;
@@ -600,7 +600,7 @@ export function createAssistantPage(element, app) {
           <p class="text-xs text-muted">${tr('助手按上面的记录删掉为这次工作临时建的东西，保留结果和别人的改动。')}</p>
         </div>
         <footer class="decision-footer">
-          <button class="btn btn-ghost" type="button" data-action="cleanup-keep">${tr('保留')}</button>
+          <button class="btn" type="button" data-action="cleanup-keep">${tr('保留')}</button>
           <button class="btn btn-primary" type="button" data-action="cleanup-accept">${ico('trash', 'sm')}${tr('清理')}</button>
         </footer>
       </article>`;
@@ -658,7 +658,7 @@ export function createAssistantPage(element, app) {
         <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">${tr('恢复')}</span><h3 class="decision-title">${task.status === 'failed' ? tr('任务出错，已停止') : tr('任务已停止')}</h3></header>
         <div class="decision-body"><p class="text-muted">${tr('本次任务改过 {0} 个文件或暂存目录。可以撤销这些改动，回到执行前的状态；通过命令做的其他改动（安装软件、启动服务等）不在撤销范围内。', task.recovery.count)}</p></div>
         <footer class="decision-footer">
-          <button class="btn btn-ghost" type="button" data-action="keep">${tr('保持现状')}</button>
+          <button class="btn" type="button" data-action="keep">${tr('保持现状')}</button>
           <button class="btn" type="button" data-action="undo">${ico('undo', 'sm')}${tr('撤销改动')}</button>
           <button class="btn btn-primary" type="button" data-action="continue">${tr('继续排查')}</button>
         </footer>
@@ -722,10 +722,10 @@ export function createAssistantPage(element, app) {
   async function pickHosts(button) {
     const { hosts, preferences } = store.get();
     const { value, form } = await dialog({
-      title: tr('选择主机'),
+      icon: 'host', title: tr('选择主机'),
       body: html`<p class="text-muted">${tr('助手只能操作这里选中的主机。')}</p><ul class="list import-list">${sectionRows(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => html`
         <li class="row"><label class="check import-check"><input type="checkbox" name="host" value="${h.id}" ${composing.hostIds.includes(h.id) ? raw('checked') : ''}><span class="row-main"><span class="row-title">${h.name}</span><span class="row-meta mono">${h.username}@${h.address}</span></span></label></li>`)}</ul>`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('确定'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('确定'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return false;
     composing.hostIds = [...form.querySelectorAll('input[name="host"]:checked')].map(i => i.value);
@@ -761,7 +761,7 @@ export function createAssistantPage(element, app) {
   async function editQuick(task) {
     const v = task || { icon: 'activity', label: '', text: '', send: true };
     const { value, form } = await dialog({
-      title: task ? tr('修改常用任务') : tr('添加常用任务'),
+      icon: 'clock', title: task ? tr('修改常用任务') : tr('添加常用任务'),
       body: html`
         <div class="field">
           <label class="field-label" for="q-label">${tr('名称')}</label>
@@ -779,7 +779,7 @@ export function createAssistantPage(element, app) {
         </div>
         <label class="check"><input type="checkbox" name="send" ${v.send ? raw('checked') : ''}><span>${tr('点一下直接开始')}</span></label>
         <p class="field-help">${tr('不勾则只填入输入框，适合还要补一句的任务。')}</p>`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: task ? tr('保存') : tr('添加'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: task ? tr('保存') : tr('添加'), value: 'ok', tone: 'primary' }],
       onOpen(element) {
         selectable($('#q-icon', element), '[role="radio"]', 'aria-checked', chip => { $('input[name="icon"]', element).value = chip.dataset.icon; });
         $('#q-label', element).focus();
@@ -834,7 +834,7 @@ export function createAssistantPage(element, app) {
         </div>`);
     };
     await dialog({
-      title: tr('常用任务'),
+      icon: 'clock', title: tr('常用任务'),
       wide: true,
       body: html`<p class="field-help">${tr('显示在助手输入框下方。右键某个任务也能修改、移动、删除。')}</p><div id="q-list"></div>`,
       actions: [{ label: tr('完成'), value: 'ok', tone: 'primary' }],
@@ -849,7 +849,7 @@ export function createAssistantPage(element, app) {
           else if (action === 'up' || action === 'down') await saveQuick(moveQuickTask(list, task.id, action === 'up' ? -1 : 1));
           else if (action === 'remove' && task) await removeQuick(task);
           else if (action === 'reset') {
-            if (!await confirm({ title: tr('恢复默认的常用任务？'), text: tr('你添加和修改过的常用任务会被替换成内置的几项。'), action: tr('恢复默认') })) return;
+            if (!await confirm({ icon: 'undo', title: tr('恢复默认的常用任务？'), text: tr('你添加和修改过的常用任务会被替换成内置的几项。'), action: tr('恢复默认') })) return;
             await saveQuick(DEFAULT_QUICK_TASKS);
           }
           body(element);
@@ -865,10 +865,10 @@ export function createAssistantPage(element, app) {
     const hosts = store.get().hosts.filter(h => !taken.has(h.id));
     if (!hosts.length) return toast(tr('所有主机都已在这个对话里'));
     const { value, form } = await dialog({
-      title: tr('给这个对话加主机'),
+      icon: 'host', title: tr('给这个对话加主机'),
       body: html`<p class="text-muted">${tr('加入后助手也能操作它们。已在对话里的主机不会被移除。')}</p><ul class="list import-list">${sectionRows(groupHosts(hosts, store.get().preferences.hostOrder, store.get().preferences.groupOrder), h => html`
         <li class="row"><label class="check import-check"><input type="checkbox" name="host" value="${h.id}"><span class="row-main"><span class="row-title">${h.name}</span><span class="row-meta mono">${h.username}@${h.address}</span></span></label></li>`)}</ul>`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('加入对话'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('加入对话'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return;
     const hostIds = [...form.querySelectorAll('input[name="host"]:checked')].map(i => i.value);
@@ -904,12 +904,12 @@ export function createAssistantPage(element, app) {
     let clean = false;
     if (summary.recoverable || summary.traces) {
       const { value } = await dialog({
-        title: tr('删除「{0}」？', summary.title),
+        icon: 'trash', tone: 'danger', title: tr('删除「{0}」？', summary.title),
         body: html`
           <p>${summary.recoverable && summary.traces ? tr('这个对话在服务器上还留有 {0} 项撤销备份或附件暂存文件，以及 Opsyn 的工作目录和改动记录。', summary.recoverable) : summary.recoverable ? tr('这个对话在服务器上还留有 {0} 项撤销备份或附件暂存文件。', summary.recoverable) : tr('这个对话在服务器上还留有 Opsyn 的工作目录和改动记录。')}</p>
           <p class="text-muted">${tr('清理只删掉这些 Opsyn 自己的文件，任务做过的改动保持不变（之后不能再撤销）；只删除记录则服务器上原样保留。')}</p>`,
         actions: [
-          { label: tr('取消'), value: 'cancel', tone: 'ghost' },
+          { label: tr('取消'), value: 'cancel' },
           { label: tr('只删除记录'), value: 'local' },
           { label: tr('清理服务器并删除'), value: 'clean', tone: 'primary' },
         ],
@@ -1036,7 +1036,7 @@ export function createAssistantPage(element, app) {
       if (action === 'cleanup-accept') return cleanupTask(task.cleanupOffer?.id);
       if (action === 'cleanup-keep') { await api.agentDeclineCleanup({ id: task.id, requestId: task.cleanupOffer?.id }); return scheduleRefresh(); }
       if (action === 'undo') {
-        if (!(await confirm({ title: tr('撤销本任务的文件改动？'), text: tr('被修改过的文件会恢复成任务开始前的内容；如果文件在任务之后又被改过，会跳过它并告诉你。'), action: tr('撤销改动'), tone: 'primary' }))) return;
+        if (!(await confirm({ icon: 'undo', title: tr('撤销本任务的文件改动？'), text: tr('被修改过的文件会恢复成任务开始前的内容；如果文件在任务之后又被改过，会跳过它并告诉你。'), action: tr('撤销改动'), tone: 'primary' }))) return;
         const credentials = await secrets(task.hostIds);
         if (!credentials) return;
         const result = await api.agentRecover({ id: task.id, action: 'undo', credentials });

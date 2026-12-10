@@ -221,7 +221,7 @@ export function createHostsPage(element, app) {
     const v = { ...(host || {}), ...(draftValues || {}) };
     const isKey = v.auth === 'key';
     const { value, data, form } = await dialog({
-      title: host ? tr('编辑 {0}', host.name) : tr('添加主机'),
+      icon: 'host', title: host ? tr('编辑 {0}', host.name) : tr('添加主机'),
       wide: true,
       body: html`
         <div class="field-row">
@@ -291,7 +291,7 @@ export function createHostsPage(element, app) {
               <p class="route-line" id="h-route" aria-live="polite">${routeLine(v.jumpHostId)}</p>
             </div>` : ''}
         </details>`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: host ? tr('保存') : tr('添加主机'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: host ? tr('保存') : tr('添加主机'), value: 'ok', tone: 'primary' }],
       onOpen(dialogElement) {
         const authInput = $('input[name="auth"]', dialogElement);
         selectable($('#h-auth', dialogElement), '[role="radio"]', 'aria-checked', button => {
@@ -362,7 +362,7 @@ export function createHostsPage(element, app) {
   async function askGroup({ title, value = '', action, help, allowEmpty = false }) {
     const names = groups(store.get().hosts).map(([name]) => name).filter(name => name !== UNGROUPED);
     const { value: choice, form } = await dialog({
-      title,
+      icon: 'folder', title,
       body: html`
         <div class="field">
           <label class="field-label" for="g-name">${tr('分组名称')}</label>
@@ -370,7 +370,7 @@ export function createHostsPage(element, app) {
           <datalist id="g-names">${names.map(name => html`<option value="${name}">`)}</datalist>
           ${help ? html`<p class="field-help">${help}</p>` : ''}
         </div>`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: action, value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: action, value: 'ok', tone: 'primary' }],
       onOpen: element => $('#g-name', element).select(),
     });
     return choice === 'ok' ? form.group.value.trim() : null;
@@ -402,7 +402,7 @@ export function createHostsPage(element, app) {
       ...(index >= 0 && index < names.length - 1 ? [{ label: tr('往后移'), icon: 'chevron-right', run: () => saveGroupOrder(moveGroup(names, name, names[index + 1], true)) }] : []),
       'separator',
       { label: tr('解散分组'), icon: 'trash', danger: true, run: async () => {
-        const ok = await confirm({ title: tr('解散分组“{0}”？', name), text: tr('其中 {0} 台主机会移到“未分组”，主机本身不会删除。', ids.length), action: tr('解散分组') });
+        const ok = await confirm({ icon: 'folder', title: tr('解散分组“{0}”？', name), text: tr('其中 {0} 台主机会移到“未分组”，主机本身不会删除。', ids.length), action: tr('解散分组') });
         if (!ok) return;
         group = ALL;
         saveGroupOrder(renameInOrder(names, name, ''));
@@ -435,10 +435,10 @@ export function createHostsPage(element, app) {
     try { preview = await api.previewSshConfig(); } catch (error) { return fail(error); }
     const candidates = preview.hosts.filter(h => !/ \((?:经|via) /.test(h.id));
     if (!candidates.length) {
-      return dialog({ title: tr('导入 ~/.ssh/config'), body: html`<p>${tr('没有在 ~/.ssh/config 里找到可以导入的主机。')}</p>`, actions: [{ label: tr('知道了'), value: 'ok', tone: 'primary' }] });
+      return dialog({ icon: 'import', title: tr('导入 ~/.ssh/config'), body: html`<p>${tr('没有在 ~/.ssh/config 里找到可以导入的主机。')}</p>`, actions: [{ label: tr('知道了'), value: 'ok', tone: 'primary' }] });
     }
     const { value, form } = await dialog({
-      title: tr('从 ~/.ssh/config 导入'),
+      icon: 'import', title: tr('从 ~/.ssh/config 导入'),
       wide: true,
       body: html`
         <p class="text-muted">${tr('密码不会导入，第一次连接时再输入。跳板机会一起导入。')}</p>
@@ -453,7 +453,7 @@ export function createHostsPage(element, app) {
             </li>`)}
         </ul>
         ${preview.warnings.length ? html`<details class="disclosure"><summary>${tr('{0} 条提示', preview.warnings.length)}</summary><ul class="warning-list">${preview.warnings.map(w => html`<li>${w.message}</li>`)}</ul></details>` : ''}`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('导入所选主机'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('导入所选主机'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return;
     const ids = [...form.querySelectorAll('input[name="host"]:checked')].map(input => input.value);

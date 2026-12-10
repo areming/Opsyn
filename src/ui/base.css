@@ -172,7 +172,11 @@ a:hover {
 
 /* ── 4. Buttons ──────────────────────────────────────────────────────── */
 
+/* --btn-top / --btn-bottom are the face, --wash is laid over it on hover and press. */
 .btn {
+  --btn-top: var(--control-top);
+  --btn-bottom: var(--control-bottom);
+  --wash: transparent;
   position: relative;
   display: inline-flex;
   flex: none;
@@ -181,9 +185,10 @@ a:hover {
   gap: var(--sp-2);
   height: var(--control-md);
   padding: 0 var(--sp-3);
-  border: var(--border) solid var(--line);
+  border: var(--border) solid var(--control-edge);
   border-radius: var(--r-sm);
-  background: var(--surface-raised);
+  background: linear-gradient(var(--wash), var(--wash)), linear-gradient(180deg, var(--btn-top), var(--btn-bottom));
+  box-shadow: var(--raise);
   color: var(--text);
   font-size: var(--fs-sm);
   font-weight: var(--fw-regular);
@@ -195,76 +200,78 @@ a:hover {
   transition:
     background-color var(--dur-fast) var(--ease-out),
     border-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 
 .btn:hover {
-  border-color: var(--line-strong);
-  background: var(--hover);
+  --wash: var(--wash-hover);
   text-decoration: none;
 }
 
-.btn:active {
+.btn:active:not(:disabled) {
+  --wash: var(--wash-press);
+  box-shadow: var(--sunk);
   transform: translateY(1px);
 }
 
-.btn:disabled,
-.btn[aria-disabled="true"] {
-  opacity: var(--opacity-disabled);
-  cursor: not-allowed;
-  transform: none;
-}
-
-.btn:disabled:hover {
-  border-color: var(--line);
-  background: var(--surface-raised);
-}
-
 .btn-primary {
-  border-color: var(--accent);
-  background: var(--accent);
+  --btn-top: var(--solid-top);
+  --btn-bottom: var(--solid-bottom);
+  border-color: var(--solid-edge);
+  box-shadow: var(--raise-accent);
   color: var(--accent-ink);
   font-weight: var(--fw-strong);
 }
 
-.btn-primary:hover {
-  border-color: var(--accent-hover);
-  background: var(--accent-hover);
+.btn-primary:hover:not(:disabled, :active) {
+  --btn-top: var(--accent-hover);
+  --btn-bottom: color-mix(in srgb, var(--accent-hover) 50%, var(--solid-bottom));
+  --wash: transparent;
 }
 
-.btn-primary:disabled:hover {
-  border-color: var(--accent);
-  background: var(--accent);
-}
-
-.btn-ghost {
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted);
-}
-
-.btn-ghost:hover {
-  border-color: transparent;
-  background: var(--hover);
-  color: var(--text);
-}
-
-.btn-ghost:disabled:hover {
-  border-color: transparent;
-  background: transparent;
-}
-
-/* Danger: only inside confirmation dialogs. */
+/* Danger: only for deleting and discarding, inside confirmation dialogs. */
 .btn-danger {
-  border-color: var(--danger);
-  background: var(--danger);
+  --btn-top: var(--danger-top);
+  --btn-bottom: var(--danger-bottom);
+  border-color: var(--danger-edge);
+  box-shadow: var(--raise-solid);
   color: var(--danger-ink);
   font-weight: var(--fw-strong);
 }
 
-.btn-danger:hover {
-  border-color: var(--danger-hover);
-  background: var(--danger-hover);
+/* Warning: lets a risky step go ahead; the same amber as the card that asks. */
+.btn-warning {
+  --btn-top: var(--warning-top);
+  --btn-bottom: var(--warning-bottom);
+  border-color: var(--warning-edge);
+  box-shadow: var(--raise-solid);
+  color: var(--warning-ink);
+  font-weight: var(--fw-strong);
+}
+
+/* Ghost: tools and icon buttons inside a surface, not the choices of a dialog or card. */
+.btn-ghost,
+.btn-ghost:active:not(:disabled) {
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  color: var(--muted);
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.btn:disabled,
+.btn[aria-disabled="true"] {
+  --wash: transparent;
+  box-shadow: none;
+  opacity: var(--opacity-disabled);
+  cursor: not-allowed;
+  transform: none;
 }
 
 .btn-sm {
@@ -514,6 +521,7 @@ a:hover {
   border: var(--border) solid var(--line-strong);
   border-radius: var(--r-lg);
   background: var(--surface-inset);
+  box-shadow: var(--sunk);
   appearance: none;
   cursor: pointer;
   transition:
@@ -530,19 +538,21 @@ a:hover {
   height: var(--sp-4);
   margin-top: calc(var(--sp-4) / -2);
   border-radius: var(--r-round);
-  background: var(--muted);
+  background: var(--knob);
+  box-shadow: var(--knob-shadow);
+  opacity: 0.75;
   transition:
     transform var(--dur-base) var(--ease-out),
-    background-color var(--dur-base) var(--ease-out);
+    opacity var(--dur-base) var(--ease-out);
 }
 
 .switch:checked {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--solid-edge);
+  background: linear-gradient(180deg, var(--solid-bottom), var(--solid-top));
 }
 
 .switch:checked::after {
-  background: var(--accent-ink);
+  opacity: 1;
   transform: translateX(var(--sp-3));
 }
 
@@ -861,6 +871,7 @@ a:hover {
   border: var(--border) solid var(--line);
   border-radius: var(--r-sm);
   background: var(--surface-inset);
+  box-shadow: var(--sunk);
 }
 
 .segmented > button {
@@ -886,8 +897,9 @@ a:hover {
 
 .segmented > button[aria-checked="true"],
 .segmented > button[aria-pressed="true"] {
-  background: var(--hover);
-  color: var(--text);
+  background: linear-gradient(180deg, var(--control-top), var(--control-bottom));
+  box-shadow: var(--raise);
+  color: color-mix(in srgb, var(--accent-text) 70%, var(--text-strong));
   font-weight: var(--fw-strong);
 }
 
@@ -1061,10 +1073,10 @@ a:hover {
   max-width: calc(100vw - var(--sp-8));
   max-height: calc(100vh - var(--sp-8) * 2);
   padding: 0;
-  border: var(--border) solid var(--line);
+  border: var(--border) solid var(--control-edge);
   border-radius: var(--r-lg);
-  background: var(--panel);
-  box-shadow: var(--shadow-dialog);
+  background: var(--dialog-gradient) var(--panel);
+  box-shadow: var(--shadow-dialog), var(--edge-highlight);
   color: var(--text);
   overflow: auto;
   overscroll-behavior: contain;
@@ -1080,16 +1092,37 @@ a:hover {
 
 .dialog-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: var(--sp-3);
   padding: var(--sp-5) var(--sp-5) 0;
 }
 
 .dialog-header .btn-icon {
-  margin: calc(var(--sp-1) * -1) calc(var(--sp-2) * -1) 0 auto;
+  align-self: flex-start;
+  margin: 0 calc(var(--sp-2) * -1) 0 auto;
 }
 
+/* What the dialog is about, on a tile of the app icon's material. */
+.dialog-mark {
+  --tile: var(--accent);
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--control-lg);
+  height: var(--control-lg);
+  border: var(--border) solid color-mix(in srgb, var(--tile) 32%, transparent);
+  border-radius: var(--r-md);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--tile) 26%, var(--tile-ground)), color-mix(in srgb, var(--tile) 10%, var(--tile-ground)));
+  box-shadow: var(--edge-highlight);
+  color: var(--accent-text);
+}
+
+.dialog-mark[data-tone="danger"] { --tile: var(--danger); color: var(--danger); }
+.dialog-mark[data-tone="warning"] { --tile: var(--warning); color: var(--warning); }
+
 .dialog-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-size: var(--fs-lg);
   font-weight: var(--fw-strong);
   line-height: var(--lh-tight);
@@ -1111,7 +1144,7 @@ a:hover {
   /* A long dialog scrolls under its buttons, which stay in view. */
   position: sticky;
   bottom: 0;
-  background: var(--panel);
+  background: var(--footer-bg);
 }
 
 @keyframes dialog-in {
@@ -1366,20 +1399,29 @@ body:has(> .app) {
   line-height: var(--lh-tight);
   text-decoration: none;
   transition:
-    background-color var(--dur-fast) var(--ease-out),
-    color var(--dur-fast) var(--ease-out);
+    color var(--dur-fast) var(--ease-out),
+    box-shadow var(--dur-fast) var(--ease-out),
+    transform var(--dur-fast) var(--ease-out);
 }
 
 .rail-item:hover {
-  background: var(--hover);
+  background: linear-gradient(180deg, var(--control-top), var(--control-bottom));
+  box-shadow: var(--raise);
   color: var(--text);
   text-decoration: none;
 }
 
+/* The page you are on: a tile of the app icon's material. */
 .rail-item[aria-current="page"] {
-  background: var(--accent-soft);
+  background: var(--tile-face);
+  box-shadow: var(--tile-raise);
   color: var(--accent-text);
   font-weight: var(--fw-strong);
+}
+
+.rail-item:active {
+  box-shadow: var(--sunk);
+  transform: translateY(1px);
 }
 
 .rail-item .icon {
@@ -1655,7 +1697,7 @@ body:has(> .app) {
   gap: var(--sp-2);
   padding: var(--sp-3) var(--sp-4);
   border-top: var(--border) solid var(--line);
-  background: var(--surface-inset);
+  background: var(--footer-bg);
 }
 
 .decision-footer .hint {

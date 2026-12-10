@@ -177,8 +177,9 @@ export function copied(button) {
 export const fail = error => toast(message(error), { tone: 'danger' });
 
 // ---- dialogs ----------------------------------------------------------------------
-// dialog({ title, body, actions: [{ label, value, tone }], form }) -> Promise<{ value, data }>
-export function dialog({ title, body = '', actions = [{ label: '确定', value: 'ok', tone: 'primary' }], wide = false, onOpen }) {
+// dialog({ title, icon, tone, body, actions: [{ label, value, tone }], form }) -> Promise<{ value, data }>
+// icon (with tone: accent, danger, warning) says what the dialog is about, before the title.
+export function dialog({ title, icon = '', tone = 'accent', body = '', actions = [{ label: '确定', value: 'ok', tone: 'primary' }], wide = false, onOpen }) {
   return new Promise(resolve => {
     const element = document.createElement('dialog');
     element.className = 'dialog' + (wide ? ' dialog-wide' : '');
@@ -187,6 +188,7 @@ export function dialog({ title, body = '', actions = [{ label: '确定', value: 
     render(element, html`
       <form method="dialog" novalidate>
         <div class="dialog-header">
+          ${icon ? html`<span class="dialog-mark" data-tone="${tone}">${ico(icon)}</span>` : ''}
           <h2 class="dialog-title" id="${id}">${title}</h2>
           <button class="btn btn-icon btn-ghost" value="cancel" formnovalidate aria-label="${tr('关闭')}" title="${tr('关闭')}">${ico('close')}</button>
         </div>
@@ -212,11 +214,11 @@ export function dialog({ title, body = '', actions = [{ label: '确定', value: 
   });
 }
 
-export async function confirm({ title, text, action, tone = 'danger' }) {
+export async function confirm({ title, text, action, tone = 'danger', icon = tone === 'danger' ? 'trash' : 'question' }) {
   const { value } = await dialog({
-    title,
+    title, icon, tone: tone === 'danger' ? 'danger' : 'accent',
     body: html`<p>${text}</p>`,
-    actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: action, value: 'ok', tone }],
+    actions: [{ label: tr('取消'), value: 'cancel' }, { label: action, value: 'ok', tone }],
   });
   return value === 'ok';
 }

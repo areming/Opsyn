@@ -189,7 +189,7 @@ export function createFilesPage(element, app) {
     let saved = opened.text, saving = false;
     const where = side === 'remote' ? `${app.hostLabel(current.hostId)}:${file.path}` : file.path;
     await dialog({
-      title: tr('编辑 {0}', file.name),
+      icon: 'file', title: tr('编辑 {0}', file.name),
       wide: true,
       body: html`
         <div class="editor">
@@ -202,7 +202,7 @@ export function createFilesPage(element, app) {
           <textarea class="editor-text" id="editor-text" spellcheck="false" autocomplete="off" wrap="off" autocapitalize="off"></textarea>
           <p class="field-help">${tr('Ctrl+S 保存并继续编辑')}</p>
         </div>`,
-      actions: [{ label: tr('关闭'), value: 'cancel', tone: 'ghost' }, { label: tr('保存并关闭'), value: 'save', tone: 'primary' }],
+      actions: [{ label: tr('关闭'), value: 'cancel' }, { label: tr('保存并关闭'), value: 'save', tone: 'primary' }],
       onOpen: element => {
         const area = $('#editor-text', element), state = $('.editor-state', element), form = $('form', element);
         area.value = opened.text;   // set as a value: an HTML textarea would drop a leading newline
@@ -226,7 +226,7 @@ export function createFilesPage(element, app) {
             saving = false;
             if (/编辑期间被修改过|changed while you were editing/.test(text)) {
               show(tr('文件已被别处修改'));
-              const overwrite = await confirm({ title: tr('{0} 在你编辑期间被修改过', file.name), text: tr('覆盖会丢掉别处做的修改。不覆盖的话，可以先复制你的内容，关闭后重新打开文件。'), action: tr('仍然覆盖') });
+              const overwrite = await confirm({ icon: 'status-warning', title: tr('{0} 在你编辑期间被修改过', file.name), text: tr('覆盖会丢掉别处做的修改。不覆盖的话，可以先复制你的内容，关闭后重新打开文件。'), action: tr('仍然覆盖') });
               return overwrite ? save(true) : false;
             }
             show(tr('保存失败'));
@@ -244,7 +244,7 @@ export function createFilesPage(element, app) {
           if (value === 'cancel' && dirty()) { event.preventDefault(); if (await discard()) { element.returnValue = 'cancel'; element.close(); } }
         });
         element.addEventListener('cancel', async event => { if (!dirty()) return; event.preventDefault(); if (await discard()) element.close(); });
-        const discard = () => confirm({ title: tr('放弃未保存的修改？'), text: tr('{0} 的修改还没有保存。', file.name), action: tr('放弃修改') });
+        const discard = () => confirm({ icon: 'status-warning', title: tr('放弃未保存的修改？'), text: tr('{0} 的修改还没有保存。', file.name), action: tr('放弃修改') });
       },
     });
     api.closeText(opened.editId).catch(() => {});
@@ -332,9 +332,9 @@ export function createFilesPage(element, app) {
 
   async function rename(file) {
     const { value, data } = await dialog({
-      title: tr('重命名 {0}', file.name),
+      icon: 'edit', title: tr('重命名 {0}', file.name),
       body: html`<div class="field"><label class="field-label" for="rename-input">${tr('新名称')}</label><input class="input mono" id="rename-input" name="name" value="${file.name}" required pattern="[^\\/]+" autocomplete="off" autofocus></div>`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('重命名'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('重命名'), value: 'ok', tone: 'primary' }],
       onOpen: el => { const input = $('#rename-input', el); const dot = file.name.lastIndexOf('.'); input.setSelectionRange(0, dot > 0 && !file.directory ? dot : file.name.length); },
     });
     if (value !== 'ok' || data.name === file.name) return;
@@ -352,9 +352,9 @@ export function createFilesPage(element, app) {
   // The keyboard way to move (dragging a row onto a folder does the same).
   async function moveTo(file) {
     const { value, data } = await dialog({
-      title: tr('移动 {0}', file.name),
+      icon: 'arrow-right', title: tr('移动 {0}', file.name),
       body: html`<div class="field"><label class="field-label" for="move-input">${tr('移到文件夹')}</label><input class="input mono" id="move-input" name="path" value="${current.path}" required pattern="/.*" autocomplete="off" spellcheck="false" autofocus></div>`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('移动'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('移动'), value: 'ok', tone: 'primary' }],
     });
     if (value === 'ok') move(file.path, data.path.trim().replace(/(.)\/+$/, '$1'));
   }
@@ -370,9 +370,9 @@ export function createFilesPage(element, app) {
 
   async function mkdir(directory = current.path) {
     const { value, data } = await dialog({
-      title: tr('新建文件夹'),
+      icon: 'folder-plus', title: tr('新建文件夹'),
       body: html`<div class="field"><label class="field-label" for="mkdir-input">${tr('名称')}</label><input class="input mono" id="mkdir-input" name="name" required pattern="[^\\/]+" autocomplete="off" autofocus></div>`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('新建'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('新建'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return;
     await work(tr('正在新建…'), async () => { await api.mkdirRemote(current.id, join(directory, data.name)); await load(current.path); });
@@ -380,9 +380,9 @@ export function createFilesPage(element, app) {
 
   async function createFile(directory = current.path) {
     const { value, data } = await dialog({
-      title: tr('新建文件'),
+      icon: 'file', title: tr('新建文件'),
       body: html`<div class="field"><label class="field-label" for="touch-input">${tr('文件名')}</label><input class="input mono" id="touch-input" name="name" required pattern="[^\\/]+" placeholder="${tr('例如 notes.txt…')}" autocomplete="off" spellcheck="false" autofocus></div>`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('新建文件'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('新建文件'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return;
     await work(tr('正在新建…'), async () => { await api.createRemote(current.id, join(directory, data.name)); await load(current.path); });
@@ -399,22 +399,22 @@ export function createFilesPage(element, app) {
 
   async function goto() {
     const { value, data } = await dialog({
-      title: tr('前往路径'),
+      icon: 'folder', title: tr('前往路径'),
       body: html`<div class="field"><label class="field-label" for="goto-input">${tr('绝对路径')}</label><input class="input mono" id="goto-input" name="path" value="${current.path}" required pattern="/.*" autocomplete="off" autofocus></div>`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('前往'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('前往'), value: 'ok', tone: 'primary' }],
     });
     if (value === 'ok') list(data.path.trim());
   }
 
   async function resolveConflict(event) {
     const { value, data } = await dialog({
-      title: tr('{0} 已存在', event.name),
+      icon: 'status-warning', tone: 'warning', title: tr('{0} 已存在', event.name),
       body: html`
         <p>${event.conflictType === 'directory' ? tr('目标位置已经有同名文件夹。') : tr('目标位置已经有同名文件。')}</p>
         ${event.existing && event.incoming ? html`<p class="text-muted text-xs">${tr('现有：{0} · {1}', bytes(event.existing.size), when(event.existing.modified))}<br>${tr('新的：{0} · {1}', bytes(event.incoming.size), when(event.incoming.modified))}</p>` : ''}
         <label class="check"><input type="checkbox" name="all">${tr('后续冲突都这样处理')}</label>`,
       actions: [
-        { label: tr('取消传输'), value: 'cancel', tone: 'ghost' },
+        { label: tr('取消传输'), value: 'cancel' },
         { label: tr('跳过'), value: 'skip' },
         { label: tr('保留两者'), value: 'rename' },
         { label: event.conflictType === 'directory' ? tr('合并') : tr('覆盖'), value: 'overwrite', tone: 'primary' },

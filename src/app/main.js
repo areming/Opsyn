@@ -134,7 +134,7 @@ async function credentials(hostId, { force = false, reason = '' } = {}) {
     if (!needsPassword && !needsPassphrase) continue;
     const label = needsPassword ? tr('密码') : tr('私钥口令');
     const { value, data } = await dialog({
-      title: tr('连接 {0}', host.name),
+      icon: 'key', title: tr('连接 {0}', host.name),
       body: html`
         ${reason ? html`<p class="field-error">${ico('status-error', 'sm')}${reason}</p>` : ''}
         <p class="text-muted mono">${host.username}@${host.address}${host.port !== 22 ? ':' + host.port : ''}</p>
@@ -143,7 +143,7 @@ async function credentials(hostId, { force = false, reason = '' } = {}) {
           <input class="input" id="cred-secret" name="secret" type="password" autocomplete="off" ${needsPassword ? raw('required') : ''} autofocus>
         </div>
         ${needsPassword ? html`<label class="check"><input type="checkbox" name="remember" ${store.get().delegateOn ? raw('checked') : ''}><span title="${tr('用系统加密保存在本机，不会上传。其他智能体派来的活要用保存的密码连接')}">${tr('记住密码')}</span></label>` : ''}`,
-      actions: [{ label: tr('取消'), value: 'cancel', tone: 'ghost' }, { label: tr('连接'), value: 'ok', tone: 'primary' }],
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('连接'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return null;
     if (needsPassword) {
@@ -170,14 +170,14 @@ async function showPrompt({ id, options }) {
   const buttons = options.buttons || [tr('取消'), tr('确定')];
   const tone = options.type === 'warning' || options.type === 'error' ? 'danger' : 'primary';
   const { value } = await dialog({
-    title: options.message,
+    icon: tone === 'danger' ? 'status-warning' : 'shield', tone: tone === 'danger' ? 'danger' : 'accent', title: options.message,
     // One paragraph per line; fingerprints get their own monospace block so they can be compared.
     body: html`<div class="prompt-detail">${String(options.detail || '').split(/\n+/).filter(Boolean).map(line => /^(SHA256|MD5):/.test(line.trim())
       ? html`<code class="fingerprint">${line.trim()}</code>`
       : html`<p>${line}</p>`)}</div>`,
     actions: buttons.map((label, index) => ({
       label, value: String(index),
-      tone: index === buttons.length - 1 && buttons.length > 1 ? tone : 'ghost',
+      tone: index === buttons.length - 1 && buttons.length > 1 ? tone : '',
     })),
     onOpen: element => openPrompts.set(id, element),
   });

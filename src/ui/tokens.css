@@ -43,8 +43,6 @@
   --warning: #f2c46d;
   --warning-soft: #f2c46d1f;
   --danger: #f0a0a3;
-  --danger-hover: #f0b6b6;
-  --danger-ink: #3d1519;       /* text on solid danger */
   --danger-soft: #eaa1a11f;
   --info: #6cc7f0;
   --info-soft: #6cc7f01f;
@@ -60,6 +58,41 @@
   --edge-highlight: inset 0 1px 0 #ffffff0d;
   --glow-live: 0 0 0 1px #7fe0c62e, 0 12px 32px -16px #7fe0c659;
   --panel-gradient: linear-gradient(180deg, #1a212c 0%, #161c25 64%);
+
+  /* ── Controls: the app icon's material. Lit from above: a lighter top, a deeper bottom, a firm
+     edge, a bright top line. Mixed from the palette's own tokens, so every palette gets it. ── */
+  --control-top: color-mix(in srgb, var(--text) 11%, var(--surface-raised));
+  --control-bottom: color-mix(in srgb, var(--text) 3%, var(--surface-raised));
+  --control-edge: color-mix(in srgb, var(--line-strong) 80%, var(--line));
+  --solid-top: color-mix(in srgb, var(--accent) 86%, #ffffff);
+  --solid-bottom: color-mix(in srgb, var(--accent) 86%, #000000);
+  --solid-edge: color-mix(in srgb, var(--accent) 62%, #000000);
+  --danger-top: #c9434f;       /* solid danger: deeper than --danger, which is for text */
+  --danger-bottom: #b23340;
+  --danger-edge: #8e2933;
+  --danger-ink: #ffffff;
+  --warning-top: color-mix(in srgb, var(--warning) 88%, #ffffff);
+  --warning-bottom: color-mix(in srgb, var(--warning) 86%, #000000);
+  --warning-edge: color-mix(in srgb, var(--warning) 62%, #000000);
+  --warning-ink: #2e1f02;
+  --wash-hover: #ffffff12;     /* laid over a control on hover / press */
+  --wash-press: #0000002e;
+  --raise: inset 0 1px 0 #ffffff1a, 0 1px 2px #00000066;
+  --raise-solid: inset 0 1px 0 #ffffff59, 0 1px 2px #00000066;
+  --raise-accent: var(--raise-solid), 0 4px 12px -4px color-mix(in srgb, var(--accent) 45%, transparent);
+  --sunk: inset 0 1px 2px #00000066;
+  --knob: linear-gradient(180deg, #ffffff, #dfe4ea);
+  --knob-shadow: 0 1px 2px #00000080;
+  --tile-ground: var(--sidebar-bg);   /* under the tinted icon tile in dialogs */
+  --tile-face: linear-gradient(180deg, color-mix(in srgb, var(--accent) 26%, var(--tile-ground)), color-mix(in srgb, var(--accent) 10%, var(--tile-ground)));
+  --tile-raise: inset 0 0 0 1px color-mix(in srgb, var(--accent) 30%, transparent), var(--raise);
+  --dialog-gradient: linear-gradient(180deg, color-mix(in srgb, var(--accent) 5%, var(--panel)), var(--panel) 96px);
+  --footer-bg: color-mix(in srgb, var(--bg) 45%, var(--panel));
+  /* Host cards: the same light; a live one takes the accent at the top. */
+  --card-edge: color-mix(in srgb, var(--line-strong) 45%, var(--line));
+  --card-gradient: linear-gradient(180deg, color-mix(in srgb, var(--text) 6%, var(--panel)), var(--panel) 72px);
+  --card-gradient-live: linear-gradient(180deg, color-mix(in srgb, var(--accent) 11%, var(--panel)), var(--panel) 88px);
+  --card-shadow: inset 0 1px 0 #ffffff14, 0 1px 2px #00000059, 0 10px 24px -14px #000000b3;
 
   /* ── Terminal ─────────────────────────────────────────── */
   --terminal-bg: #0a0e14;
@@ -204,8 +237,6 @@
   --warning: #8f5b00;
   --warning-soft: #f6ecd6;
   --danger: #b63341;
-  --danger-hover: #9e2a37;
-  --danger-ink: #ffffff;
   --danger-soft: #f7e1e3;
   --info: #1f65a8;
   --info-soft: #e0ebf7;
@@ -241,6 +272,27 @@
   --edge-highlight: inset 0 1px 0 #ffffff;
   --glow-live: 0 0 0 1px #0f7f6933, 0 12px 28px -18px #0f7f6966;
   --panel-gradient: linear-gradient(180deg, #ffffff 0%, #fbfcfe 100%);
+
+  --control-top: #ffffff;
+  --control-bottom: color-mix(in srgb, var(--text) 5%, var(--panel));
+  --control-edge: var(--line-strong);
+  --solid-top: color-mix(in srgb, var(--accent) 97%, #ffffff);
+  --solid-edge: color-mix(in srgb, var(--accent) 74%, #000000);
+  --danger-top: #c23c4a;
+  --danger-bottom: #a42a38;
+  --danger-edge: #83222d;
+  --warning-top: #9a6407;
+  --warning-bottom: #7f5000;
+  --warning-edge: #664000;
+  --warning-ink: #ffffff;
+  --wash-hover: #1a2a3a0d;
+  --wash-press: #1a2a3a1f;
+  --raise: inset 0 1px 0 #ffffff, 0 1px 2px #1a2a3a33;
+  --raise-solid: inset 0 1px 0 #ffffff40, 0 1px 2px #1a2a3a40;
+  --sunk: inset 0 1px 2px #1a2a3a24;
+  --knob-shadow: 0 1px 2px #1a2a3a66;
+  --card-shadow: inset 0 1px 0 #ffffff, 0 1px 2px #1a2a3a1f, 0 10px 24px -14px #1a2a3a52;
+  --tile-ground: var(--panel);
 
   --shadow-popover: 0 8px 24px #1a2a3a24, 0 0 0 1px #1a2a3a14;
   --shadow-dialog: 0 24px 64px #1a2a3a33, 0 0 0 1px #1a2a3a14;

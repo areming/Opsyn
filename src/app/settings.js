@@ -398,14 +398,14 @@ export function createSettingsPage(element, app) {
     ...[['vscode', 'VS Code'], ['cursor', 'Cursor']].map(([id, name]) => ({ label: tr('在 {0} 里添加', name), icon: 'external', run: () => api.delegateInstall(id).catch(fail) })),
   ]));
   on(element, 'click', '[data-action="delegate-rotate"]', async () => {
-    if (!(await confirm({ title: tr('更换令牌？'), text: tr('已经接入的智能体会连不上，需要用新的接入命令重新配置。'), action: tr('更换令牌'), tone: 'primary' }))) return;
+    if (!(await confirm({ icon: 'key', title: tr('更换令牌？'), text: tr('已经接入的智能体会连不上，需要用新的接入命令重新配置。'), action: tr('更换令牌'), tone: 'primary' }))) return;
     try { delegate = await api.delegateRotate(); draw(); toast(tr('已更换令牌，重新复制接入命令'), { tone: 'success' }); } catch (error) { fail(error); }
   });
   app.on('delegate', async () => { if (!element.closest('[hidden]') && element.isConnected) { try { delegate = await api.delegateInfo(); draw(); } catch {} } });
   on(element, 'click', '[data-action="export-config"]', () => exportConfig(app));
   on(element, 'click', '[data-action="import-config"]', () => importConfig(app, { onDone: load }));
   on(element, 'click', '[data-action="relaunch"]', async () => {
-    if (!await confirm({ title: tr('重启 Opsyn？'), text: tr('重启后换成新的语言。打开的终端和文件连接会关闭，正在运行的助手对话会中断。'), action: tr('重启'), tone: 'primary' })) return;
+    if (!await confirm({ icon: 'refresh', title: tr('重启 Opsyn？'), text: tr('重启后换成新的语言。打开的终端和文件连接会关闭，正在运行的助手对话会中断。'), action: tr('重启'), tone: 'primary' })) return;
     api.relaunch().catch(fail);
   });
   on(element, 'click', '[data-action="open-release"]', () => api.openRelease(store.get().update?.result?.url).catch(fail));

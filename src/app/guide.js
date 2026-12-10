@@ -112,7 +112,7 @@ const SECTIONS = [
 
 export function openHelp() {
   return dialog({
-    title: tr('使用说明'),
+    icon: 'question', title: tr('使用说明'),
     wide: true,
     body: html`
       <div class="help-grid">
