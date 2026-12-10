@@ -22,6 +22,7 @@ const { Delegation } = require('./delegate.cjs');
 const { migrate } = require('./migrate.cjs');
 const { identityKey, probeInventory } = require('./host-os.cjs');
 const atomicFile = require('./atomic-file.cjs');
+const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir } = require('./app-icon.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
 const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
 const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, lowDiskSpace } = require('./updater.cjs');
@@ -65,26 +66,33 @@ function session(id) {
 const { PALETTES } = require('./ui/palettes.cjs');
 const titleColors = (theme, palette) => (PALETTES[palette] || PALETTES.opsyn).title[theme === 'light' ? 'light' : 'dark'];
 const titleBarOverlay = (theme, palette) => ({ ...titleColors(theme, palette), height: 47 });
-// Tray and window icon in the palette's colours (scripts/generate-icons.cjs). The installer, exe and
-// shortcuts keep the default — and so does the taskbar of an installed copy: Windows 11 takes the
-// button's icon from the Start menu shortcut, not from the window (decisions 2026-11-30).
-function appIcon(palette) {
-  const ext = process.platform === 'win32' ? '.ico' : '.png';
-  return palette && palette !== 'opsyn' && Object.hasOwn(PALETTES, palette)
-    ? path.join(root, 'assets', 'palettes', palette + ext)
-    : path.join(root, 'assets', 'opsyn' + ext);
+// Tray and taskbar icons in the palette's colours, dark or light (app-icon.cjs). The installer, exe
+// and shortcuts keep the default.
+const fitTray = icon => (process.platform === 'win32' || icon.isEmpty() ? icon : icon.resize({ width: 22, height: 22 }));   // .ico carries its own sizes
+const trayImage = look => fitTray(nativeImage.createFromPath(iconFile(look)));
+// Installed on Windows, the taskbar button shows the window's icon only under an identity of its own
+// (app-icon.cjs). Call after the window's icon is set. No relaunch icon: it would win over the
+// window's; pinning the button makes a shortcut from the relaunch command, with the exe's icon.
+function showTaskbarIcon(look) {
+  if (process.platform !== 'win32' || !app.isPackaged || !window || window.isDestroyed()) return;
+  const appId = taskbarIdentity(look, { dir: pinnedDir(app.getPath('appData')), exe: process.execPath, readLink: file => shell.readShortcutLink(file) });
+  if (!appId) return;
+  window.setAppDetails({ appId, relaunchCommand: `"${process.execPath}"`, relaunchDisplayName: 'Opsyn' });
+  showBusy();   // a new identity is a new button
 }
-function trayImage(palette) {
-  const icon = nativeImage.createFromPath(appIcon(palette));
-  return process.platform === 'win32' || icon.isEmpty() ? icon : icon.resize({ width: 22, height: 22 });   // .ico carries its own sizes
-}
+let windowIcon = '';
 // Window buttons, window icon and tray follow the theme and palette as soon as they change.
-function applyLook({ theme, palette }) {
+function applyLook(look) {
+  const { theme, palette } = look;
   if (process.platform === 'darwin') return;
   window?.setTitleBarOverlay?.(titleBarOverlay(theme, palette));
-  window?.setIcon?.(appIcon(palette));
-  if (!trayTimer) tray?.setImage(trayImage(palette));   // while animating, the next frame takes the new palette
-  else if (trayTimer === 'still') tray?.setImage(trayFrameImage(palette, 4));
+  if (windowIcon !== iconFile(look)) {   // every saved preference comes through here
+    windowIcon = iconFile(look);
+    window?.setIcon?.(windowIcon);
+    showTaskbarIcon(look);
+  }
+  if (!trayTimer) tray?.setImage(trayImage(look));   // while animating, the next frame takes the new look
+  else if (trayTimer === 'still') tray?.setImage(trayFrameImage(look, 4));
 }
 const PREFERENCE_DEFAULTS = { language: 'system', theme: 'dark', terminalFontSize: 14, terminalFont: 'jetbrains', terminalHighlights: true, hostView: 'grid' };
 // Interface language: the saved choice, or the system's (Chinese for any zh-* locale, English otherwise).
@@ -333,7 +341,7 @@ function installHandlers() {
         file, exe: process.execPath, pid: process.pid, version: update.download.version, current: app.getVersion(),
         elevate: !!update.download.elevate, tokens: look?.tokens, theme: preferences.theme,
         bounds: window && !window.isDestroyed() && !window.isMinimized() ? window.getBounds() : null,
-        icon: path.join(root, 'assets', 'opsyn.ico'),
+        icon: iconFile(preferences),
       }, { dir: updateDir, script: path.join(__dirname, 'update-progress.ps1'), powershell: path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') });
     } catch {}
     if (!shown) runInstaller(file, { reopen: true });
@@ -711,9 +719,10 @@ function createWindow() {
     ...(process.platform === 'darwin'
       ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 17 } }
       : { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlay(preferences.theme, preferences.palette) }),
-    icon: appIcon(preferences.palette),
+    icon: windowIcon = iconFile(preferences),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
+  showTaskbarIcon(preferences);
   window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.once('ready-to-show', () => window.show());
@@ -760,14 +769,10 @@ function trayMenu() {
 // "busy" bar; the tooltip says who asked for what. Waiting for that agent to decide is quiet.
 let activityKey = '', activityTimer = null, trayTimer = null, trayFrame = 0;
 const trayFrames = new Map();
-function trayFrameImage(palette, n) {
-  const id = Object.hasOwn(PALETTES, palette) ? palette : 'opsyn';
-  const key = id + n;
-  if (!trayFrames.has(key)) {
-    const icon = nativeImage.createFromPath(path.join(root, 'assets', 'tray', `${id}-${n}${process.platform === 'win32' ? '.ico' : '.png'}`));
-    trayFrames.set(key, process.platform === 'win32' || icon.isEmpty() ? icon : icon.resize({ width: 22, height: 22 }));
-  }
-  return trayFrames.get(key);
+function trayFrameImage(look, n) {
+  const file = trayFrameFile(look, n);
+  if (!trayFrames.has(file)) trayFrames.set(file, fitTray(nativeImage.createFromPath(file)));
+  return trayFrames.get(file);
 }
 function activityTip(list) {
   if (!list.length) return 'Opsyn';
@@ -783,6 +788,11 @@ function activityChanged() {
   if (activityTimer || quitting) return;
   activityTimer = setTimeout(() => { activityTimer = null; showActivity(); }, 200);
 }
+// The taskbar button's busy bar.
+function showBusy() {
+  const working = !!delegation?.activity().some(a => !a.waiting);
+  if (window && !window.isDestroyed()) window.setProgressBar(working ? 2 : -1, { mode: working ? 'indeterminate' : 'none' });
+}
 function showActivity() {
   if (!delegation || quitting) return;
   const list = delegation.activity();
@@ -792,21 +802,21 @@ function showActivity() {
   send({ type: 'delegate-activity', activity: list });
   const working = list.some(a => !a.waiting);
   tray?.setToolTip(activityTip(list));
-  if (window && !window.isDestroyed()) window.setProgressBar(working ? 2 : -1, { mode: working ? 'indeterminate' : 'none' });
+  showBusy();
   if (!tray) return;
   if (working && !trayTimer) {
-    if (systemPreferences.getAnimationSettings?.().prefersReducedMotion) { tray.setImage(trayFrameImage(preferences.palette, 4)); trayTimer = 'still'; return; }
-    trayTimer = setInterval(() => { trayFrame = (trayFrame + 1) % 8; tray?.setImage(trayFrameImage(preferences.palette, trayFrame)); }, 140);
+    if (systemPreferences.getAnimationSettings?.().prefersReducedMotion) { tray.setImage(trayFrameImage(preferences, 4)); trayTimer = 'still'; return; }
+    trayTimer = setInterval(() => { trayFrame = (trayFrame + 1) % 8; tray?.setImage(trayFrameImage(preferences, trayFrame)); }, 140);
   } else if (!working && trayTimer) {
     if (trayTimer !== 'still') clearInterval(trayTimer);
     trayTimer = null;
-    tray.setImage(trayImage(preferences.palette));
+    tray.setImage(trayImage(preferences));
   }
 }
 
 function createTray() {
   if (process.platform === 'darwin' || tray) return;
-  tray = new Tray(trayImage(preferences.palette));
+  tray = new Tray(trayImage(preferences));
   tray.setToolTip('Opsyn');
   tray.on('click', showWindow);
   // Built on demand so the host list and terminal count are current.
