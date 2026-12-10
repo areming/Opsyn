@@ -3,6 +3,7 @@
 // question, approval (risk gate), recovery, result. Everything else is one line.
 import { tr, LOCALE } from './i18n.mjs';
 import { api, html, raw, ico, render, $, on, dialog, confirm, toast, fail, menu, contextMenu, duration, when, escape, sectionRows, bytes, copied, selectable, uid } from './ui.js';
+import { LONG_WAIT } from './term-text.mjs';
 import { groupHosts } from './host-order.mjs';
 import { quickTasks, moveQuickTask, DEFAULT_QUICK_TASKS, QUICK_TASK_ICONS, QUICK_TASK_LIMITS } from './quick-tasks.mjs';
 
@@ -417,7 +418,9 @@ export function createAssistantPage(element, app) {
         <details class="console-row" data-state="${state}">
           <summary>
             <span class="row-state">${state === 'running' ? html`<span class="glyph-spinner" aria-hidden="true"></span>` : ico({ success: 'check', waiting: 'status-warning', skipped: 'stop' }[state] || 'close', 'sm')}</span>
-            <span class="console-label">${toolLabel(event)}</span>
+            ${state === 'running'
+              ? html`<span class="console-label" data-since="${Date.parse(event.at)}" data-long="${long(Date.parse(event.at))}"><span class="shimmer">${toolLabel(event)}</span></span>`
+              : html`<span class="console-label">${toolLabel(event)}</span>`}
             <span class="console-meta">${state === 'running' ? tr('运行中') : state === 'waiting' ? (task.origin?.kind === 'agent' ? tr('等 {0} 决定', task.origin.name) : tr('等你确认')) : state === 'skipped' ? (event.refusal === 'scope' ? tr('先对齐范围') : tr('未执行')) : r.exitCode !== undefined && r.exitCode !== 0 ? tr('退出码 {0}', r.exitCode) : elapsed}</span>
             ${ico('chevron-right', 'sm')}
           </summary>
@@ -1060,15 +1063,19 @@ export function createAssistantPage(element, app) {
   function thinkingStep() {
     const since = Date.parse(task.events.at(-1)?.at || '') || Date.now();
     const preview = thinking?.taskId === task.id && thinking.events === task.events.length ? thinking.text : '';
-    return html`<div class="msg-step thinking-step" data-thinking data-since="${since}">
+    return html`<div class="msg-step thinking-step" data-thinking data-since="${since}" data-long="${long(since)}">
       <span class="glyph-spinner" aria-hidden="true"></span><span><span class="shimmer">${tr('思考中…')}</span><span class="text-muted" data-elapsed>${elapsed(since)}</span></span>
       <span class="thinking-preview text-muted truncate" data-thinking-preview>${preview}</span>
     </div>`;
   }
+  // A step that takes long gets a light passing over its label (as in the terminal: waitLabel).
+  const longWait = since => Date.now() - since >= LONG_WAIT;
+  const long = since => (longWait(since) ? 'true' : 'false');   // html`` writes a bare false as nothing
   const elapsed = since => { const s = Math.floor((Date.now() - since) / 1000); return s >= 3 ? tr(' {0} 秒', s) : ''; };
   setInterval(() => {
     const step = $('[data-thinking]', root);
     if (step) $('[data-elapsed]', step).textContent = elapsed(Number(step.dataset.since));
+    for (const waiting of root.querySelectorAll('[data-long="false"]')) if (longWait(Number(waiting.dataset.since))) waiting.dataset.long = 'true';
   }, 1000);
   app.on('agent-thinking', event => {
     if (event.taskId !== currentId || !task) return;

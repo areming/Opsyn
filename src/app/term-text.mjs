@@ -116,13 +116,38 @@ export function inputWindow(text, cursor, width) {
   return { shown: (start ? '…' : '') + chars.slice(start, end).join(''), back };
 }
 
-// A light sweeping across the label: dim text, a bright band moving left to right.
-// Quiet on purpose: one character at normal brightness (never bold) passes over the dim label,
-// slowly (every other frame), then rests off the text for about two seconds.
-// → parts for row().
-export function shimmer(label, frame) {
-  const chars = [...label, '…'];
-  const span = chars.length + 18;
-  const at = Math.floor(frame / 2) % span;
-  return chars.map((ch, i) => [i === at ? '' : '2', ch]);
+// Waiting has two stages: the cycling star alone, then, once one step has taken this long, a light
+// passing over its label as well (the assistant page does the same in CSS).
+export const LONG_WAIT = 4000;
+
+// The light: a soft band, brightest in its middle, that crosses the label at an even speed and rests
+// off the text before the next pass. ms: since the light began; paint(0…1) → the SGR code of that
+// brightness. → parts for row(), neighbours of one colour joined.
+export function sheen(label, ms, paint) {
+  const chars = [...label];
+  const width = chars.reduce((n, ch) => n + cellWidth(ch), 0);
+  const reach = Math.min(9, Math.max(4.5, width / 4));   // half the band, in cells
+  const pass = Math.min(2200, 1300 + width * 22);
+  const at = -reach + (width + 2 * reach) * Math.min(1, (ms % (pass + 800)) / pass);
+  const parts = [];
+  let x = 0;
+  for (const ch of chars) {
+    const w = cellWidth(ch), distance = Math.abs(x + w / 2 - at);
+    const code = paint(distance < reach ? (1 + Math.cos(Math.PI * distance / reach)) / 2 : 0);
+    if (parts.length && parts.at(-1)[0] === code) parts.at(-1)[1] += ch; else parts.push([code, ch]);
+    x += w;
+  }
+  return parts;
+}
+
+// The label of a step that has taken `waited` ms: still at first, lit once it is a long wait.
+export const waitLabel = (label, waited, paint, motion = true) =>
+  (motion && waited >= LONG_WAIT ? sheen(label + '…', waited - LONG_WAIT, paint) : [[paint(0), label + '…']]);
+
+// paint for sheen from a terminal theme's colours (#rrggbb): the label sits between background and text.
+export function themePaint({ foreground, background } = {}) {
+  const rgb = hex => /^#[0-9a-f]{6}/i.test(hex || '') && [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
+  const text = rgb(foreground), back = rgb(background);
+  if (!text || !back) return t => (t > 0.5 ? '' : '2');
+  return t => '38;2;' + text.map((v, i) => Math.round(back[i] + (v - back[i]) * (0.58 + 0.42 * t))).join(';');
 }

@@ -165,7 +165,7 @@ class Panel {
       rows.push('', row(width, [codes.hint, '  ' + this.keyHint(view)]));
     }
     this.out('\x1b[?25l\x1b[H' + rows.map(r => r + '\x1b[K').join('\r\n') + '\x1b[J');
-    if (view.live?.()) this.later ||= setTimeout(() => { this.later = null; if (!this.busy && this.view === view) this.draw(); }, this.motion ? 110 : 1000);
+    if (view.live?.()) this.later ||= setTimeout(() => { this.later = null; if (!this.busy && this.view === view) this.draw(); }, this.motion ? 80 : 1000);
   }
 
   keyHint(view) {

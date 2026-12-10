@@ -9,7 +9,7 @@ const { EventEmitter } = require('node:events');
 const { createTerminalAI, toolLabel } = require('../src/app/terminal-ask.js');
 const { splitKeys } = require('./prompt.cjs');
 const { t } = require('./i18n.cjs');
-const { codes, cells, blend } = require('./style.cjs');
+const { codes, cells, blend, sheenPaint } = require('./style.cjs');
 const { SAFETY } = require('./target.cjs');
 const { row } = require('../src/app/term-text.mjs');
 
@@ -111,7 +111,7 @@ function createAssistant({ agent, events, shell, hostId, onCommand, onChatEnd = 
   };
   const toggleMode = () => { mode = mode === 'plan' ? 'auto' : 'plan'; return mode; };
   const app = Object.assign(new EventEmitter(), {
-    statusLine, hostLine, toggleMode,
+    statusLine, hostLine, toggleMode, motion, sheen: sheenPaint,
     credentials: async () => credentials(),
     hostName: id => status(id).host || id,
     chatEnded: held => { chatting = false; onChatEnd(held); },
@@ -163,14 +163,15 @@ function createAssistant({ agent, events, shell, hostId, onCommand, onChatEnd = 
     endChat() { chatting = false; },
     // The hosts of a conversation not started yet can still be changed freely.
     setHosts(hostIds) { if (chatting && !chatTab.aiTask) chatTab.hostIds = [...hostIds]; },
-    // What conversation id is doing now, for the list: { text, seconds }.
+    // What conversation id is doing now, for the list: { text, seconds, waited }
+    // (waited: ms in this step).
     step(id) {
       let task;
       try { task = agent.task(id); } catch { return null; }
       const tool = task.events.findLast(e => e.type === 'tool' && e.status === 'running');
       const since = task.events.findLast(e => e.type === 'user')?.at || task.createdAt;
       const where = tool?.args?.hostId && task.hostIds.length > 1 ? (status(tool.args.hostId).host || tool.args.hostId) + ' · ' : '';
-      return { text: tool ? where + (toolLabel(tool) || t('执行中')) : task.events.at(-1)?.streaming ? t('回答中') : t('思考中'), seconds: Math.max(0, Math.floor((Date.now() - new Date(since)) / 1000)) || 0 };
+      return { text: tool ? where + (toolLabel(tool) || t('执行中')) : task.events.at(-1)?.streaming ? t('回答中') : t('思考中'), seconds: Math.max(0, Math.floor((Date.now() - new Date(since)) / 1000)) || 0, waited: Date.now() - new Date(tool?.at || task.events.at(-1)?.at || since) || 0 };
     },
     key(data) {
       for (const key of splitKeys(data)) {   // one key at a time, as xterm gives them

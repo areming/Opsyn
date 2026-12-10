@@ -54,14 +54,17 @@ function applyTheme(name) {
 }
 const themeName = () => current;
 
-// A colour between two of the current theme's (t from 0 to 1), for fades; plain when there is no true colour.
+// A colour between two of the current theme's (t from 0 to 1), for fades.
 function blend(from, to, t) {
   const theme = THEMES[current];
   if (plain) return '';
-  if (!truecolor) return t < 0.5 ? colour(theme[from]) : colour(theme[to]);
   const a = hexRgb(theme[from]), b = hexRgb(theme[to]);
-  return `38;2;${a.map((v, i) => Math.round(v + (b[i] - v) * t)).join(';')}`;
+  const mixed = a.map((v, i) => Math.round(v + (b[i] - v) * t));
+  return truecolor ? `38;2;${mixed.join(';')}` : `38;5;${nearest256(mixed)}`;
 }
+
+// How bright a label is while a light passes over it (src/app/term-text.mjs waitLabel).
+const sheenPaint = t => blend('hint', 'text', t);
 
 const paint = code => text => (code ? `\x1b[${code}m${text}\x1b[0m` : String(text));
 // style.accent('…') reads the code when called, so it follows the theme.
@@ -72,4 +75,4 @@ const style = Object.fromEntries(['accent', 'text', 'strong', 'muted', 'hint', '
 const cells = text => [...String(text).replace(/\x1b\[[0-9;]*m/g, '')].reduce((n, ch) => n + cellWidth(ch), 0);
 const pad = (text, width) => text + ' '.repeat(Math.max(0, width - cells(text)));
 
-module.exports = { codes, style, paint, cells, pad, applyTheme, themeName, themeCodes, blend, nearest256, THEMES, plain };
+module.exports = { codes, style, paint, cells, pad, applyTheme, themeName, themeCodes, blend, sheenPaint, nearest256, THEMES, plain };

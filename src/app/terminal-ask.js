@@ -9,7 +9,7 @@
 // reply prompt hands the shell back. The conversation also shows on the assistant page.
 import { tr } from './i18n.mjs';
 import { api } from './ui.js';
-import { cellWidth, row, hang, questionOnScreen, editLine, inputWindow, shimmer } from './term-text.mjs';
+import { cellWidth, row, hang, questionOnScreen, editLine, inputWindow, waitLabel, themePaint, LONG_WAIT } from './term-text.mjs';
 
 // ---- the shell line -------------------------------------------------------------------
 
@@ -327,9 +327,7 @@ class Session {
     const width = Math.max(20, this.term.cols);
     const rows = [];
     if (this.phase === 'running' || this.phase === 'starting') {
-      const glyph = SPIN[this.frame % SPIN.length];
-      const seconds = Math.floor((Date.now() - this.since) / 1000);
-      rows.push(row(width, ['36', glyph + ' '], ...shimmer(this.label || tr('思考中'), this.frame), ['2', this.chatting && this.taskId ? this.app.texts.chatRunning(seconds) : tr('  {0}s · Esc 中断', seconds)]));
+      rows.push(this.workingRow(width));
       if (this.preview && !this.label.startsWith(tr('运行'))) rows.push(row(width, ['2', '  ⎿ ' + this.preview]));
       const status = this.statusRows(width);
       // Typed while it works: Enter sends it as an instruction that applies at once (like 补充 in the assistant page).
@@ -358,6 +356,27 @@ class Session {
     this.write(HIDE_CURSOR + rows.join('\r\n'));
     this.live = rows.length;
   }
+  // What it is doing now. A step that takes long is lit (waitLabel); the wait starts over with each step.
+  workingRow(width) {
+    const label = this.label || tr('思考中'), step = label + '\n' + (this.task?.events?.length || 0);
+    if (step !== this.step) { this.step = step; this.stepSince = Date.now(); }
+    const seconds = Math.floor((Date.now() - this.since) / 1000), motion = this.motion();
+    return row(width, ['36', (motion ? SPIN[this.frame % SPIN.length] : '✻') + ' '],
+      ...waitLabel(label, Date.now() - this.stepSince, this.app.sheen || themePaint(this.term.options?.theme), motion),
+      ['2', this.chatting && this.taskId ? this.app.texts.chatRunning(seconds) : tr('  {0}s · Esc 中断', seconds)]);
+  }
+  motion() { return this.app.motion ? this.app.motion() : !globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches; }
+  // Every other tick turns the star and draws the whole live region; between them only the lit row is
+  // drawn over in place, so the light moves smoothly without erasing anything (not while a line is
+  // being typed: the cursor is in it).
+  tick() {
+    this.ticks = (this.ticks || 0) + 1;
+    if (this.ticks % 2 === 0) { this.frame++; return this.redraw(); }
+    if (this.phase !== 'running' || !this.live || this.ahead?.text || !this.motion() || Date.now() - this.stepSince < LONG_WAIT) return;
+    const up = this.live - 1;
+    this.write('\r' + (up ? `\x1b[${up}A` : '') + this.workingRow(Math.max(20, this.term.cols)) + '\x1b[K' + (up ? `\x1b[${up}B` : ''));
+  }
+
   // The terminal edition's status line (app.statusLine: host, mode, safety level, tokens); the desktop
   // has its own status bar under the terminal.
   // In a chat the hosts are a line of their own above it (app.hostLine), with what is going on on each:
@@ -390,7 +409,7 @@ class Session {
   spin(label) {
     this.phase = this.phase === 'starting' ? 'starting' : 'running';
     this.label = label || '';
-    if (!this.timer) this.timer = setInterval(() => { this.frame++; this.redraw(); }, 110);
+    if (!this.timer) this.timer = setInterval(() => this.tick(), 55);
     this.redraw();
   }
   stopSpin() { clearInterval(this.timer); this.timer = null; }

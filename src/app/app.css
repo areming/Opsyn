@@ -969,24 +969,36 @@ div.setting { cursor: default; }
 .terminal-ask { margin-left: auto; color: var(--muted); }
 .terminal-ask .icon { color: var(--accent-text); }
 
-/* Working indicator (assistant page; the terminal draws the same in text): a cycling star and
-   a light sweeping across the label. */
+/* Working indicator (assistant page; the terminal draws the same in text, term-text.mjs): a cycling
+   star, and once a step takes long ([data-long], 4 s) a light passing over its label. */
 .glyph-spinner { display: inline-grid; place-items: center; width: var(--icon-md); color: var(--accent-text); font-size: 15px; line-height: 1; }
 .glyph-spinner::before { content: '✻'; animation: glyph 1.1s steps(1) infinite; }
 @keyframes glyph {
   0% { content: '·'; } 10% { content: '✢'; } 20% { content: '✳'; } 30% { content: '✶'; } 40% { content: '✻'; }
   50% { content: '✽'; } 60% { content: '✻'; } 70% { content: '✶'; } 80% { content: '✳'; } 90% { content: '✢'; }
 }
-/* Quiet on purpose: a narrow, low-contrast band crosses once, then rests. */
-.shimmer {
-  background: linear-gradient(90deg, var(--muted) 0 45%, color-mix(in srgb, var(--muted) 45%, var(--text)) 50%, var(--muted) 55% 100%) 100% 0 / 300% 100%;
+/* A soft band (32px to each side of its middle, its brightness falling off along a cosine) crosses the
+   label at an even speed, then rests outside it: at either end the band is just off the text. */
+.thinking-step .shimmer { color: var(--muted); }
+[data-long="true"] .shimmer {
+  --base: var(--muted);
+  background: linear-gradient(90deg,
+    var(--base) calc(50% - 32px),
+    color-mix(in srgb, var(--base) 85%, var(--text-strong)) calc(50% - 24px),
+    color-mix(in srgb, var(--base) 50%, var(--text-strong)) calc(50% - 16px),
+    color-mix(in srgb, var(--base) 15%, var(--text-strong)) calc(50% - 8px),
+    var(--text-strong) 50%,
+    color-mix(in srgb, var(--base) 15%, var(--text-strong)) calc(50% + 8px),
+    color-mix(in srgb, var(--base) 50%, var(--text-strong)) calc(50% + 16px),
+    color-mix(in srgb, var(--base) 85%, var(--text-strong)) calc(50% + 24px),
+    var(--base) calc(50% + 32px)) 100% 0 / calc(200% + 64px) 100% no-repeat;
   -webkit-background-clip: text; background-clip: text; color: transparent;
-  animation: shimmer 3.2s var(--ease-in-out) infinite;
+  animation: shimmer 2.4s linear infinite;
 }
-@keyframes shimmer { 60%, 100% { background-position: 0 0; } }
+@keyframes shimmer { 68%, 100% { background-position: 0 0; } }
 @media (prefers-reduced-motion: reduce) {
   .glyph-spinner::before { animation: none; }
-  .shimmer { animation: none; background: none; color: var(--muted); }
+  [data-long="true"] .shimmer { animation: none; background: none; color: var(--muted); }
 }
 
 /* ---- getting started (hosts page) and 使用说明 ------------------------------------ */

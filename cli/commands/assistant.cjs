@@ -3,9 +3,9 @@
 // below it the conversations, grouped by host, ↵ opens one again. → manages one: add hosts (never
 // remove: what was done on a host stays part of it), undo, clean up, archive, delete.
 const { t } = require('../i18n.cjs');
-const { codes } = require('../style.cjs');
+const { codes, sheenPaint } = require('../style.cjs');
 const prompt = require('../prompt.cjs');
-const { shimmer } = require('../../src/app/term-text.mjs');
+const { waitLabel } = require('../../src/app/term-text.mjs');
 const clean = require('./clean.cjs');
 const undo = require('./undo.cjs');
 const model = require('./model.cjs');
@@ -231,7 +231,7 @@ function sessions(ctx, panel, archived) {
     const step = task.status === 'running' && ctx.assistant.step?.(task.id);
     const frame = panel.motion ? Math.floor(Date.now() / 110) : 0;
     return {
-      ...(step ? { parts: [[codes.accent, SPIN[frame % SPIN.length] + ' '], [codes.hint, `${step.seconds}s · ` + (several ? t('{0} 台', task.hostIds.length) + ' · ' : '')], ...(panel.motion ? shimmer(step.text.slice(0, 40), frame) : [['', step.text.slice(0, 40)]])] } : {}),
+      ...(step ? { parts: [[codes.accent, SPIN[frame % SPIN.length] + ' '], [codes.hint, `${step.seconds}s · ` + (several ? t('{0} 台', task.hostIds.length) + ' · ' : '')], ...waitLabel(step.text.slice(0, 40), step.waited, sheenPaint, panel.motion)] } : {}),
       group: key.length > 16 ? key.slice(0, 15) + '…' : key, gap: i === 0,
       label: titleOf(task).slice(0, 30),
       value: [ctx.assistant.conversation === task.id ? t('当前') : '', word, several ? t('{0} 台', task.hostIds.length) : '', task.origin?.kind === 'agent' ? t('来自 {0}', task.origin.name) : '', when(task.updatedAt)].filter(Boolean).join(' · '),
