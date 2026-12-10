@@ -40,6 +40,14 @@ try {
   Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 } catch { [void](Set-Claim 'fallback'); exit 1 }
 
+# The taskbar goes by a program's identity before its window's icon, and this one runs in powershell.exe:
+# with an identity of its own the button shows the window's icon. (WPF's own call for it; nothing is
+# compiled. Not Opsyn's identity: that one takes its icon from the shortcut to the exe being replaced.)
+try {
+  $native = [Windows.Window].Assembly.GetType('Standard.NativeMethods')
+  [void]$native.GetMethod('SetCurrentProcessExplicitAppUserModelID', [Reflection.BindingFlags]'Static, NonPublic, Public').Invoke($null, @('local.opsyn.desktop.update'))
+} catch {}   # only the taskbar icon depends on it
+
 $c = $cfg.colors
 $t = $cfg.text
 $xaml = @"
