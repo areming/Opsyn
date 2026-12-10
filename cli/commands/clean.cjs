@@ -2,7 +2,8 @@
 // changes (src/agent/footprint.cjs), not reported by the model — and the assistant cleaning up the
 // temporary part of it, keeping the results you wanted. The clean-up is an ordinary assistant run in
 // the shell: its commands pass the guard and the risk checks like any other. Without an id it is
-// the current conversation; 历史对话 opens it for any.
+// the current conversation; 助手 opens it for any. A conversation with several hosts, or one open in
+// 助手, is cleaned there instead of in the shell.
 const { t } = require('../i18n.cjs');
 const { codes } = require('../style.cjs');
 
@@ -44,8 +45,10 @@ function view(ctx, panel, id = ctx.assistant.conversation) {
     page.items = () => [
       {
         label: t('让助手清理'), hint: t('助手按记录删掉临时的东西，保留你要的结果；危险操作仍会先问你'),
-        run: () => {
-          panel.result.after = () => ctx.assistant.clean(id, task.hostIds[0] || 'localhost', QUESTION(), ctx.context());
+        run: async () => {
+          if (!await ctx.signin.prepare(ctx, panel, task.hostIds.map(hostId => ctx.hosts.get(hostId)))) return;
+          if (ctx.assistant.chatting || task.hostIds.length > 1) panel.result.chat = { hostIds: task.hostIds, id, clean: QUESTION() };
+          else panel.result.after = () => ctx.assistant.clean(id, task.hostIds[0] || 'localhost', QUESTION(), ctx.context());
           panel.close();
         },
       },
@@ -62,10 +65,11 @@ function view(ctx, panel, id = ctx.assistant.conversation) {
 
 module.exports = {
   name: 'clean',
+  hidden: true,
   group: () => t('对话'),
   title: () => t('清理'),
   hint: () => t('让助手清理当前对话留在服务器上的临时东西'),
-  view,   // (ctx, panel, id): 历史对话 passes the conversation; #/clean is the current one
+  view,   // (ctx, panel, id): 助手 passes the conversation; #/clean is the current one
   footprint,
   QUESTION,
 };

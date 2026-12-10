@@ -115,3 +115,14 @@ export function inputWindow(text, cursor, width) {
   for (let i = cursor; i < end; i++) back += w(chars[i]);
   return { shown: (start ? '…' : '') + chars.slice(start, end).join(''), back };
 }
+
+// A light sweeping across the label: dim text, a bright band moving left to right.
+// Quiet on purpose: one character at normal brightness (never bold) passes over the dim label,
+// slowly (every other frame), then rests off the text for about two seconds.
+// → parts for row().
+export function shimmer(label, frame) {
+  const chars = [...label, '…'];
+  const span = chars.length + 18;
+  const at = Math.floor(frame / 2) % span;
+  return chars.map((ch, i) => [i === at ? '' : '2', ch]);
+}

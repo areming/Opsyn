@@ -101,14 +101,14 @@ async function runOnce({ argv, agent, hosts, io = {} }) {
       await agent.pause(id).catch(() => {});
       const said = answerOf(task);
       if (said) out(said.trim() + '\n');
-      err(t('需要你决定：{0}', waitingFor(task)) + '\n' + t('运行 opsyn，在「历史对话」（#/resume）里接着这个对话。') + '\n');
+      err(t('需要你决定：{0}', waitingFor(task)) + '\n' + t('运行 opsyn，在「助手」（#/resume）里接着这个对话。') + '\n');
       return 3;
     }
     if (agent.runs.has(id) || task.status === 'running') continue;
     const answer = answerOf(task);
     if (answer) out(answer.trim() + '\n');
     if (task.status === 'failed') { err(t('失败：{0}', task.notice || '') + '\n'); return 1; }
-    if (task.status === 'needs_input') { err(t('有验收项没有通过。运行 opsyn，在「历史对话」（#/resume）里查看并接着处理。') + '\n'); return 1; }
+    if (task.status === 'needs_input') { err(t('有验收项没有通过。运行 opsyn，在「助手」（#/resume）里查看并接着处理。') + '\n'); return 1; }
     if (task.status === 'paused') { err(t('已暂停：{0}', task.notice || '') + '\n'); return 1; }
     return 0;
   }

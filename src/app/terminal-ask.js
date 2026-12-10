@@ -9,7 +9,7 @@
 // reply prompt hands the shell back. The conversation also shows on the assistant page.
 import { tr } from './i18n.mjs';
 import { api } from './ui.js';
-import { cellWidth, row, hang, questionOnScreen, editLine, inputWindow } from './term-text.mjs';
+import { cellWidth, row, hang, questionOnScreen, editLine, inputWindow, shimmer } from './term-text.mjs';
 
 // ---- the shell line -------------------------------------------------------------------
 
@@ -76,7 +76,7 @@ const bullet = (mark, lines) => lines.map((line, i) => (i ? '  ' : mark + ' ') +
 
 const shorten = (text, n = 60) => { const line = String(text || '').trim().split('\n')[0]; return line.length > n ? line.slice(0, n - 1) + '…' : line; };
 const basename = path => String(path || '').split('/').filter(Boolean).pop() || path;
-function toolLabel(event) {
+export function toolLabel(event) {
   const a = event.args || {};
   switch (event.name) {
     case 'run': return a.purpose ? `${shorten(a.purpose, 60)}  ${shorten(a.command, 40)}` : tr('运行 {0}', shorten(a.command, 80));
@@ -106,6 +106,19 @@ export function createTerminalAI({ app }) {
     s.open(question, context ?? screenText(tab.term));
   }
 
+  // A conversation with no shell question to start from (the terminal edition's 助手): its own reply
+  // box from the first message on. tab.hostIds: the hosts; tab.aiTask: the one to go on with.
+  // intro: text shown above it; held: shell output already waiting, shown when the chat is over;
+  // seen: ids of the events already on the screen (gone back to: only what came since is shown);
+  // send: a message sent at once. It can be left while the assistant works (Ctrl+Z): the work goes on.
+  function chat(tab, options = {}) {
+    if (tab.ai) return;
+    const s = new Session(tab, sessions, app);
+    s.chatting = true;
+    tab.ai = s;
+    s.openChat(options);
+  }
+
   // "问 AI" from the menu or the tab bar: put "# " on an empty shell line, or ask straight away
   // about a selection (typed into the shell as a comment, so it is in the scrollback too).
   function prompt(tab, { question, context } = {}) {
@@ -122,7 +135,7 @@ export function createTerminalAI({ app }) {
   }
 
   return {
-    begin, prompt,
+    begin, chat, prompt,
     key: (tab, data) => tab.ai?.key(data),
     hold: (tab, bytes) => tab.ai ? (tab.ai.hold(bytes), true) : false,
     detach: tab => tab.ai?.detach(),
@@ -174,6 +187,65 @@ class Session {
     } catch (error) {
       this.close(sgr('31', '✕ ' + (error?.message || String(error)).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')) + '\r\n');
     }
+  }
+
+  async openChat({ intro = '', held = [], seen = null, send = '' }) {
+    this.echoing = false;   // the shell has nothing of ours to echo
+    this.held = [...held];
+    this.write(intro);
+    this.credentials = await this.app.credentials(this.tab.hostId);
+    const id = this.tab.aiTask?.id;
+    let task = null;
+    try { task = id && await api.agentTask(id); } catch { /* deleted meanwhile */ }
+    if (!task) { this.tab.aiTask = null; return this.askFirst(); }
+    // Continued: your last message and the last thing said are shown again, the rest is in the record.
+    if (seen) this.printed = new Set(seen);
+    else {
+      const mine = send ? -1 : task.events.findLastIndex(e => e.type === 'user');
+      const last = send ? -1 : task.events.findLastIndex((e, i) => i > mine && ['assistant', 'result', 'proposal', 'approval-request'].includes(e.type) && !e.superseded);
+      task.events.forEach((e, i) => { if (i !== last && !e.streaming && e.status !== 'running') this.printed.add(e.id); });
+      if (mine >= 0) this.write(hang(dim('› ' + task.events[mine].content), this.term.cols) + '\r\n\r\n');
+      if (mine >= 0) this.since = Date.parse(task.events[mine].at) || Date.now();   // still working: for how long
+    }
+    this.task = task;
+    this.taskId = id;
+    this.registry.set(id, this);
+    if (send) return this.send(send);
+    this.phase = 'running';
+    this.refresh();
+  }
+
+  // The first message of a chat starts the conversation.
+  askFirst() {
+    this.reply('reply:first', this.app.texts.chatFirst, text => {
+      this.clearLive();
+      this.write(hang(sgr('36;1', '› ') + text, this.term.cols) + '\r\n\r\n');
+      this.phase = 'running'; this.since = Date.now(); this.spin(tr('思考中'));
+      this.act(api.agentStart({ prompt: text, hostIds: this.tab.hostIds, credentials: this.credentials, origin: 'terminal' }).then(({ id }) => {
+        this.taskId = id;
+        this.tab.aiTask = { id, at: Date.now() };
+        this.registry.set(id, this);
+      }));
+    });
+  }
+
+  // Esc, or a plan put off: back to the shell; in a chat, to its reply box, and from there out of it
+  // (app.chatEnded gets the shell output still waiting).
+  leave() {
+    if (!this.chatting) return this.close();
+    if (this.phase === 'input' && this.input?.key.startsWith('reply:')) {
+      return this.endChat();
+    }
+    this.clearLive();
+    this.stopSpin();
+    this.askReply(this.task);
+  }
+
+  endChat() {
+    const held = this.held;
+    this.held = [];
+    this.close();
+    this.app.chatEnded(held);
   }
 
   // Hand the shell back: drop the live region, show the held prompt.
@@ -257,9 +329,9 @@ class Session {
     if (this.phase === 'running' || this.phase === 'starting') {
       const glyph = SPIN[this.frame % SPIN.length];
       const seconds = Math.floor((Date.now() - this.since) / 1000);
-      rows.push(row(width, ['36', glyph + ' '], ...shimmer(this.label || tr('思考中'), this.frame), ['2', tr('  {0}s · Esc 中断', seconds)]));
+      rows.push(row(width, ['36', glyph + ' '], ...shimmer(this.label || tr('思考中'), this.frame), ['2', this.chatting && this.taskId ? this.app.texts.chatRunning(seconds) : tr('  {0}s · Esc 中断', seconds)]));
       if (this.preview && !this.label.startsWith(tr('运行'))) rows.push(row(width, ['2', '  ⎿ ' + this.preview]));
-      const status = this.statusRow(width);
+      const status = this.statusRows(width);
       // Typed while it works: Enter sends it as an instruction that applies at once (like 补充 in the assistant page).
       if (this.ahead?.text) {
         rows.push(row(width, ['2', tr('  ↵ 作为补充要求发送 · Ctrl+C 清空 · Esc 中断')]));
@@ -268,18 +340,19 @@ class Session {
         this.writeInput(rows, back, status);
         return;
       }
-      if (status) rows.push(status);
+      rows.push(...status);
     } else if (this.phase === 'menu') {
       const { options, index } = this.menu;
       options.forEach((option, i) => rows.push(i === index
         ? row(width, ['36;1', `❯ ${i + 1}. ${option.label}`], ['2', option.hint ? '  ' + option.hint : ''])
         : row(width, ['', `  ${i + 1}. ${option.label}`], ['2', option.hint ? '  ' + option.hint : ''])));
       rows.push(row(width, ['2', tr('  ↑↓ 选择 · ↵ 确认 · Esc {0}', this.menu.escLabel || tr('取消'))]));
+      if (this.chatting) rows.push(...this.statusRows(width));
     } else if (this.phase === 'input') {
       rows.push(row(width, ['2', this.input.hint]));
       const { shown, back } = inputWindow(this.input.text, this.input.cursor, width - 4);
       rows.push(sgr('36;1', '› ') + shown);
-      this.writeInput(rows, back, this.statusRow(width));
+      this.writeInput(rows, back, this.statusRows(width));
       return;
     }
     this.write(HIDE_CURSOR + rows.join('\r\n'));
@@ -287,16 +360,29 @@ class Session {
   }
   // The terminal edition's status line (app.statusLine: host, mode, safety level, tokens); the desktop
   // has its own status bar under the terminal.
-  statusRow(width) {
-    const parts = this.app.statusLine?.(this.tab);
-    return parts?.length ? row(width, ...parts) : '';
+  // In a chat the hosts are a line of their own above it (app.hostLine), with what is going on on each:
+  // busy, waiting for you, or how its last step since your message went.
+  statusRows(width) {
+    const lines = [this.chatting && this.app.hostLine?.(this.tab, this.hostStates(), this.frame, width), this.app.statusLine?.(this.tab)];
+    return lines.filter(parts => parts?.length).map(parts => row(width, ...parts));
   }
-  // rows ending with the input line, and the status line under it. The terminal cursor ends where the
+  hostStates() {
+    const states = {}, events = this.task?.events || [];
+    for (const e of events.slice(events.findLastIndex(x => x.type === 'user') + 1)) {
+      const hostId = e.type === 'tool' && e.args?.hostId;
+      if (!hostId || e.result?.notExecuted || states[hostId] === 'busy') continue;
+      states[hostId] = e.status === 'running' ? (this.phase === 'running' ? 'busy' : '') : e.result?.error || ['failed', 'interrupted', 'timeout'].includes(e.status) ? 'failed' : 'ok';
+    }
+    const asked = this.task?.interaction;
+    if (asked?.status === 'pending' && asked.hostId && this.phase !== 'running') states[asked.hostId] = 'waiting';
+    return states;
+  }
+  // rows ending with the input line, and the status lines under it. The terminal cursor ends where the
   // next character goes: the status line is written first, then the input line above it. clearLive
   // starts with \r and erases downwards, so it takes the status line with it.
   writeInput(rows, back, status) {
     const input = rows.at(-1), above = rows.slice(0, -1).map(line => line + '\r\n').join('');
-    this.write(SHOW_CURSOR + above + (status ? '\r\n' + status + '\r\x1b[1A' : '') + input + (back ? `\x1b[${back}D` : ''));
+    this.write(SHOW_CURSOR + above + (status.length ? status.map(line => '\r\n' + line).join('') + `\r\x1b[${status.length}A` : '') + input + (back ? `\x1b[${back}D` : ''));
     this.live = rows.length;
   }
   redraw() { if (this.phase !== 'ended') { this.clearLive(); this.draw(); } }
@@ -339,7 +425,7 @@ class Session {
       const tool = [...task.events].reverse().find(e => e.type === 'tool' && e.status === 'running');
       const streaming = task.events.at(-1)?.streaming;
       if (this.phase !== 'running') { this.phase = 'running'; }
-      this.label = tool ? toolLabel(tool) || tr('执行中') : streaming ? tr('回答中') : tr('思考中');
+      this.label = tool ? (toolLabel(tool) && this.at(tool.args?.hostId) + toolLabel(tool)) || tr('执行中') : streaming ? tr('回答中') : tr('思考中');
       if (!this.timer) this.spin(this.label); else this.redraw();
       return;
     }
@@ -351,6 +437,9 @@ class Session {
     if (task.status === 'plan_ready' && task.proposal && !task.proposal.questions?.length) return this.planMenu(task.proposal);
     this.askReply(task);
   }
+
+  // "web1 · " before what is done on a host, when the conversation has several (the terminal edition).
+  at(hostId) { return hostId && (this.task?.hostIds?.length || 0) > 1 && this.app.hostName ? this.app.hostName(hostId) + ' · ' : ''; }
 
   // Committed text for one event; '' to skip it, null if it is not final yet.
   render(event, task) {
@@ -365,12 +454,12 @@ class Session {
         if (!label || event.result?.notExecuted) return '';
         const failed = ['failed', 'interrupted', 'timeout'].includes(event.status) || event.result?.error;
         if (event.status === 'failed' && GUARD.test(event.result?.error || '')) return '';   // refused before running; the next step shows
-        const head = sgr(failed ? '31' : '32', '●') + ' ' + sgr('1', label) + '\r\n';
+        const head = sgr(failed ? '31' : '32', '●') + ' ' + sgr('36', this.at(event.args?.hostId)) + sgr('1', label) + '\r\n';
         return head + this.toolSummary(event, failed);
       }
       case 'approval-request': {
         const r = event.request;
-        return sgr('33', tr('⚠  需要确认：') + (r.purpose ? `${r.purpose}（${r.reason}）` : r.reason)) + '\r\n' + (r.command ? sgr('36', '  $ ' + r.command.replace(/\n/g, '\r\n    ')) : sgr('36', tr('  写入 ') + r.path)) + '\r\n';
+        return sgr('33', tr('⚠  需要确认：') + this.at(r.hostId) + (r.purpose ? `${r.purpose}（${r.reason}）` : r.reason)) + '\r\n' + (r.command ? sgr('36', '  $ ' + r.command.replace(/\n/g, '\r\n    ')) : sgr('36', tr('  写入 ') + r.path)) + '\r\n';
       }
       case 'proposal': {
         const p = event.proposal;
@@ -445,7 +534,7 @@ class Session {
     this.stopSpin();
     this.clearLive();
     this.write(hang(sgr('31', '✕ ' + String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '')), this.term.cols) + '\r\n');
-    if (!this.taskId) return this.close();
+    if (!this.taskId) { if (this.chatting) return this.askFirst(); return this.close(); }
     this.phase = 'starting';
     this.refresh();
   }
@@ -461,8 +550,8 @@ class Session {
   planMenu(proposal) {
     this.showMenu('plan:' + proposal.revision, [
       { label: tr('执行方案'), run: () => api.agentExecutePlan({ id: this.taskId, revision: proposal.revision, credentials: this.credentials }) },
-      { label: tr('修改方案…'), hint: tr('说说要改哪里'), run: () => this.askReply(this.task, tr('说说方案要改哪里，↵ 发送 · Esc 回到命令行')) },
-      { label: tr('先不做'), run: () => this.close() },
+      { label: tr('修改方案…'), hint: tr('说说要改哪里'), run: () => this.askReply(this.task, this.chatting ? this.app.texts.chatPlan : tr('说说方案要改哪里，↵ 发送 · Esc 回到命令行')) },
+      { label: tr('先不做'), run: () => this.leave() },
     ], { escLabel: tr('先不做'), onEsc: 2 });
   }
 
@@ -479,12 +568,12 @@ class Session {
         return this.act(api.agentAnswer({ id: this.taskId, requestId: request.id, answers, credentials: this.credentials }));
       }
       this.commit(sgr('36', '? ') + sgr('1', q.question) + '\r\n');
-      const typed = () => this.reply(`${key}:${q.id}:text`, tr('输入回答，↵ 发送 · Esc 回到命令行'), text => { answers.push({ questionId: q.id, text }); this.clearLive(); this.write(hang(dim('  → ' + text), this.term.cols) + '\r\n'); next(); });
+      const typed = () => this.reply(`${key}:${q.id}:text`, this.chatting ? this.app.texts.chatAnswer : tr('输入回答，↵ 发送 · Esc 回到命令行'), text => { answers.push({ questionId: q.id, text }); this.clearLive(); this.write(hang(dim('  → ' + text), this.term.cols) + '\r\n'); next(); });
       if (!q.options.length) return typed();
       const options = q.options.map((o, i) => ({ label: o.label + (i === q.recommendedOption ? tr('（推荐）') : ''), hint: o.description, run: () => { answers.push({ questionId: q.id, optionIndex: i }); next(); } }));
       options.push({ label: tr('自己输入…'), run: typed });
       this.menu = null;
-      this.showMenu(`${key}:${q.id}`, options, { escLabel: tr('回到命令行') });
+      this.showMenu(`${key}:${q.id}`, options, { escLabel: this.chatting ? this.app.texts.chatSkip : tr('回到命令行') });
       // pick() would start the spinner between questions; options here continue the flow instead
       this.menu.flow = true;
       if (q.recommendedOption !== undefined) { this.menu.index = q.recommendedOption; this.redraw(); }
@@ -495,12 +584,14 @@ class Session {
   askReply(task, hint) {
     const status = task?.status;
     const ended = status === 'completed' || status === 'failed';
-    this.reply('reply:' + (task?.events.at(-1)?.id || ''), hint || (ended ? tr('↵ 接着问 · Esc 回到命令行') : tr('回复助手，↵ 发送 · Esc 回到命令行')), text => {
-      this.clearLive();
-      this.write(hang(sgr('36;1', '› ') + text, this.term.cols) + '\r\n\r\n');
-      this.phase = 'running'; this.since = Date.now(); this.spin(tr('思考中'));
-      this.act(api.agentResume({ id: this.taskId, message: text, credentials: this.credentials }));
-    });
+    this.reply('reply:' + (task?.events.at(-1)?.id || ''), hint || (this.chatting ? this.app.texts.chatNext : ended ? tr('↵ 接着问 · Esc 回到命令行') : tr('回复助手，↵ 发送 · Esc 回到命令行')), text => this.send(text));
+  }
+
+  send(text) {
+    this.clearLive();
+    this.write(hang(sgr('36;1', '› ') + text, this.term.cols) + '\r\n\r\n');
+    this.phase = 'running'; this.since = Date.now(); this.spin(tr('思考中'));
+    this.act(api.agentResume({ id: this.taskId, message: text, credentials: this.credentials }));
   }
 
   reply(key, hint, onSubmit) {
@@ -518,6 +609,7 @@ class Session {
     if (this.phase === 'running' || this.phase === 'starting') {
       const ahead = (this.ahead ||= { text: '', cursor: 0 });
       if (data === '\x03' && ahead.text) { this.ahead = { text: '', cursor: 0 }; this.redraw(); return; }
+      if (data === '\x1a' && this.chatting && this.taskId) return this.endChat();   // Ctrl+Z: it goes on in the background
       if ((data === '\x1b' || data === '\x03') && this.taskId && this.phase === 'running') {
         this.label = tr('正在中断');
         this.redraw();
@@ -550,7 +642,7 @@ class Session {
       else if (/^[1-9]$/.test(data) && Number(data) <= count) { menu.index = Number(data) - 1; this.choose(); }
       else if (data === '\r') this.choose();
       else if (data === '\x1b' || data === '\x03') {
-        if (menu.onEsc !== undefined) { menu.index = menu.onEsc; this.choose(); } else this.close();
+        if (menu.onEsc !== undefined) { menu.index = menu.onEsc; this.choose(); } else this.leave();
       }
       return;
     }
@@ -559,11 +651,11 @@ class Session {
       if (data === '\x1b[Z' && this.app.toggleMode) { this.app.toggleMode(); this.redraw(); return; }   // Shift+Tab: the terminal edition's mode
       if (data === '\r') {
         const text = input.text.trim();
-        if (!text) { if (input.key.startsWith('reply:')) this.close(); return; }
+        if (!text) { if (input.key.startsWith('reply:') && !this.chatting) this.close(); return; }
         this.input = null;
         input.onSubmit(text);
-      } else if (data === '\x1b') this.close();
-      else if (data === '\x03') { if (input.text) { Object.assign(input, { text: '', cursor: 0 }); this.redraw(); } else this.close(); }
+      } else if (data === '\x1b') this.leave();
+      else if (data === '\x03') { if (input.text) { Object.assign(input, { text: '', cursor: 0 }); this.redraw(); } else this.leave(); }
       else {
         const next = editLine(input, data);   // ← → Home End Delete Backspace, typing at the cursor
         if (next.text !== input.text || next.cursor !== input.cursor) { Object.assign(input, next); this.redraw(); }
@@ -584,12 +676,3 @@ class Session {
   }
 }
 
-// A light sweeping across the label: dim text, a bright band moving left to right.
-// Quiet on purpose: one character at normal brightness (never bold) passes over the dim label,
-// slowly (every other frame), then rests off the text for about two seconds.
-function shimmer(label, frame) {
-  const chars = [...label, '…'];
-  const span = chars.length + 18;
-  const at = Math.floor(frame / 2) % span;
-  return chars.map((ch, i) => [i === at ? '' : '2', ch]);
-}

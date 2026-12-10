@@ -73,10 +73,11 @@ function save(ctx, change) {
   ctx.hosts.reload();
 }
 
-async function add(ctx, panel) {
+// stay: only the entry in the config (助手 signs in itself); resolves the name.
+async function add(ctx, panel, { stay = false } = {}) {
   const host = await panel.ask(async () => {
     const value = await details(ctx);
-    if (!value) return null;
+    if (!value || stay) return value;
     const how = await prompt.choose(ctx.keys, {
       title: t('登录方式'),
       options: [
@@ -90,6 +91,7 @@ async function add(ctx, panel) {
   if (!host) return;
   save(ctx, text => edit.addHost(text, host));
   panel.note(t('已添加 {0}（{1}），写入 ~/.ssh/config', host.name, shortAddress({ username: host.user, ...host })));
+  if (stay) return host.name;
   connect(ctx, panel, { name: host.name }, { setup: host.setup });
 }
 
@@ -173,9 +175,10 @@ function view(ctx, panel) {
 }
 
 module.exports = {
+  add,
+  levelItem,
   name: 'host',
   group: () => t('连接'),
-  aliases: ['hosts'],
   title: () => t('主机'),
   hint: () => t('连接、添加和管理服务器'),
   view,

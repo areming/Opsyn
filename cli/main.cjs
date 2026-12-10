@@ -5,6 +5,7 @@
 // Commands run exactly as in a plain terminal. A line starting with # goes to Opsyn:
 //   # 问题      the assistant takes over the screen until it is done, then hands the shell back
 //   #          the home page again
+//   助手       (on the home page) a conversation on the hosts you choose, without the shell
 //   # /命令     one of Opsyn's own commands (# /help lists them)
 // Inside the desktop app's terminal, opsyn tells the app it is running (ESC ] 6973 ; nest ; 1|0 BEL)
 // so the app leaves "#" to it.
@@ -125,6 +126,7 @@ function main(argv = process.argv.slice(2)) {
   const events = new EventEmitter();
   const hosts = createHosts({ config });
   const { createTarget, verifyHost } = require('./target.cjs');
+  const signin = require('./signin.cjs').createSignin({ hosts, verify: verifyHost });
   const { trackLine } = require('../src/app/terminal-ask.js');
   const { questionOnScreen } = require('../src/app/term-text.mjs');
   // Host keys are checked against known_hosts (cli/target.cjs verifyHost); never taken on trust.
@@ -142,6 +144,7 @@ function main(argv = process.argv.slice(2)) {
   let keyHandler = null;    // the command's current prompt
   let commandRunning = false;
   let exiting = false;
+  let ending = false;       // 退出 was chosen
 
   const shell = new Shell({
     runtime: paths.ensurePrivate(paths.runtimeDir()),
@@ -166,12 +169,18 @@ function main(argv = process.argv.slice(2)) {
     onExit: code => quit(code),
   });
   // A command typed in the assistant's reply box: echo it, run it, then show the shell prompt the
-  // assistant was holding back.
-  const fromReplyBox = (line, pending) => withScreen(c => {
+  // assistant was holding back. Typed in a conversation of 助手, it is gone on with afterwards, unless
+  // the command led somewhere else (the shell, another conversation, out).
+  const fromReplyBox = (line, pending, chatting) => withScreen(async c => {
     c.out(sgr(codes.accentStrong, '› ') + line + '\r\n');
-    return commands.run(c, line.replace(/^#\s*/, ''));
+    const result = await commands.run(c, line.replace(/^#\s*/, '')) || {};
+    if (!chatting || result.chat) return result;
+    if (result.shell || result.typed || result.after || ending) { assistant.endChat(); return result; }
+    return { chat: assistant.chatting };
   }, pending);
-  const assistant = createAssistant({ agent, events, shell, hostId: 'localhost', onCommand: fromReplyBox,
+  // Esc in a conversation of 助手: back to its page.
+  const backToAssistant = pending => withScreen(c => commands.run(c, '/assistant'), pending);
+  const assistant = createAssistant({ agent, events, shell, hostId: 'localhost', onCommand: fromReplyBox, onChatEnd: backToAssistant, credentials: signin.credentials, motion: () => config.get('motion') !== false,
     status: id => { try { const host = hosts.get(id); return { host: host.local ? machine : host.name, level: host.securityLevel }; } catch { return {}; } },
     mcp: () => !!mcp?.info().serving });
   const target = createTarget({ hosts, shell, machine, system });
@@ -183,12 +192,14 @@ function main(argv = process.argv.slice(2)) {
     return { host, label: target.label(host), safety: target.safety(host) };
   };
   const ctx = {
-    agent, config, assistant, out, hosts, target, mcp,
+    agent, config, assistant, out, hosts, target, mcp, signin, terminal,
     context: () => screen.recent(),   // what is on the screen, for the assistant
     keys: { next: handler => { keyHandler = handler; } },
     status: () => {
-      const now = hostNow();
-      return { version: `${VERSION} · ${t('终端版测试')}`, directory: paths.tilde(dir), host: now.label, safety: now.safety };
+      // In a conversation of 助手: its hosts; else the host "#" is about.
+      const ids = assistant.chatting?.hostIds || [];
+      const about = ids.length ? ids.flatMap(id => { try { return [hosts.get(id)]; } catch { return []; } }) : [hostNow().host];
+      return { version: `${VERSION} · ${t('终端版测试')}`, directory: paths.tilde(dir), host: about.map(target.label).join(t('、')), safety: [...new Set(about.map(target.safety))].join(' / ') };
     },
     // What the home page shows: version, the model in use, the host, the working directory.
     info: () => {
@@ -207,8 +218,28 @@ function main(argv = process.argv.slice(2)) {
     detectedTheme: null,   // the terminal's background, 'dark' | 'light' (set at start)
     // 退出 / #/exit: the shell ends, then opsyn (onExit); if the shell does not end within 2 s, opsyn
     // ends it.
-    quit: () => { shell.close(); setTimeout(() => quit(0), 2000).unref(); },
+    quit: () => { ending = true; shell.close(); setTimeout(() => quit(0), 2000).unref(); },
   };
+
+  // A program of the system (ssh, asking about a host key) has the terminal itself until it ends.
+  function terminal(file, args) {
+    return new Promise(resolve => {
+      const stay = () => {};   // its Ctrl+C is not ours
+      process.on('SIGINT', stay);
+      process.stdin.setRawMode(false);
+      process.stdin.pause();
+      const done = code => {
+        process.off('SIGINT', stay);
+        if (exiting) return;
+        process.stdin.setRawMode(true);
+        process.stdin.resume();
+        resolve(code);
+      };
+      const child = require('node:child_process').spawn(file, args, { stdio: 'inherit' });
+      child.once('error', () => done(null));
+      child.once('exit', done);
+    });
+  }
 
   // A command (or the first-run model setup) has the screen until it finishes. pending: shell output
   // already held back elsewhere (from the assistant); then we are on a fresh line and the shell's
@@ -229,6 +260,7 @@ function main(argv = process.argv.slice(2)) {
       held = null;
       out('\x1b[?25h');
       let first = true;
+      if (result?.chat) { assistant.chat(result.chat, waiting); waiting.length = 0; }   // 助手: the shell's prompt waits until it is over
       for (let bytes of waiting) {
         if (first && bytes[0] === 13 && bytes[1] === 10) bytes = bytes.subarray(2);   // we are already on a fresh line
         first = false;

@@ -11,12 +11,14 @@
 //   onType(text)         → typed text on this page (instead of j k / digits)
 //   step                 → "2/3" for the first-run setup's progress dots
 //   onBack()             → what Esc does on it (instead of going back or closing)
+//   onKey(key, item)     → true when the page handled the key itself (the host list's space and a)
+//   live()               → true while the page shows something under way: it is drawn again and again
 //   message ({ code, text }) shown under it.
-// An item is { label, value?, valueCode?, hint?, describe?, view?: () => page, run?: async panel => …,
+// An item is { label, value?, valueCode? (or parts: [[code, text], …] instead), hint?, describe?, view?: () => page, run?: async panel => …,
 // more?: () => page (opened by →, when ↵ does something else), focus?: () => … (called when it
 // becomes the chosen one) }. A page with `describe` shows every
 // item's hint beside it. Changes made in the panel are noted (panel.note) and stay on screen as a
-// line each when it closes.
+// line each when it closes. A list longer than the terminal scrolls with the choice.
 const { row } = require('../src/app/term-text.mjs');
 const { eachKey } = require('./prompt.cjs');
 const { codes, cells, pad, blend } = require('./style.cjs');
@@ -75,6 +77,7 @@ class Panel {
   close() {
     if (this.closed) return;
     this.closed = true;
+    clearTimeout(this.later);
     process.stdout.off('resize', this.onResize);
     this.out('\x1b[?1049l\x1b[?25h');
     shown--;
@@ -107,6 +110,7 @@ class Panel {
     const items = view.items();
     if (!items.length) return;
     view.index = Math.min(view.index || 0, items.length - 1);
+    if (view.onKey?.(key, items[view.index])) return;
     if (is('up', key, letters)) this.choose((view.index + items.length - 1) % items.length);
     else if (is('down', key, letters)) this.choose((view.index + 1) % items.length);
     else if (letters && /^[1-9]$/.test(key) && Number(key) <= items.length) { this.choose(Number(key) - 1); this.activate(items[view.index]); }
@@ -161,6 +165,7 @@ class Panel {
       rows.push('', row(width, [codes.hint, '  ' + this.keyHint(view)]));
     }
     this.out('\x1b[?25l\x1b[H' + rows.map(r => r + '\x1b[K').join('\r\n') + '\x1b[J');
+    if (view.live?.()) this.later ||= setTimeout(() => { this.later = null; if (!this.busy && this.view === view) this.draw(); }, this.motion ? 110 : 1000);
   }
 
   keyHint(view) {
@@ -194,18 +199,25 @@ class Panel {
     // rows, so the page stays short as items are added); gap: a blank row before the item.
     const groupWidth = Math.max(0, ...items.map(item => cells(item.group || '')));
     const gutter = groupWidth ? groupWidth + 2 : 0;
-    const rows = [];
+    const rows = [], starts = [];
     items.forEach((item, i) => {
       const chosen = i === view.index;
       const first = item.group && item.group !== items[i - 1]?.group;
       if (item.gap && i) rows.push('');
+      starts.push(rows.length);
       const labelCode = chosen ? (fade < 1 ? blend('muted', 'accent', fade) + ';1' : codes.accentStrong) : '';
-      const side = view.describe ? [chosen ? codes.muted : codes.hint, item.hint || ''] : [item.valueCode || codes.muted, item.value || ''];
+      const side = view.describe ? [[chosen ? codes.muted : codes.hint, item.hint || '']] : item.parts || [[item.valueCode || codes.muted, item.value || '']];
       rows.push(row(width,
         [codes.hint, '  ' + pad(first ? item.group : '', gutter)],
         [chosen ? codes.accent : '', chosen ? '❯ ' : '  '],
-        [labelCode, pad(item.label, labelWidth)], side));
+        [labelCode, pad(item.label, labelWidth)], ...side));
     });
+    const room = Math.max(3, (process.stdout.rows || 24) - 10);
+    if (!view.header && rows.length > room) {
+      const at = starts[view.index];
+      const from = view.offset = Math.max(0, Math.min(Math.max(at - room + 1, Math.min(view.offset || 0, at)), rows.length - room));
+      rows.splice(0, rows.length, ...rows.slice(from, from + room), row(width, [codes.hint, '  ' + t('第 {0} 项，共 {1} 项', view.index + 1, items.length)]));
+    }
     const hint = !view.describe && items[view.index]?.hint;
     if (hint) rows.push('', row(width, [codes.hint, '    ' + hint]));
     return rows;

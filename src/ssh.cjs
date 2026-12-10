@@ -13,13 +13,20 @@ function remotePath(value) {
   if (typeof value !== 'string' || !value || value.includes('\0') || value.length > 8192) throw new Error(tr('远程路径无效'));
   return value;
 }
-// auth 'ssh' (the terminal edition) signs in the way OpenSSH does, and never with a password: the
-// keys in ssh-agent (SSH_AUTH_SOCK), then the host's IdentityFile, or else the default keys in
-// ~/.ssh. A key file that needs a passphrase is skipped (add it to ssh-agent with ssh-add).
+// auth 'ssh' (the terminal edition) signs in the way OpenSSH does: the keys in ssh-agent
+// (SSH_AUTH_SOCK), then the host's IdentityFile, or else the default keys in ~/.ssh. A key file that
+// needs a passphrase is skipped (add it to ssh-agent with ssh-add). A password is used only when the
+// person typed one for this host (cli/signin.cjs, kept in memory); it goes first then, as the keys
+// were refused before it was asked for and servers count attempts.
 const DEFAULT_KEYS = ['id_ed25519', 'id_ecdsa', 'id_rsa'];
-function sshAuthMethods(host, { env = process.env, home = require('node:os').homedir() } = {}) {
+function sshAuthMethods(host, { env = process.env, home = require('node:os').homedir(), password = '' } = {}) {
   const { utils } = require('ssh2');
   const methods = [];
+  if (password) {
+    methods.push({ type: 'password', username: host.username, password });
+    // Servers that ask through PAM: one hidden prompt is the password; anything else (a one-time code) is not answered.
+    methods.push({ type: 'keyboard-interactive', username: host.username, prompt: (_name, _text, _lang, prompts, finish) => finish(prompts.length === 1 && !prompts[0].echo ? [password] : []) });
+  }
   if (env.SSH_AUTH_SOCK) methods.push({ type: 'agent', username: host.username, agent: env.SSH_AUTH_SOCK });
   const files = host.keyPath ? [host.keyPath] : DEFAULT_KEYS.map(name => path.join(home, '.ssh', name));
   for (const file of files) {
@@ -33,7 +40,7 @@ function sshAuthMethods(host, { env = process.env, home = require('node:os').hom
     if (parsed instanceof Error) continue;   // needs a passphrase, or not a key
     methods.push({ type: 'publickey', username: host.username, key });
   }
-  if (!methods.length) throw new Error(tr('无法登录 {0}：没有运行中的 ssh-agent，也没有不需要口令的私钥。请先用 ssh-add 添加密钥。', host.name));
+  if (!methods.length) throw Object.assign(new Error(tr('无法登录 {0}：没有运行中的 ssh-agent，也没有不需要口令的私钥。请先用 ssh-add 添加密钥。', host.name)), { level: 'client-authentication' });
   return methods;
 }
 
@@ -61,7 +68,7 @@ class SSHSession extends EventEmitter {
         const socket = previous ? await previous.forward(host) : undefined;
         if (this.closed) { socket?.destroy(); throw new Error(tr('连接已取消')); }
         try { await peer.connect(host, credentials[host.id] || {}, fingerprint => verifyHost(host, fingerprint), socket); }
-        catch (error) { socket?.destroy(); throw new Error(tr('{0}：{1}', host.name, error.message)); }
+        catch (error) { socket?.destroy(); throw Object.assign(new Error(tr('{0}：{1}', host.name, error.message)), { hostId: host.id, denied: error.level === 'client-authentication' }); }
         previous = peer;
       }
       SSHSession.observe?.(route.at(-1).id, this);
@@ -84,7 +91,7 @@ class SSHSession extends EventEmitter {
   async connect(host, credentials, verifyHost, socket) {
     if (this.closed) throw new Error(tr('连接已取消'));
     const client = this.client;
-    let refusal = null;
+    let refusal = null, noKey = null;
     const options = {
       host: host.address, port: host.port, username: host.username,
       readyTimeout: 120000, keepaliveInterval: 15000, keepaliveCountMax: 3,
@@ -102,10 +109,13 @@ class SSHSession extends EventEmitter {
       options.privateKey = fs.readFileSync(host.keyPath);
       options.passphrase = credentials.passphrase || undefined;
     } else if (host.auth === 'ssh') {
-      options.authHandler = sshAuthMethods(host);
+      // Without any key the server is still reached first: a changed host key or a server that is down
+      // is what is said then, not the missing key.
+      try { options.authHandler = sshAuthMethods(host, { password: credentials.password || '' }); }
+      catch (error) { noKey = error; options.authHandler = [{ type: 'none', username: host.username }]; }
     } else { options.password = credentials.password; }
     await new Promise((resolve, reject) => {
-      const fail = error => { cleanup(); reject(refusal instanceof Error ? refusal : error); };
+      const fail = error => { cleanup(); reject(refusal instanceof Error ? refusal : noKey && error.level === 'client-authentication' ? noKey : error); };
       const close = () => fail(new Error(tr('连接在认证完成前已关闭')));
       const ready = () => { cleanup(); this.connected = true; resolve(); };
       const cleanup = () => { client.off('error', fail); client.off('close', close); client.off('ready', ready); };

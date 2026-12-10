@@ -6,9 +6,8 @@ const { t } = require('../i18n.cjs');
 const { codes } = require('../style.cjs');
 const prompt = require('../prompt.cjs');
 
-// The current conversation's undo offer: { id, records } or null.
-function offer(ctx) {
-  const id = ctx.assistant.conversation;
+// The undo offer of conversation id (the current one by default): { id, records } or null.
+function offer(ctx, id = ctx.assistant.conversation) {
   if (!id) return null;
   try {
     if (!ctx.agent.task(id).recovery) return null;
@@ -19,11 +18,11 @@ function offer(ctx) {
 
 const hostName = (ctx, id) => { try { return ctx.hosts.get(id).name; } catch { return id; } };
 
-function view(ctx, panel) {
+function view(ctx, panel, id = ctx.assistant.conversation) {
   const page = {
     title: t('撤销改动'),
     items: () => {
-      const now = offer(ctx);
+      const now = offer(ctx, id);
       if (!now) return [];
       return [
         {
@@ -34,9 +33,11 @@ function view(ctx, panel) {
               options: [{ label: t('撤销改动') }, { label: t('取消') }],
             }));
             if (sure !== 0) return;
+            const hosts = [...new Set(now.records.map(r => r.hostId))].map(hostId => ctx.hosts.get(hostId));
+            if (!await ctx.signin.prepare(ctx, panel, hosts)) return;
             page.message = { code: codes.hint, text: t('正在撤销…') };
             panel.draw();
-            const result = await ctx.agent.recover({ id: now.id, action: 'undo' });
+            const result = await ctx.agent.recover({ id: now.id, action: 'undo', credentials: ctx.signin.credentials() });
             const notice = ctx.agent.task(now.id).notice || '';
             page.message = { code: result.failed ? codes.warning : codes.success, text: (result.failed ? '! ' : '✔ ') + notice };
             panel.note(result.failed ? t('已撤销 {0} 项，{1} 项未能撤销', result.restored, result.failed) : t('已撤销 {0} 项文件改动', result.restored));
@@ -58,8 +59,8 @@ function view(ctx, panel) {
       ];
     },
   };
-  if (!offer(ctx)) {
-    page.message = { code: codes.hint, text: ctx.assistant.conversation
+  if (!offer(ctx, id)) {
+    page.message = { code: codes.hint, text: id
       ? t('当前对话没有可撤销的文件改动。只有暂停或失败的任务保留文件备份，任务完成时备份已清理。')
       : t('还没有对话。助手改过文件、任务暂停或失败时，可以在这里撤销。') };
   }
@@ -68,6 +69,7 @@ function view(ctx, panel) {
 
 module.exports = {
   name: 'undo',
+  hidden: true,
   group: () => t('对话'),
   title: () => t('撤销改动'),
   hint: () => t('任务暂停或失败时，把改过的文件恢复原样'),

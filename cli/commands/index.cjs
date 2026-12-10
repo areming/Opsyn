@@ -4,7 +4,8 @@
 //
 // A command file exports { name, aliases?, title(), hint(), summary?(ctx), view?(ctx, panel), run?(ctx, panel) }:
 // view() for a page, run() for an action (new conversation, exit), which also runs straight from "#/name".
-// ctx: { agent, config, keys, assistant, out, status(), info(), quit() }.
+// hidden: not on the home page (what 助手 already offers for each conversation), only as "#/name".
+// ctx: { agent, config, keys, assistant, signin, terminal(), out, status(), info(), quit() }.
 const { t } = require('../i18n.cjs');
 const { codes } = require('../style.cjs');
 const { Panel, sleep } = require('../panel.cjs');
@@ -16,8 +17,10 @@ const COMMANDS = [
   require('./host.cjs'),
   require('./model.cjs'),
   require('./mcp.cjs'),
+  require('./assistant.cjs'),
   require('./new.cjs'),
-  require('./conversations.cjs'),
+  require('./hosts.cjs'),
+  require('./add.cjs'),
   require('./undo.cjs'),
   require('./clean.cjs'),
   require('./status.cjs'),
@@ -37,7 +40,7 @@ function find(name) {
 }
 
 // The home page: the brand and what the assistant will use, then 开始 and every command with what
-// it does. launch: opened by starting opsyn (the wordmark is written out; 开始 rather than 返回命令行).
+// it does. result.shell: the shell was asked for (a conversation of 助手 is not returned to). launch: opened by starting opsyn (the wordmark is written out; 开始 rather than 返回命令行).
 // Typing on it goes to the shell.
 function home(ctx, panel, { launch = false, intro = 'short' } = {}) {
   return {
@@ -53,10 +56,10 @@ function home(ctx, panel, { launch = false, intro = 'short' } = {}) {
       // After a host was chosen on 主机: 开始 connects to it (ctx.connect: { name, command }).
       ctx.connect
         ? { label: t('连接 {0}', ctx.connect.name), hint: t('在 shell 里执行 {0}', ctx.connect.command), run: () => { panel.result.typed = ctx.connect.command + '\r'; ctx.connect = null; panel.close(); } }
-        : { label: launch ? t('开始') : t('返回命令行'), hint: t('在你的 shell 里工作，# 问题 随时向助手提问'), run: () => panel.close() },
-      ...COMMANDS.map((c, i) => ({
+        : { label: launch ? t('开始') : t('返回命令行'), hint: t('在你的 shell 里工作，# 问题 随时向助手提问'), run: () => { panel.result.shell = true; panel.close(); } },
+      ...COMMANDS.filter(c => !c.hidden).map((c, i) => ({
         label: c.title(),
-        hint: c.hint(),
+        hint: c.hint(ctx),
         group: c.group(),
         gap: i === 0,   // a blank row between 开始 and the groups
         ...(c.view ? { view: () => c.view(ctx, panel) } : { run: () => c.run(ctx, panel) }),

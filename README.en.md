@@ -50,7 +50,8 @@ It installs one file, `opsyn` (Linux x86_64, no Node needed), and changes no she
 - The first run sets up a model. Then choose Start on the home page to reach the command line and ask, for example, `# the disk is nearly full`; `#` on its own returns to the home page.
 - After `ssh web1` inside opsyn, `#` asks about web1. The Hosts page connects, adds (written to `~/.ssh/config`, with key login set up if you like), edits and deletes hosts, and sets a safety level per host.
 - `Shift+Tab` switches between auto and plan first: in plan first the assistant only looks, and changes start once you accept its plan.
-- `#/undo` puts changed files back, `#/resume` continues an earlier conversation, `#/clean` removes what the work left behind, and `#/mcp` lets Claude Code and other agents connect.
+- Assistant on the home page takes one or more hosts and starts a conversation directly, without the shell; `/hosts` shows its hosts and adds more, and `Ctrl+Z` leaves it working in the background, so several conversations can run at once. Hosts with a working key are ready at once; for the others you type the password once (kept in memory only) and can have your public key installed. Earlier conversations are opened, archived and deleted here.
+- `#/undo` puts changed files back, `#/clean` removes what the work left behind, and `#/mcp` lets Claude Code and other agents connect.
 - In scripts: `journalctl -u nginx | opsyn -p "why does it fail to start"` prints the answer on standard output; steps that need your approval are never decided there.
 
 ## Connect Claude Code and other agents

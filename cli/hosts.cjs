@@ -5,7 +5,8 @@
 // defaults (Host * …) applied, as ssh does.
 //
 // Sign-in is OpenSSH's (auth 'ssh': ssh-agent, IdentityFile, default keys; src/ssh.cjs); host keys
-// are checked against known_hosts (cli/known-hosts.cjs). No server password is kept.
+// are checked against known_hosts (cli/known-hosts.cjs). No server password is kept on
+// disk (cli/signin.cjs holds the ones typed for 助手 in memory).
 // localhost is 谨慎 (careful): a mistake lands on the machine you are sitting at; the others 标准.
 const fs = require('node:fs');
 const os = require('node:os');
