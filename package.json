@@ -54,6 +54,11 @@
       ],
       "extendInfo": {
         "CFBundleDevelopmentRegion": "en",
+        "CFBundleLocalizations": [
+          "en",
+          "zh_CN",
+          "zh_TW"
+        ],
         "NSLocalNetworkUsageDescription": "Opsyn connects to servers on your local network over SSH. 用于通过 SSH 连接局域网里的服务器。",
         "NSDownloadsFolderUsageDescription": "Opsyn shows this folder on the Files page and saves downloads here. 用于在文件页显示此文件夹并保存下载的文件。",
         "NSDocumentsFolderUsageDescription": "Opsyn opens this folder when you browse to it. 用于打开你浏览到的文件夹。",

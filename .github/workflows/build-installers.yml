@@ -106,8 +106,8 @@ jobs:
           codesign --verify --deep --strict --verbose=2 /Applications/Opsyn.app
           codesign -dv /Applications/Opsyn.app
           lipo -archs /Applications/Opsyn.app/Contents/MacOS/Opsyn
-          ls -d /Applications/Opsyn.app/Contents/Resources/*.lproj
-          ls -d /Applications/Opsyn.app/Contents/Resources/zh_CN.lproj
+          ls "/Applications/Opsyn.app/Contents/Frameworks/Electron Framework.framework/Resources" | grep lproj
+          test -f "/Applications/Opsyn.app/Contents/Frameworks/Electron Framework.framework/Resources/zh_CN.lproj/locale.pak"
           node - <<'CHECK'
           const { _electron } = require('playwright-core');
           const { execFileSync } = require('node:child_process');
