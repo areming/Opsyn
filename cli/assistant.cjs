@@ -123,7 +123,6 @@ function createAssistant({ agent, events, shell, hostId, onCommand, onChatEnd = 
       chatNext: t('继续对话，↵ 发送 · /hosts 主机 · /new 新对话 · Esc 返回助手'),
       chatRunning: seconds => t('  {0}s · Esc 中断 · Ctrl+Z 放到后台', seconds),
       chatPlan: t('说明方案要改哪里，↵ 发送 · Esc 返回助手'),
-      chatAnswer: t('输入回答，↵ 发送 · Esc 直接回复'),
       chatSkip: t('直接回复'),
     },
   });

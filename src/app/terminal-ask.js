@@ -10,6 +10,7 @@
 import { tr } from './i18n.mjs';
 import { api } from './ui.js';
 import { cellWidth, row, hang, questionOnScreen, editLine, inputWindow, waitLabel, themePaint, LONG_WAIT } from './term-text.mjs';
+import { createPanel, panelKey, panelRows, answersOf, answerText } from './ask-panel.mjs';
 
 // ---- the shell line -------------------------------------------------------------------
 
@@ -145,7 +146,7 @@ export function createTerminalAI({ app }) {
 class Session {
   constructor(tab, registry, app) {
     Object.assign(this, {
-      tab, registry, app, busy: false, epoch: 0, term: tab.term, held: [], heldBytes: 0, live: 0, phase: 'starting', menu: null, input: null,
+      tab, registry, app, busy: false, epoch: 0, term: tab.term, held: [], heldBytes: 0, live: 0, phase: 'starting', menu: null, input: null, panel: null,
       printed: new Set(), done: new Set(), preview: '', frame: 0, since: Date.now(), task: null, taskId: null, credentials: null,
       timer: null, fetching: false, again: false, label: '',
       echoing: true,   // shell output passes through until the newline after the comment
@@ -349,6 +350,11 @@ class Session {
         : row(width, ['', `  ${i + 1}. ${option.label}`], ['2', option.hint ? '  ' + option.hint : ''])));
       rows.push(row(width, ['2', tr('  ↑↓ 选择 · ↵ 确认 · Esc {0}', this.menu.escLabel || tr('取消'))]));
       if (this.chatting) rows.push(...this.statusRows(width));
+    } else if (this.phase === 'questions') {
+      const status = this.chatting ? this.statusRows(width) : [];
+      const { rows: lines, back } = panelRows(this.panel, { width, height: Math.max(6, this.term.rows - 1 - status.length), escLabel: this.chatting ? this.app.texts.chatSkip : tr('回到命令行') });
+      if (back !== null) return this.writeInput(lines, back, status);
+      rows.push(...lines, ...status);
     } else if (this.phase === 'input') {
       rows.push(row(width, ['2', this.input.hint]));
       const { shown, back } = inputWindow(this.input.text, this.input.cursor, width - 4);
@@ -483,6 +489,10 @@ class Session {
         const r = event.request;
         return sgr('33', tr('⚠  需要确认：') + this.at(r.hostId) + (r.purpose ? `${r.purpose}（${r.reason}）` : r.reason)) + '\r\n' + (r.command ? sgr('36', '  $ ' + r.command.replace(/\n/g, '\r\n    ')) : sgr('36', tr('  写入 ') + r.path)) + '\r\n';
       }
+      case 'question': {   // the questions themselves are in the panel; a disagreement is said first, with what was seen
+        const c = event.request?.concern;
+        return c ? sgr('33', tr('! 不同意见：') + c.about) + '\r\n' + dim('  ' + c.evidence.replace(/\r?\n/g, '\r\n  ')) + '\r\n' + tr('  建议：') + c.suggestion + '\r\n\r\n' : '';
+      }
       case 'proposal': {
         const p = event.proposal;
         const lines = [sgr('1', tr('◆ 方案：') + p.title), dim('  ' + p.summary)];
@@ -501,7 +511,7 @@ class Session {
       case 'recovery':   // the terminal edition says how to undo (app.texts); the desktop shows it on the assistant page
         return this.app.texts?.recovery ? dim(this.app.texts.recovery(event.count || task?.recovery?.count || 0)) + '\r\n' : '';
       default:
-        return '';   // user / answer / approval / question: shown by the prompts here
+        return '';   // user / answer / approval: shown by the prompts here
     }
   }
 
@@ -542,7 +552,7 @@ class Session {
     this.since = Date.now();
     this.spin(tr('思考中'));
     const result = option.run();
-    if (result?.then) this.act(result);
+    if (result?.then) this.act(this.undone(key, result));
   }
 
   // A user action (allow, answer, reply, pause): until it has reached the main process, a fetched
@@ -577,31 +587,33 @@ class Session {
     ], { escLabel: tr('先不做'), onEsc: 2 });
   }
 
-  // ask(): one question at a time; free-text questions use the reply prompt.
+  // ask(): all questions in one panel (ask-panel.mjs), sent together. What was already answered is
+  // kept while the panel is away (a message arriving, the conversation being redrawn).
   questionFlow(request) {
     const key = 'question:' + request.id;
-    if (this.done.has(key) || (this.menu?.key?.startsWith(key) && this.phase !== 'running') || this.input?.key?.startsWith(key)) return;
-    const answers = [];
-    const next = () => {
-      const q = request.questions[answers.length];
-      if (!q) {
-        this.done.add(key);
-        this.phase = 'running'; this.since = Date.now(); this.spin(tr('思考中'));
-        return this.act(api.agentAnswer({ id: this.taskId, requestId: request.id, answers, credentials: this.credentials }));
-      }
-      this.commit(sgr('36', '? ') + sgr('1', q.question) + '\r\n');
-      const typed = () => this.reply(`${key}:${q.id}:text`, this.chatting ? this.app.texts.chatAnswer : tr('输入回答，↵ 发送 · Esc 回到命令行'), text => { answers.push({ questionId: q.id, text }); this.clearLive(); this.write(hang(dim('  → ' + text), this.term.cols) + '\r\n'); next(); });
-      if (!q.options.length) return typed();
-      const options = q.options.map((o, i) => ({ label: o.label + (i === q.recommendedOption ? tr('（推荐）') : ''), hint: o.description, run: () => { answers.push({ questionId: q.id, optionIndex: i }); next(); } }));
-      options.push({ label: tr('自己输入…'), run: typed });
-      this.menu = null;
-      this.showMenu(`${key}:${q.id}`, options, { escLabel: this.chatting ? this.app.texts.chatSkip : tr('回到命令行') });
-      // pick() would start the spinner between questions; options here continue the flow instead
-      this.menu.flow = true;
-      if (q.recommendedOption !== undefined) { this.menu.index = q.recommendedOption; this.redraw(); }
-    };
-    next();
+    if (this.done.has(key) || (this.phase === 'questions' && this.panel?.key === key)) return;
+    this.stopSpin();
+    if (this.panel?.key !== key) this.panel = Object.assign(createPanel(request.questions), { key, requestId: request.id });
+    this.menu = this.input = null;
+    this.phase = 'questions';
+    this.redraw();
   }
+  questionKey(data) {
+    const panel = this.panel, result = panelKey(panel, data);
+    if (!result) return this.redraw();
+    this.clearLive();
+    const asked = panel.questions.map((q, i) => sgr('36', '? ') + sgr('1', q.question) + '\r\n' + (result === 'submit' ? dim('  → ' + answerText(q, panel.items[i].answer)) + '\r\n' : '')).join('');
+    this.write(hang(asked + '\r\n', this.term.cols));
+    if (result === 'leave') {
+      if (!this.chatting) this.write(dim(tr('  还没有回答，可以在助手页继续')) + '\r\n\r\n');
+      return this.leave();
+    }
+    this.done.add(panel.key);
+    this.phase = 'running'; this.since = Date.now(); this.spin(tr('思考中'));
+    this.act(this.undone(panel.key, api.agentAnswer({ id: this.taskId, requestId: panel.requestId, answers: answersOf(panel), credentials: this.credentials })));
+  }
+  // An action that did not go through: its prompt may be shown again.
+  undone(key, promise) { return promise.catch(error => { this.done.delete(key); throw error; }); }
 
   askReply(task, hint) {
     const status = task?.status;
@@ -657,6 +669,7 @@ class Session {
       if (next.text !== ahead.text || next.cursor !== ahead.cursor) { this.ahead = next; this.redraw(); }
       return;
     }
+    if (this.phase === 'questions') return this.questionKey(data);
     if (this.phase === 'menu') {
       const menu = this.menu, count = menu.options.length;
       if (data === '\x1b[A' || data === '\x1bOA' || data === 'k') { menu.index = (menu.index + count - 1) % count; this.redraw(); }
@@ -687,13 +700,6 @@ class Session {
 
   choose() {
     const option = this.menu.options[this.menu.index];
-    if (this.menu.flow) {
-      this.clearLive();
-      this.write(dim('  → ' + (option.label.endsWith(tr('（推荐）')) ? option.label.slice(0, -tr('（推荐）').length) : option.label)) + '\r\n');
-      this.menu = null;
-      option.run();
-      return;
-    }
     this.pick(option);
   }
 }

@@ -1052,8 +1052,6 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 /* Group headings inside lists: quiet labels, not titles. */
 .host-section-title, .sessions-group-title, .list-section, .menu-label { color: var(--hint); letter-spacing: 0.02em; }
 .host-section > .host-grid, .host-section > .host-lines { margin-top: 0; }
-/* Semantic highlight overlays are empty (the colour is drawn with the text): keep them out of layout. */
-.terminal-pane .xterm-decoration.opsyn-hl { display: none !important; }   /* see terminal-highlights.js */
 
 /* ---- conversation roles ------------------------------------------------------------------
    You: a tinted bubble on the right with a squared "tail" corner. The assistant: a name line at

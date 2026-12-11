@@ -108,9 +108,6 @@
   --ansi-cyan: #6fd8d0;    --ansi-bright-cyan: #9eeae3;
   --ansi-white: #d9e0ea;   --ansi-bright-white: #f5f8fc;
   /* Semantic highlights drawn over plain terminal text */
-  --hl-prompt: #7fe0c6;
-  --hl-error: #ff8d94;
-  --hl-warning: #f2c46d;
 
   /* ── Elevation (floating layers only; cards never get shadows) ── */
   --shadow-popover: 0 8px 24px #00000066, 0 0 0 1px #00000033;
@@ -247,9 +244,6 @@
   --ansi-magenta: #7a3fb5; --ansi-bright-magenta: #8d52c8;
   --ansi-cyan: #0c7a78;    --ansi-bright-cyan: #138c89;
   --ansi-white: #5a6878;   --ansi-bright-white: #1c2b3a;
-  --hl-prompt: #0f7f69;
-  --hl-error: #c22f3e;
-  --hl-warning: #8a5a00;
 
   --data-cpu: #0f8f75;
   --data-mem: #5a63d6;

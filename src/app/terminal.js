@@ -507,7 +507,7 @@ export function createTerminalPage(element, app) {
   });
 
   new ResizeObserver(fitVisible).observe(panes);
-  new MutationObserver(() => { const theme = terminalTheme(); for (const t of tabs) { t.term.options.theme = theme; t.highlights.refreshColors(); } })
+  new MutationObserver(() => { const theme = terminalTheme(); for (const t of tabs) t.term.options.theme = theme; })
     .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] });
   store.subscribe(state => {
     const { terminalFontSize: size, terminalFont, terminalHighlights } = state.preferences;

@@ -21,7 +21,6 @@
   --terminal-text: #e5e1d6;
   --terminal-muted: #959185;
   --terminal-selection: #4d3b30;
-  --hl-prompt: #ea9677;
   --data-cpu: #d97757;
   --ansi-black: #e5e1d6;
   --ansi-bright-black: #959185;
@@ -52,7 +51,6 @@
   --terminal-text: #29261f;
   --terminal-muted: #68645b;
   --terminal-selection: #f0d9cb;
-  --hl-prompt: #9e4826;
   --data-cpu: #c15f3c;
   --ansi-black: #29261f;
   --ansi-bright-black: #68645b;
@@ -84,7 +82,6 @@
   --terminal-text: #dcdce0;
   --terminal-muted: #878791;
   --terminal-selection: #34365a;
-  --hl-prompt: #a9b2ff;
   --data-cpu: #9aa5ff;
   --ansi-black: #dcdce0;
   --ansi-bright-black: #878791;
@@ -115,7 +112,6 @@
   --terminal-text: #23232a;
   --terminal-muted: #5e5e6a;
   --terminal-selection: #d9dcf7;
-  --hl-prompt: #3f48b5;
   --data-cpu: #4b55c8;
   --ansi-black: #23232a;
   --ansi-bright-black: #5e5e6a;
@@ -147,7 +143,6 @@
   --terminal-text: #dbe3d4;
   --terminal-muted: #838f7b;
   --terminal-selection: #33452a;
-  --hl-prompt: #bfe47a;
   --data-cpu: #b8e06a;
   --ansi-black: #dbe3d4;
   --ansi-bright-black: #838f7b;
@@ -178,7 +173,6 @@
   --terminal-text: #222a1c;
   --terminal-muted: #58634d;
   --terminal-selection: #dbe8c8;
-  --hl-prompt: #3b6515;
   --data-cpu: #4a7d1c;
   --ansi-black: #222a1c;
   --ansi-bright-black: #58634d;

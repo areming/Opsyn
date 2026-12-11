@@ -339,7 +339,6 @@ module.exports = {
   // ---- 助手: choosing hosts, signing in, talking ----
   '主页里的「助手」：选择一台或多台主机，直接开始对话，不经过命令行': 'on the home page: choose one or more hosts and talk to the assistant directly, without the shell',
   '说明方案要改哪里，↵ 发送 · Esc 返回助手': 'Say what to change in the plan · ↵ send · Esc back to Assistant',
-  '输入回答，↵ 发送 · Esc 直接回复': 'Type your answer · ↵ send · Esc reply in your own words',
   '直接回复': 'reply in your own words',
   '、': ', ',
   '助手': 'Assistant',
