@@ -4,6 +4,7 @@
 // so nothing is done twice. Server rows can be dragged onto a server folder to move them there.
 import { tr } from './i18n.mjs';
 import { api, html, raw, ico, render, $, $$, on, dialog, confirm, toast, fail, menu, contextMenu, message, bytes, when, uid, sectionItems, sectionRows } from './ui.js';
+import { keyLabel, mod } from './keys.mjs';
 import { groupHosts } from './host-order.mjs';
 
 const AUTH_FAILURE = /authentication|认证|密码|passphrase|All configured authentication methods failed/i;
@@ -200,7 +201,7 @@ export function createFilesPage(element, app) {
           </div>
           <label class="visually-hidden" for="editor-text">${tr('{0} 的内容', file.name)}</label>
           <textarea class="editor-text" id="editor-text" spellcheck="false" autocomplete="off" wrap="off" autocapitalize="off"></textarea>
-          <p class="field-help">${tr('Ctrl+S 保存并继续编辑')}</p>
+          <p class="field-help">${keyLabel(tr('Ctrl+S 保存并继续编辑'))}</p>
         </div>`,
       actions: [{ label: tr('关闭'), value: 'cancel' }, { label: tr('保存并关闭'), value: 'save', tone: 'primary' }],
       onOpen: element => {
@@ -235,7 +236,7 @@ export function createFilesPage(element, app) {
           } finally { saving = false; }
         }
         area.addEventListener('keydown', event => {
-          if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); save(); }
+          if (mod(event) && event.key.toLowerCase() === 's') { event.preventDefault(); save(); }
         });
         // 保存并关闭: stay open when the save fails. 关闭 / Esc with changes: ask first.
         form.addEventListener('submit', async event => {

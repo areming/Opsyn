@@ -7,10 +7,8 @@ import { api, html, ico, render, $, $$, on, fail, menu, contextMenu, message, to
 import { groupHosts } from './host-order.mjs';
 import { SemanticHighlights } from './terminal-highlights.js';
 import { view } from './telemetry.js';
+import { keyLabel, terminalKey } from './keys.mjs';
 import { createTerminalAI, trackLine, questionOf } from './terminal-ask.js';
-
-// Windows and Linux: plain Ctrl+V / Ctrl+C work too (macOS uses ⌘, which never reaches the shell).
-const PASTE_KEYS = !/Mac/.test(navigator.platform);
 
 // Terminal fonts offered in settings. JetBrains Mono ships with the app.
 export const TERMINAL_FONTS = {
@@ -325,26 +323,24 @@ export function createTerminalPage(element, app) {
     });
     term.attachCustomKeyEventHandler(event => {
       if (event.type !== 'keydown') return true;
-      const key = event.key.toLowerCase();
-      if (event.ctrlKey && event.shiftKey && key === 'c') { copySelection(tab); return false; }
-      // Ctrl+Shift+V and (Windows / Linux) Ctrl+V: the browser fires a paste event on xterm's textarea
-      // and xterm pastes from it. Only keep xterm from also sending the key itself (^V).
-      if (event.ctrlKey && !event.altKey && key === 'v' && (event.shiftKey || PASTE_KEYS)) return false;
-      // Like Windows Terminal: Ctrl+C copies when text is selected, else it interrupts.
-      if (PASTE_KEYS && event.ctrlKey && !event.shiftKey && !event.altKey && key === 'c' && term.hasSelection()) { copySelection(tab); term.clearSelection(); return false; }
-      if (event.ctrlKey && !event.shiftKey && key === 'f') { openSearch(); return false; }
-      return true;
+      const action = terminalKey(event, { selected: term.hasSelection() });
+      if (action === 'copy' || action === 'copy-clear') copySelection(tab);
+      if (action === 'copy-clear') term.clearSelection();
+      if (action === 'find') openSearch();
+      // 'paste': the browser fires a paste event on xterm's textarea and xterm pastes from it.
+      // Only keep xterm from also sending the key itself (^V).
+      return !action;
     });
     pane.addEventListener('contextmenu', event => {
       const selection = term.getSelection();
       contextMenu(event, [
-        { label: tr('复制'), icon: 'copy', hint: PASTE_KEYS ? 'Ctrl C' : 'Ctrl Shift C', run: () => copySelection(tab) },
-        { label: tr('粘贴'), icon: 'clipboard', hint: PASTE_KEYS ? 'Ctrl V' : 'Ctrl Shift V', run: () => paste(tab) },
+        { label: tr('复制'), icon: 'copy', hint: keyLabel('Ctrl C'), run: () => copySelection(tab) },
+        { label: tr('粘贴'), icon: 'clipboard', hint: keyLabel('Ctrl V'), run: () => paste(tab) },
         ...(tab.ai || tab.status !== 'ready' ? [] : [selection.trim()
           ? { label: tr('问 AI'), icon: 'assistant', run: () => ai.prompt(tab, { question: tr('看看选中的这段输出是什么情况，有问题就处理'), context: selection.trim().slice(-6000) }) }
           : { label: tr('问 AI'), icon: 'assistant', hint: tr('# 问题 ↵'), run: () => ai.prompt(tab) }]),
         'separator',
-        { label: tr('查找'), icon: 'search', hint: 'Ctrl F', run: openSearch },
+        { label: tr('查找'), icon: 'search', hint: keyLabel('Ctrl F'), run: openSearch },
         { label: tr('清屏'), icon: 'refresh', run: () => term.clear() },
       ], term.textarea);
     });

@@ -23,6 +23,7 @@ const { migrate } = require('./migrate.cjs');
 const { identityKey, probeInventory } = require('./host-os.cjs');
 const atomicFile = require('./atomic-file.cjs');
 const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir } = require('./app-icon.cjs');
+const { macMenu } = require('./app-menu.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
 const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
 const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, lowDiskSpace } = require('./updater.cjs');
@@ -729,7 +730,15 @@ function createWindow() {
   // Closing the window keeps Opsyn (and its terminals) running in the tray, like most desktop
   // tools; the tray menu quits. The first time, say where it went.
   window.on('close', event => {
-    if (quitting || !tray || preferences.closeToTray === false) return;
+    if (quitting) return;
+    // macOS: an app outlives its window; the Dock icon brings it back, Cmd+Q quits.
+    if (process.platform === 'darwin') {
+      event.preventDefault();
+      if (!window.isFullScreen()) return window.hide();
+      window.once('leave-full-screen', () => window.hide());   // hiding a full-screen window leaves a black space
+      return window.setFullScreen(false);
+    }
+    if (!tray || preferences.closeToTray === false) return;
     event.preventDefault();
     window.hide();
     if (!preferences.trayHintShown) {
@@ -788,8 +797,9 @@ function activityChanged() {
   if (activityTimer || quitting) return;
   activityTimer = setTimeout(() => { activityTimer = null; showActivity(); }, 200);
 }
-// The taskbar button's busy bar.
+// The taskbar button's busy bar. Not on macOS: the Dock has no such state and would show a full bar.
 function showBusy() {
+  if (process.platform === 'darwin') return;
   const working = !!delegation?.activity().some(a => !a.waiting);
   if (window && !window.isDestroyed()) window.setProgressBar(working ? 2 : -1, { mode: working ? 'indeterminate' : 'none' });
 }
@@ -870,10 +880,9 @@ app.whenReady().then(() => {
     onHostAdded: (host, by) => send({ type: 'delegate-host', hostId: host.id, name: host.name, by }),
   });
   delegation.listen();
-  // No menu bar on Windows / Linux (the window draws its own top bar). macOS needs the standard
-  // menu: Cmd+C / V / X / A / Z, Cmd+Q, Cmd+W and Cmd+M only work through its items.
+  // No menu bar on Windows / Linux (the window draws its own top bar); macOS needs one (app-menu.cjs).
   Menu.setApplicationMenu(process.platform === 'darwin'
-    ? Menu.buildFromTemplate([{ role: 'appMenu' }, { role: 'editMenu' }, { role: 'windowMenu' }])
+    ? Menu.buildFromTemplate(macMenu(app.name))
     : null);
   installHandlers();
   createWindow();
@@ -883,6 +892,7 @@ app.whenReady().then(() => {
 
 // One Opsyn per data directory: launching it again brings the running window back.
 if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('activate', () => { if (window) showWindow(); });   // macOS: the Dock icon
 app.on('second-instance', () => { if (app.isReady()) showWindow(); });
 
 app.on('before-quit', () => {

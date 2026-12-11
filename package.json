@@ -44,7 +44,21 @@
       "target": "dmg",
       "icon": "assets/opsyn.icns",
       "category": "public.app-category.developer-tools",
-      "artifactName": "Opsyn-${version}-${arch}.${ext}"
+      "artifactName": "Opsyn-${version}-${arch}.${ext}",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "electronLanguages": [
+        "zh_CN",
+        "zh_TW",
+        "en"
+      ],
+      "extendInfo": {
+        "CFBundleDevelopmentRegion": "en",
+        "NSLocalNetworkUsageDescription": "Opsyn connects to servers on your local network over SSH. 用于通过 SSH 连接局域网里的服务器。",
+        "NSDownloadsFolderUsageDescription": "Opsyn shows this folder on the Files page and saves downloads here. 用于在文件页显示此文件夹并保存下载的文件。",
+        "NSDocumentsFolderUsageDescription": "Opsyn opens this folder when you browse to it. 用于打开你浏览到的文件夹。",
+        "NSDesktopFolderUsageDescription": "Opsyn opens this folder when you browse to it. 用于打开你浏览到的文件夹。"
+      }
     },
     "electronLanguages": [
       "zh-CN",

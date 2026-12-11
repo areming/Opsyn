@@ -8,6 +8,7 @@ import { createFilesPage } from './files.js';
 import { createAssistantPage } from './assistant.js';
 import { createSettingsPage } from './settings.js';
 import { createTelemetry } from './telemetry.js';
+import { MAC, keyLabel, mod } from './keys.mjs';
 import { openHelp } from './guide.js';
 import { canUpdateInApp, downloadPercent, startUpdate, restartToUpdate } from './update.js';
 
@@ -54,8 +55,8 @@ function renderShell() {
       <span class="toolbar-spacer"></span>
       <div class="global-search" id="global-search-box">
         ${ico('search', 'sm')}
-        <input id="global-search" type="text" role="combobox" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list" aria-keyshortcuts="Control+K" aria-label="${tr('搜索主机或操作')}" placeholder="${tr('搜索主机或操作…')}" autocomplete="off" spellcheck="false">
-        <kbd class="kbd">Ctrl K</kbd>
+        <input id="global-search" type="text" role="combobox" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list" aria-keyshortcuts="${MAC ? 'Meta+K' : 'Control+K'}" aria-label="${tr('搜索主机或操作')}" placeholder="${tr('搜索主机或操作…')}" autocomplete="off" spellcheck="false">
+        <kbd class="kbd">${keyLabel('Ctrl K')}</kbd>
       </div>
       <button class="btn btn-ghost btn-icon" type="button" id="help-button" aria-label="${tr('使用说明')}" title="${tr('使用说明')}">${ico('question')}</button>
       <button class="btn btn-ghost btn-icon" type="button" id="theme-toggle"></button>
@@ -380,7 +381,7 @@ async function boot() {
   search.bind();
   on($('.rail'), 'click', '[data-page]', (event, item) => { event.preventDefault(); navigate(item.dataset.page); });
   document.addEventListener('keydown', event => {
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); search.focus(); }
+    if (mod(event) && event.key.toLowerCase() === 'k') { event.preventDefault(); search.focus(); }
   });
 
   const migrated = initial.migration;

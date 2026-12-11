@@ -115,11 +115,10 @@ class FileTransfers {
   }
 
   checkLocal(local, kind) {
-    const real = realish(local);
-    const same = (a, b) => process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
+    const real = comparable(realish(local));
     const inside = (child, parent) => { const rel = path.relative(parent, child); return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
-    for (const guarded of this.protectedPaths().filter(Boolean).map(realish)) {
-      if (same(real, guarded) || inside(real, guarded) || inside(guarded, real)) {
+    for (const guarded of this.protectedPaths().filter(Boolean).map(p => comparable(realish(p)))) {
+      if (real === guarded || inside(real, guarded) || inside(guarded, real)) {
         throw new Error(kind === 'upload' ? tr('{0} 含有 Opsyn 自己的数据或私钥，不能上传', local) : tr('{0} 会写进 Opsyn 自己的数据或私钥所在位置，换一个本机目录', local));
       }
     }
@@ -657,6 +656,12 @@ function realish(target) {
   }
 }
 
+// Windows and macOS file names ignore case (macOS also how accents are composed), so paths are
+// compared without it; on Linux they are different files.
+function comparable(target, platform = process.platform) {
+  return platform === 'win32' || platform === 'darwin' ? target.normalize('NFC').toLowerCase() : target;
+}
+
 function read(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; } }
 function write(file, data) {
   const temporary = `${file}.${crypto.randomUUID()}.tmp`;
@@ -664,4 +669,4 @@ function write(file, data) {
   finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
 }
 
-module.exports = { FileTransfers, SECRET_FILES, LIMITS };
+module.exports = { FileTransfers, comparable, SECRET_FILES, LIMITS };

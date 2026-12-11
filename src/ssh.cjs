@@ -13,6 +13,12 @@ function remotePath(value) {
   if (typeof value !== 'string' || !value || value.includes('\0') || value.length > 8192) throw new Error(tr('远程路径无效'));
   return value;
 }
+// macOS 15 and later refuses local-network connections as "no route to host" until the person allows
+// them for the app. The error says nothing of that, so it is added (the original stays in front).
+function withNetworkHint(error, platform = process.platform) {
+  if (platform === 'darwin' && error?.code === 'EHOSTUNREACH') error.message = tr('{0}。如果服务器在局域网里，请在“系统设置 → 隐私与安全性 → 本地网络”中允许 Opsyn，然后重试', error.message);
+  return error;
+}
 // auth 'ssh' (the terminal edition) signs in the way OpenSSH does: the keys in ssh-agent
 // (SSH_AUTH_SOCK), then the host's IdentityFile, or else the default keys in ~/.ssh. A key file that
 // needs a passphrase is skipped (add it to ssh-agent with ssh-add). A password is used only when the
@@ -115,7 +121,7 @@ class SSHSession extends EventEmitter {
       catch (error) { noKey = error; options.authHandler = [{ type: 'none', username: host.username }]; }
     } else { options.password = credentials.password; }
     await new Promise((resolve, reject) => {
-      const fail = error => { cleanup(); reject(refusal instanceof Error ? refusal : noKey && error.level === 'client-authentication' ? noKey : error); };
+      const fail = error => { cleanup(); reject(refusal instanceof Error ? refusal : noKey && error.level === 'client-authentication' ? noKey : withNetworkHint(error)); };
       const close = () => fail(new Error(tr('连接在认证完成前已关闭')));
       const ready = () => { cleanup(); this.connected = true; resolve(); };
       const cleanup = () => { client.off('error', fail); client.off('close', close); client.off('ready', ready); };
@@ -276,4 +282,4 @@ class SSHSession extends EventEmitter {
     this.emit('status', 'closed');
   }
 }
-module.exports = { SSHSession, remotePath, sshAuthMethods };
+module.exports = { SSHSession, remotePath, sshAuthMethods, withNetworkHint };

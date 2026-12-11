@@ -4,6 +4,7 @@
 //   or the user closes it. Each step ticks itself off from real state, nothing to click through.
 // - 使用说明: one dialog, opened from the top bar, Settings → 关于 or the search box.
 import { tr } from './i18n.mjs';
+import { keyLabel } from './keys.mjs';
 import { api, html, raw, ico, dialog, brandMark, trHtml } from './ui.js';
 
 const LOCAL_MODEL = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//i;
@@ -75,7 +76,7 @@ export function strip(steps, hosts) {
 }
 
 // ---- 使用说明 -----------------------------------------------------------------------------
-const kbd = keys => html`${keys.split(' ').map(k => html`<kbd class="kbd">${k}</kbd>`)}`;
+const kbd = keys => html`${keyLabel(keys).split(' ').map(k => html`<kbd class="kbd">${k}</kbd>`)}`;
 const SECTIONS = [
   { icon: 'host', title: tr('主机'), items: [
     tr('卡片上直接开终端、文件或助手；右键看全部操作'),

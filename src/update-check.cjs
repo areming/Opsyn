@@ -49,7 +49,12 @@ function installerAsset(release, version) {
   };
 }
 
-async function checkForUpdate({ current, fetch, signal }) {
+// macOS installers are not attached to every release: one without them is nothing to update to.
+function hasInstaller(release, version, { platform, arch }) {
+  return platform !== 'darwin' || (Array.isArray(release?.assets) && release.assets.some(a => a?.name === `Opsyn-${version}-${arch}.dmg`));
+}
+
+async function checkForUpdate({ current, fetch, signal, platform = process.platform, arch = process.arch }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   signal?.addEventListener('abort', () => controller.abort(), { once: true });
@@ -64,7 +69,7 @@ async function checkForUpdate({ current, fetch, signal }) {
     return {
       current,
       latest,
-      newer: compareVersions(latest, current) > 0,
+      newer: compareVersions(latest, current) > 0 && hasInstaller(release, latest, { platform, arch }),
       url: releaseUrl(release.html_url) || PAGE + 'latest',
       publishedAt: typeof release.published_at === 'string' ? release.published_at : '',
       installer: installerAsset(release, latest),
