@@ -718,7 +718,7 @@ function createWindow() {
     backgroundColor: titleColors(preferences.theme, preferences.palette).color,
     // The app draws its own top bar; the system keeps only the window buttons, in our colors.
     ...(process.platform === 'darwin'
-      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 18, y: 17 } }
+      ? { titleBarStyle: 'hiddenInset', trafficLightPosition: { x: 10, y: 17 } }
       : { titleBarStyle: 'hidden', titleBarOverlay: titleBarOverlay(preferences.theme, preferences.palette) }),
     icon: windowIcon = iconFile(preferences),
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },

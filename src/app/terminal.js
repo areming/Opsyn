@@ -12,8 +12,8 @@ import { createTerminalAI, trackLine, questionOf } from './terminal-ask.js';
 
 // Terminal fonts offered in settings. JetBrains Mono ships with the app.
 export const TERMINAL_FONTS = {
-  jetbrains: { label: tr('JetBrains Mono（内置）'), short: 'JetBrains', family: '"JetBrains Mono", "Cascadia Code", Consolas, monospace' },
-  cascadia: { label: 'Cascadia Code', short: 'Cascadia', family: '"Cascadia Code", "Cascadia Mono", Consolas, monospace' },
+  jetbrains: { label: tr('JetBrains Mono（内置）'), short: 'JetBrains', family: '"JetBrains Mono", "Cascadia Code", Consolas, Menlo, monospace' },
+  cascadia: { label: 'Cascadia Code', short: 'Cascadia', family: '"Cascadia Code", "Cascadia Mono", Consolas, Menlo, monospace' },
   system: { label: tr('系统等宽字体'), short: tr('系统'), family: 'Consolas, "SF Mono", Menlo, monospace' },
 };
 const fontFamily = key => (TERMINAL_FONTS[key] || TERMINAL_FONTS.jetbrains).family;
