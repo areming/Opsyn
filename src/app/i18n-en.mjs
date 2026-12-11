@@ -816,7 +816,7 @@ export default {
   "增大": "Larger",
   "终端字体": "Terminal font",
   "终端高亮": "Terminal highlighting",
-  "给命令、地址、路径、错误和警告上色": "Color commands, addresses, paths, errors and warnings",
+  "标出提示符、错误和警告，服务器自带的颜色不变": "Marks prompts, errors and warnings; colors the server sends stay as they are",
   "关闭窗口时留在托盘": "Stay in the tray when the window closes",
   "终端连接保持不断，右键托盘图标退出": "Terminals stay connected; right-click the tray icon to quit",
   "已知主机": "Known hosts",

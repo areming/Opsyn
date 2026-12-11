@@ -1,58 +1,43 @@
-// Semantic terminal highlights: which parts of a plain-text line deserve a color.
-// Only text the server left unstyled is ever highlighted (checked by the caller).
+// Terminal highlights: the few things worth marking on a line the server left uncolored —
+// where a command starts (the prompt) and where something went wrong (errors, warnings).
+// Everything else (addresses, paths, flags, success) stays plain, so that a color means something.
 
-function isIPv4(value) { return /^(?:\d{1,3}\.){3}\d{1,3}$/.test(value) && value.split('.').every(part => Number(part) <= 255); }
-function isIPv6(value) {
-  if (!value.includes(':') || value.length < 3) return false;
-  try { return new URL('http://[' + value.split('%')[0] + ']/').hostname.startsWith('['); } catch { return false; }
-}
+// user@host:/path$ · [user@host dir]# · ~/dir$ , after an optional (venv) and before an optional (branch).
+const PROMPT = /^(?:\([\w.-]+\)\s)?((?:[\w.-]+@[\w.-]+(?::[^\s$#%]*)?|\[[\w.-]+@[\w.-]+[^\]\r\n]*\]|[~/][^\s$#%]*)(?:\s?\([^()\s]+\))?)\s?[$#%](?=\s|$)/;
 
+// Words count only where they report a status: in capitals (ERROR), as a label (error: …, [error],
+// level=error), or in a fixed phrase (Permission denied). "error_log" or "failed=0" is no error.
+const RULES = [
+  ['error', /(?<![\w./-])(?:ERROR|ERR|FATAL|FAIL|FAILED|FAILURE|PANIC|CRITICAL|CRIT|EMERG)(?![\w./-])/g],
+  ['error', /(?<![\w./-])(?:error|fatal|failed|panic|critical)(?=:\s)/gi],
+  ['error', /(?<=\[|\blevel="?)(?:error|fatal|panic|critical|crit|alert|emerg)(?=[\]"\s]|$)/gi],
+  ['error', /(?<![\w./-])Failed(?= (?:to|password|with|because)\b)|(?<=Active: )failed|\b(?:permission denied|connection refused|connection timed out|command not found|no such file or directory|no space left on device|segmentation fault)\b/gi],
+  ['error', /(?:错误|失败|拒绝访问)(?=[：:])/g],
+  ['warning', /(?<![\w./-])(?:WARN|WARNING|DEPRECATED)(?![\w./-])/g],
+  ['warning', /(?<![\w./-])(?:warn|warning|deprecated)(?=:\s)/gi],
+  ['warning', /(?<=\[|\blevel="?)(?:warn|warning)(?=[\]"\s]|$)/gi],
+  ['warning', /警告(?=[：:])/g],
+];
+const NONE_BEFORE = /(?:\b(?:0|no|without)|没有|无)\s*$/i;   // "0 FAILED", "no ERROR"
+const ZERO_AFTER = /^\s*[=:：]\s*0\b/;                        // "FAILED: 0"
+
+// → [{ start, end, kind }] in order, not overlapping. kind: 'prompt' | 'error' | 'warning'.
 export function matchHighlights(text) {
-  const matches = [];
-  if (text.length > 8192) return matches;
-  const add = (start, end, kind) => {
-    if (end <= start || matches.length >= 128 || matches.some(m => start < m.end && end > m.start)) return;
-    matches.push({ start, end, kind });
-  };
-
-  // A shell prompt followed by a command: color the command word and its flags.
-  const prompt = text.match(/^(?:[\w.-]+@[\w.-]+:[^$#%\r\n]*|\[[\w.-]+@[\w.-]+[^\]\r\n]*\]|[~/][^$#%\r\n]*)?[$#%](?:\s+|$)/);
+  if (text.length > 8192) return [];
+  // A prompt line is the user's own command: nothing on it is a result.
+  const prompt = text.match(PROMPT);
   if (prompt) {
-    const who = prompt[0].match(/^\[?([\w.-]+@[\w.-]+)/);
-    if (who) add(prompt[0].indexOf(who[1]), prompt[0].indexOf(who[1]) + who[1].length, 'prompt');
-    const cwd = prompt[0].match(/:([^$#%\]\s]+)/) || prompt[0].match(/^([~/][^$#%\s]*)/);
-    if (cwd) { const at = prompt[0].indexOf(cwd[1], who ? prompt[0].indexOf(who[1]) + who[1].length : 0); add(at, at + cwd[1].length, 'cwd'); }
-    const command = text.slice(prompt[0].length);
-    const token = command.match(/^(?:[A-Za-z_]\w*=(?:[^\s"']+|"[^"]*"|'[^']*')\s+)*([\w./~+-]+)/);
-    if (token) {
-      const start = prompt[0].length + token[0].length - token[1].length;
-      add(start, start + token[1].length, 'command');
-      for (const m of command.matchAll(/"(?:\\.|[^"\\])*"|'[^']*'|(?<!\S)--?[A-Za-z][\w-]*/g)) {
-        if (m[0].startsWith('-')) add(prompt[0].length + m.index, prompt[0].length + m.index + m[0].length, 'option');
-      }
+    const start = prompt[0].indexOf(prompt[1]);
+    return [{ start, end: start + prompt[1].length, kind: 'prompt' }];
+  }
+  const matches = [];
+  for (const [kind, pattern] of RULES) {
+    for (const m of text.matchAll(pattern)) {
+      const start = m.index, end = start + m[0].length;
+      if (matches.length >= 16 || matches.some(x => start < x.end && end > x.start)) continue;
+      if (NONE_BEFORE.test(text.slice(Math.max(0, start - 12), start)) || ZERO_AFTER.test(text.slice(end, end + 12))) continue;
+      matches.push({ start, end, kind });
     }
-  }
-
-  for (const m of text.matchAll(/\bhttps?:\/\/[^\s<>"'\x00-\x1f]+/gi)) {
-    const value = m[0].replace(/[),.;!?]+$/, '');
-    add(m.index, m.index + value.length, 'network');
-  }
-  for (const m of text.matchAll(/(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?(?![\w.])/g)) {
-    if (isIPv4(m[0].split(':')[0])) add(m.index, m.index + m[0].length, 'network');
-  }
-  for (const m of text.matchAll(/(?<![\w:])[\da-f]*:[\da-f:.]+(?:%[\w.-]+)?(?![\w:])/gi)) {
-    if (/[\da-f]{1,4}:[\da-f]{0,4}:/i.test(m[0]) && isIPv6(m[0])) add(m.index, m.index + m[0].length, 'network');
-  }
-
-  for (const [kind, pattern] of [
-    ['error', /\b(?:ERROR|ERR|FATAL|FAIL(?:ED|URE)?|PANIC|DENIED|REFUSED)\b|错误|失败|拒绝/gi],
-    ['warning', /\b(?:WARN(?:ING)?|TIMEOUT|TIMED OUT|DEPRECATED)\b|警告/gi],
-    ['success', /\b(?:OK|SUCCESS(?:FUL(?:LY)?)?|PASSED)\b|active \(running\)|成功/gi],
-  ]) for (const m of text.matchAll(pattern)) add(m.index, m.index + m[0].length, kind);
-
-  for (const m of text.matchAll(/(?<![\w:/\\.])(?:~\/|\.{1,2}\/|\/)[^\s"'<>|;&()[\]{}:]+/g)) {
-    const value = m[0].replace(/[.,!?]+$/, '');
-    if (value.length > 1) add(m.index, m.index + value.length, 'path');
   }
   return matches.sort((a, b) => a.start - b.start);
 }

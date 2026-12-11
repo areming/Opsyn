@@ -85,7 +85,10 @@ const KEYS = {
 export function editLine({ text, cursor = [...text].length }, data, limit = 4000) {
   const chars = [...text];
   cursor = Math.max(0, Math.min(cursor, chars.length));
-  const is = name => KEYS[name].includes(data);
+  // Pasted text arrives marked while the shell has bracketed paste on (bash 5.1+, zsh): ESC[200~ … ESC[201~.
+  const pasted = data.match(/^\x1b\[200~([\s\S]*?)(?:\x1b\[201~)?$/);
+  if (pasted) data = pasted[1];
+  const is = name => !pasted && KEYS[name].includes(data);
   if (is('left')) cursor = Math.max(0, cursor - 1);
   else if (is('right')) cursor = Math.min(chars.length, cursor + 1);
   else if (is('home')) cursor = 0;
@@ -93,7 +96,7 @@ export function editLine({ text, cursor = [...text].length }, data, limit = 4000
   else if (is('delete')) chars.splice(cursor, 1);
   else if (is('back')) { if (cursor > 0) chars.splice(--cursor, 1); }
   else if (is('clear')) { chars.length = 0; cursor = 0; }
-  else if (!data.startsWith('\x1b')) {
+  else if (pasted || !data.startsWith('\x1b')) {
     const typed = [...data.replace(/\r\n?|\n/g, ' ').replace(/[\x00-\x1f\x7f]/g, '')].slice(0, Math.max(0, limit - chars.length));
     chars.splice(cursor, 0, ...typed);
     cursor += typed.length;

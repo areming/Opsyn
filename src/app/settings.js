@@ -239,7 +239,7 @@ export function createSettingsPage(element, app) {
               </div>
             </div>
             <div class="setting">
-              <label class="setting-text" for="s-highlights"><span>${tr('终端高亮')}</span><span class="text-xs text-muted">${tr('给命令、地址、路径、错误和警告上色')}</span></label>
+              <label class="setting-text" for="s-highlights"><span>${tr('终端高亮')}</span><span class="text-xs text-muted">${tr('标出提示符、错误和警告，服务器自带的颜色不变')}</span></label>
               <input class="switch" type="checkbox" role="switch" id="s-highlights" ${preferences.terminalHighlights !== false ? raw('checked') : ''}>
             </div>
             ${document.documentElement.dataset.platform !== 'darwin' ? html`

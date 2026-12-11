@@ -159,6 +159,7 @@ class Session {
     const echoed = await Promise.race([this.echoed.then(() => true), new Promise(resolve => setTimeout(resolve, 1500, false))]);
     if (this.phase === 'ended') return;
     if (!echoed) { this.echoing = false; this.write('\r\n'); }   // a silent shell: move on ourselves
+    this.tab.highlights?.quiet(true);   // what follows has colors of its own (desktop only)
     this.write(HIDE_CURSOR);
     this.spin(tr('准备中'));
     try {
@@ -258,6 +259,7 @@ class Session {
     this.tab.ai = null;
     this.tab.line = '';
     this.flush();   // our last words before the held shell output
+    this.tab.highlights?.quiet(false);
     let first = !this.sawNewline;
     for (const chunk of this.held) {
       let bytes = chunk;
@@ -277,6 +279,7 @@ class Session {
     if (this.live) this.clearLive();
     this.write(SHOW_CURSOR);
     this.flush();   // the terminal may be disposed right after this
+    this.tab.highlights?.quiet(false);
     this.phase = 'ended';
     if (this.taskId) this.registry.delete(this.taskId);
     this.tab.ai = null;
