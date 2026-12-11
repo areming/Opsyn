@@ -86,7 +86,8 @@ jobs:
       - run: npm ci
       # Electron 44 downloads its binary on first use, not at install time; packaging needs it present.
       - run: node node_modules/electron/install.js
-      - run: npm run dist:mac
+      # The runners' disk image service is sometimes busy ("couldn't eject … Resource busy"): try again.
+      - run: npm run dist:mac || { sleep 20; npm run dist:mac; } || { sleep 60; npm run dist:mac; }
       - uses: actions/upload-artifact@v4
         with:
           name: opsyn-macos-${{ matrix.arch }}
