@@ -65,6 +65,7 @@ function createAssistant({ agent, events, shell, hostId, onCommand, onChatEnd = 
   const term = {
     write: data => process.stdout.write(data),
     get cols() { return process.stdout.columns || 80; },
+    get rows() { return process.stdout.rows || 24; },
     focus() {},
   };
   const tab = { id: 'shell', hostId, term, ai: null, line: '', aiTask: null, status: 'ready' };
