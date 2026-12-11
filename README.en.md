@@ -28,7 +28,7 @@ The full overview and a product demo are at **[www.opsyn.online](https://www.ops
 
 ## Getting started
 
-1. **Install**: download `Opsyn-Setup-*.exe` from [Releases](https://github.com/areming/Opsyn/releases/latest) (Windows; macOS is coming soon). Installers aren't signed yet: if Windows says "Windows protected your PC", click "More info" → "Run anyway".
+1. **Install**: from [Releases](https://github.com/areming/Opsyn/releases/latest), take `Opsyn-Setup-*.exe` for Windows, or for macOS (preview) `Opsyn-*-arm64.dmg` (M1 and later) or `Opsyn-*-x64.dmg` (Intel). Installers aren't signed yet, so the system stops the first launch: on Windows click "More info" → "Run anyway"; on macOS go to System Settings → Privacy & Security and click "Open Anyway" near the bottom.
 2. **Add hosts**: the **+** button (添加主机, Add host) at the top right of the hosts page: address, user, password or key, optional jump host. Already have `~/.ssh/config`? Import it in one go. Check the server fingerprint on the first connection.
 3. **Set up a model**: Settings → 模型 (Model). Any OpenAI-compatible API works (DeepSeek, OpenRouter, OpenAI, local Ollama…) as long as the model supports tool calls. Save several channels and switch with a click.
 4. **Use it**:

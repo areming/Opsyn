@@ -28,7 +28,7 @@ Opsyn 是一个 SSH 终端和文件客户端，带一个守规矩的服务器助
 
 ## 上手
 
-1. **下载安装**：从 [Releases](https://github.com/areming/Opsyn/releases/latest) 下载 `Opsyn-Setup-*.exe`（Windows；macOS 版即将提供）。安装包暂未签名，第一次打开提示"已保护你的电脑"时，点"更多信息" → "仍要运行"。
+1. **下载安装**：从 [Releases](https://github.com/areming/Opsyn/releases/latest) 下载 Windows 用 `Opsyn-Setup-*.exe`；macOS（预览版）用 `Opsyn-*-arm64.dmg`（M1 及以后）或 `Opsyn-*-x64.dmg`（Intel）。安装包暂未签名，第一次打开会被系统拦一下：Windows 点"更多信息" → "仍要运行"；macOS 到"系统设置 → 隐私与安全性"，在页面下方点"仍要打开"。
 2. **添加主机**：主机页右上角的 **+**（添加主机），填地址、用户、密码或私钥，可以设跳板机；已有 `~/.ssh/config` 的，用"从 ~/.ssh/config 导入"一次导进来。第一次连接时核对服务器指纹。
 3. **配置模型**：设置 → 模型，填任何兼容 OpenAI 的接口（DeepSeek、OpenRouter、OpenAI、本机 Ollama…），模型需支持工具调用。可以存多个通道，点一下切换。
 4. **开始用**：
