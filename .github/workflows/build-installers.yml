@@ -87,10 +87,19 @@ jobs:
       # Electron 44 downloads its binary on first use, not at install time; packaging needs it present.
       - run: node node_modules/electron/install.js
       - run: npm run dist:mac
+      - uses: actions/upload-artifact@v4
+        with:
+          name: opsyn-macos-${{ matrix.arch }}
+          path: release/*/Opsyn-*.dmg
+          if-no-files-found: error
       # Install from the disk image as a person would, then open every page once.
       - name: Check the installer
         timeout-minutes: 5
         run: |
+          mkdir -p mac-check
+          exec > >(tee mac-check/log.txt) 2>&1
+          trap 'code=$?; [ $code = 0 ] || { sleep 1; echo "::error::$(tail -n 25 mac-check/log.txt | tr "\n" "|" | cut -c1-3500)"; }' EXIT
+          set -x
           hdiutil attach release/*/Opsyn-*.dmg -mountpoint /tmp/opsyn-dmg -nobrowse
           cp -R /tmp/opsyn-dmg/Opsyn.app /Applications/
           hdiutil detach /tmp/opsyn-dmg
@@ -99,7 +108,6 @@ jobs:
           lipo -archs /Applications/Opsyn.app/Contents/MacOS/Opsyn
           ls -d /Applications/Opsyn.app/Contents/Resources/*.lproj
           ls -d /Applications/Opsyn.app/Contents/Resources/zh_CN.lproj
-          mkdir -p mac-check
           node - <<'CHECK'
           const { _electron } = require('playwright-core');
           const { execFileSync } = require('node:child_process');
@@ -136,11 +144,6 @@ jobs:
         with:
           name: check-macos-${{ matrix.arch }}
           path: mac-check
-      - uses: actions/upload-artifact@v4
-        with:
-          name: opsyn-macos-${{ matrix.arch }}
-          path: release/*/Opsyn-*.dmg
-          if-no-files-found: error
 
   # Windows first (2026-11-28): a release needs the Windows installer and, from 3.3.0, the terminal
   # edition (install.sh downloads the latest release's); macOS installers are attached when their
