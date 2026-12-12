@@ -108,6 +108,11 @@ jobs:
           const ok = Number.isFinite(d.cpu) && d.cpu >= 0 && d.cpu <= 100 && d.memory?.percent > 0 && d.memory.percent <= 100
             && d.disk?.percent > 0 && d.load >= 0 && d.uptime > 0 && d.network && d.network.rx >= 0;
           if (!ok) { console.log('::error::host monitoring gave no usable reading on macOS'); process.exit(1); }
+          // Host details (the system on host cards): the probe must exit 0 and name the version.
+          const { OS_COMMAND, parseInventory } = require('./src/host-os.cjs');
+          const info = parseInventory(execFileSync('/bin/zsh', ['-c', OS_COMMAND], { timeout: 10000 }).toString());
+          console.log(JSON.stringify(info));
+          if (!/^macOS \d+/.test(info?.name || '') || !(info.cpuCount > 0) || !(info.memoryTotal > 0)) { console.log('::error::host details incomplete on macOS'); process.exit(1); }
           CHECK
       # Install from the disk image as a person would, then open every page once.
       - name: Check the installer
