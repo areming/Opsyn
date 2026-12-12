@@ -1,25 +1,16 @@
-# Opsyn 3.6.1
+# Opsyn 3.6.2
 
 **你和你的智能体的运维协作者。** SSH 终端、文件，加一个守规矩的服务器助手：你说要做什么，它在服务器上查清楚、动手、验证；有不同意见会先说，危险操作先问你，密钥只留在本机。介绍页：https://opsyn.online
 
-*Live host status now covers FreeBSD and macOS servers; the terminal reads better, with heavier text and colors that mark what matters.*
+*macOS can now update in the app, as Windows does. Windows and the Linux terminal edition have no changes in this release.*
 
-## 主机实时状态支持 FreeBSD 和 macOS
+## macOS：应用内更新
 
-- 连接到 FreeBSD 或 macOS 主机时，主机卡片和终端状态栏同样显示 CPU、内存、磁盘、网络和负载，此前只支持 Linux。
-- 与 Linux 相同，只在已打开的连接上每 5 秒读取一次，使用系统自带的命令，不额外建立连接，也不在服务器上写入任何文件。
-- 主机信息里的内存总量在这两种系统上也能显示了。
-- 磁盘设备名中带空格时，磁盘占用此前可能读不出来，现已修正。
-
-## 终端
-
-- 文字略加粗，暗色下不再显得单薄，亮色下不再发灰。
-- 日志更易读：时间戳调暗，让后面的内容先被看到；INFO 显示为青色，DEBUG 调暗；访问日志的状态码按 2xx / 3xx / 4xx / 5xx 着色；`df` 中使用率达到 75% 显示黄色，达到 90% 显示红色；以 root 登录时提示符显示为红色。
-- 颜色仍只用于有含义的信息，路径、命令和参数不着色；服务器自己输出的颜色不受影响。
-
-## macOS 预览版
-
-- 安装包打开后，桌面上的磁盘名称为"Opsyn"，不再带版本号。
+- 有新版本时，在 设置 → 关于 点"更新到 …"，安装包在后台下载并核对校验值，下载期间可以照常使用。
+- 下载完成后点"重启并更新"：Opsyn 先核对新版本并准备好，再关闭、替换、重新打开。准备过程中出现任何问题都会在 Opsyn 里说明原因，当前版本不受影响。
+- 以下情况仍会打开下载页：当前账户不能修改 Opsyn 所在的文件夹，或 Opsyn 是直接从安装包里打开的（请先拖到"应用程序"）。
+- 安装包没有苹果开发者签名，每次更新后系统可能会再次请求"本地网络"或钥匙串的访问权限，请选择允许。
+- 从 3.6.1 及更早版本升级到本版仍需手动下载一次；之后的版本可以在应用内更新。
 
 **第一次打开**：安装包没有苹果开发者签名，会被系统拦一下。
 
@@ -29,9 +20,9 @@
 
 ## 下载
 
-- Windows：`Opsyn-Setup-3.6.1-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
-- macOS（Apple 芯片）：`Opsyn-3.6.1-arm64.dmg`
-- macOS（Intel）：`Opsyn-3.6.1-x64.dmg`
+- Windows：`Opsyn-Setup-3.6.2-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
+- macOS（Apple 芯片）：`Opsyn-3.6.2-arm64.dmg`
+- macOS（Intel）：`Opsyn-3.6.2-x64.dmg`
 - Linux 终端版：`opsyn-linux-x64.gz`，安装或更新：
 
 ```sh
