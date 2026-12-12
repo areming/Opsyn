@@ -26,7 +26,7 @@ const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir } = require('./app-i
 const { macMenu } = require('./app-menu.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
 const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
-const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, lowDiskSpace } = require('./updater.cjs');
+const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, lowDiskSpace, macBundle, prepareMac, swapMac } = require('./updater.cjs');
 
 app.setName('Opsyn');
 const root = path.join(__dirname, '..');
@@ -251,8 +251,9 @@ async function runTransfer(id, direction, name, run) {
 
 // ---- update check ---------------------------------------------------------------
 // Installed builds look for a newer release on GitHub shortly after start and twice a day; the
-// user is told. On Windows (installed copy) the user can update in place: the installer downloads
-// in the background, and a restart installs it (updater.cjs). Elsewhere: the release page.
+// user is told. On Windows (installed copy) and macOS (an Opsyn.app this user can replace) the user
+// can update in place: the installer downloads in the background, and a restart installs it
+// (updater.cjs). Elsewhere: the release page.
 // Can be turned off in Settings.
 const updateDir = path.join(process.env.LOCALAPPDATA || app.getPath('temp'), 'opsyn-updater');
 const selfUpdate = canSelfUpdate({ platform: process.platform, packaged: app.isPackaged, execPath: process.execPath });
@@ -283,7 +284,7 @@ function downloadSession() {
 async function downloadUpdate() {
   const result = update.result;
   if (!selfUpdate) throw new Error(tr('这个版本不能在应用内更新，请到发布页下载'));
-  if (!result?.newer || !result.installer) throw new Error(tr('这个版本没有 Windows 安装包，请到发布页下载'));
+  if (!result?.newer || !result.installer) throw new Error(tr('这个版本没有适用于本机的安装包，请到发布页下载'));
   if (update.download?.state === 'downloading' || (update.download?.state === 'ready' && update.download.version === result.latest)) return update;
   const version = result.latest;
   const abort = downloadAbort = new AbortController();
@@ -294,7 +295,7 @@ async function downloadUpdate() {
       fetch: connection.fetch, installer: result.installer, dir: updateDir, signal: abort.signal,
       onProgress: ({ received, total }) => publishUpdate({ download: { state: 'downloading', version, received, total, error: '' } }),
     });
-    const elevate = needsElevation(path.dirname(process.execPath));   // installed for all users: Windows asks (UAC)
+    const elevate = process.platform === 'win32' && needsElevation(path.dirname(process.execPath));   // installed for all users: Windows asks (UAC)
     return publishUpdate({ download: { state: 'ready', version, received: result.installer.size, total: result.installer.size, error: '', elevate } });
   } catch (error) {
     updateFile = '';
@@ -304,6 +305,26 @@ async function downloadUpdate() {
     downloadAbort = null;
     connection.close();
   }
+}
+// macOS: the new app is checked and copied in while Opsyn is open (the settings show it), then put in
+// place once Opsyn has quit, and opened. A problem before that leaves this version as it is.
+async function installMacUpdate() {
+  const bundle = macBundle(process.execPath), download = update.download;
+  const low = lowDiskSpace([path.dirname(bundle)]);
+  if (low) throw new Error(tr('磁盘空间不足，更新未开始：{0} 剩余 {1} MB，安装约需 1 GB', low.drive, Math.floor(low.free / 1048576)));
+  installing = true;
+  publishUpdate({ download: { ...download, state: 'installing', error: '' } });
+  try {
+    const staged = await prepareMac({ file: updateFile, bundle, version: download.version, dir: updateDir });
+    swapMac({ pid: process.pid, bundle, staged, reopen: true, dir: updateDir });
+  } catch (error) {
+    installing = false;
+    publishUpdate({ download: { ...download, state: 'ready', error: error.message } });
+    throw error;
+  }
+  updateFile = '';
+  quitting = true;
+  app.quit();
 }
 function scheduleUpdateChecks() {
   if (!app.isPackaged) return;   // development and test runs never reach out on their own
@@ -332,6 +353,7 @@ function installHandlers() {
   // installer and closes when the new version is open. Without the window: the installer as before.
   handle('installUpdate', async look => {
     if (update.download?.state !== 'ready' || !updateFile || installing) throw new Error(tr('新版本还没下载好'));
+    if (process.platform === 'darwin') return installMacUpdate();
     const low = lowDiskSpace([path.dirname(process.execPath), app.getPath('temp')]);
     if (low) throw new Error(tr('磁盘空间不足，更新未开始：{0} 剩余 {1} MB，安装约需 1 GB', low.drive, Math.floor(low.free / 1048576)));
     installing = true;
@@ -898,7 +920,8 @@ app.on('second-instance', () => { if (app.isReady()) showWindow(); });
 app.on('before-quit', () => {
   quitting = true;
   // Downloaded but not restarted yet: install on the way out (no reopen; the next start is the new version).
-  if (updateFile) { try { runInstaller(updateFile, { reopen: false }); } catch {} updateFile = ''; }
+  // (Windows only: on macOS the new app is put in place only when the user restarts to update.)
+  if (updateFile && process.platform === 'win32') { try { runInstaller(updateFile, { reopen: false }); } catch {} updateFile = ''; }
   downloadAbort?.abort();
   // Stop everything that draws on the tray before it goes (the "working" animation and the pending
   // activity update would otherwise touch a destroyed tray and Electron shows an error box).

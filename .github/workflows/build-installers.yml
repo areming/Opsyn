@@ -164,6 +164,39 @@ jobs:
           };
           check('zh').then(() => check('en')).catch(error => { console.error(error); process.exit(1); });
           CHECK
+      # In-app update on a real Mac: the copy just installed in /Applications is replaced from the disk
+      # image the way a restart to update does it (mounted, checked, copied in, swapped after Opsyn quits).
+      - name: Check the in-app update
+        timeout-minutes: 5
+        run: |
+          node - <<'CHECK'
+          const fs = require('node:fs'), path = require('node:path'), { spawn, execFileSync } = require('node:child_process');
+          const { canSelfUpdate, prepareMac, swapMac } = require('./src/updater.cjs');
+          const version = require('./package.json').version;
+          const bundle = '/Applications/Opsyn.app', dir = fs.mkdtempSync('/tmp/opsyn-update-');
+          const built = path.join('release', version), dmg = fs.readdirSync(built).find(n => /^Opsyn-.+\.dmg$/.test(n));
+          const file = path.join(dir, dmg);   // where a download would be
+          fs.copyFileSync(path.join(built, dmg), file);
+          const fail = message => { console.log('::error::' + message); process.exit(1); };
+          (async () => {
+            if (!canSelfUpdate({ platform: 'darwin', packaged: true, execPath: bundle + '/Contents/MacOS/Opsyn' })) fail('the installed app does not count as updatable');
+            const staged = await prepareMac({ file, bundle, version, dir });
+            console.log('staged', staged);
+            const opsyn = spawn('sleep', ['3']);   // stands in for the running Opsyn: the swap waits for it
+            swapMac({ pid: opsyn.pid, bundle, staged, reopen: true, dir }, { open: '/usr/bin/true' });
+            for (let i = 0; i < 100 && !/updated|restored|could not/.test(fs.existsSync(dir + '/install.log') ? fs.readFileSync(dir + '/install.log', 'utf8') : ''); i++) await new Promise(r => setTimeout(r, 200));
+            const log = fs.readFileSync(dir + '/install.log', 'utf8');
+            console.log(log);
+            if (!/updated/.test(log)) fail('the swap did not complete: ' + log);
+            if (opsyn.exitCode === null) fail('swapped before the app quit');
+            const left = fs.readdirSync('/Applications').filter(n => /Opsyn/.test(n));
+            if (left.join() !== 'Opsyn.app') fail('left behind: ' + left.join(', '));
+            execFileSync('codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'inherit' });
+            const found = execFileSync('plutil', ['-extract', 'CFBundleShortVersionString', 'raw', bundle + '/Contents/Info.plist']).toString().trim();
+            if (found !== version) fail('version after the update: ' + found);
+            console.log('updated in place to', found);
+          })().catch(error => fail(error.message));
+          CHECK
       - uses: actions/upload-artifact@v4
         if: always()
         with:

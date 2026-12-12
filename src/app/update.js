@@ -3,7 +3,8 @@
 import { tr } from './i18n.mjs';
 import { api, confirm, toast, fail } from './ui.js';
 
-// Can this release be installed from inside the app (Windows installed copy, release has the installer)?
+// Can this release be installed from inside the app (Windows installed copy or a replaceable macOS
+// app, and the release has this computer's installer)?
 export function canUpdateInApp(update) {
   return !!(update?.selfUpdate && update.result?.newer && update.result.installer);
 }

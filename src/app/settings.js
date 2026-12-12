@@ -189,6 +189,8 @@ export function createSettingsPage(element, app) {
     const inApp = canUpdateInApp(update);
     const updateLine = download?.state === 'downloading' && !download.received ? tr('正在连接 GitHub，准备下载 {0}…', download.version)
       : download?.state === 'downloading' ? tr('正在下载 {0}：{1} / {2}', download.version, bytes(download.received), bytes(download.total))
+      : download?.state === 'installing' ? tr('正在安装 {0}…', download.version)
+      : download?.state === 'ready' && download.error ? download.error
       : download?.state === 'ready' ? tr('{0} 已下载好，重启后完成更新', download.version)
       : download?.state === 'failed' ? tr('没下载成功：{0}', download.error)
       : update?.checking ? tr('正在检查…')
@@ -196,8 +198,9 @@ export function createSettingsPage(element, app) {
       : result?.newer ? tr('有新版本 {0}', result.latest)
       : result ? tr('已是最新版本')
       : '';
-    const updateTone = download?.state === 'failed' ? 'text-danger' : result?.newer ? 'text-accent' : 'text-muted';
-    const updateButton = download?.state === 'downloading' ? html`<button class="btn btn-sm" type="button" data-action="cancel-update">${tr('取消下载')}</button>`
+    const updateTone = download?.state === 'failed' || download?.error ? 'text-danger' : result?.newer ? 'text-accent' : 'text-muted';
+    const updateButton = download?.state === 'installing' ? ''
+      : download?.state === 'downloading' ? html`<button class="btn btn-sm" type="button" data-action="cancel-update">${tr('取消下载')}</button>`
       : download?.state === 'ready' ? html`<button class="btn btn-sm btn-primary" type="button" data-action="install-update">${ico('refresh', 'sm')}${tr('重启并更新')}</button>`
       : inApp ? html`<button class="btn btn-sm btn-primary" type="button" data-action="start-update">${ico('download', 'sm')}${download?.state === 'failed' ? tr('重试') : tr('更新到 {0}', result.latest)}</button>`
       : result?.newer ? html`<button class="btn btn-sm btn-primary" type="button" data-action="open-release">${ico('download', 'sm')}${tr('下载')} ${result.latest}</button>`
@@ -303,7 +306,7 @@ export function createSettingsPage(element, app) {
               <span class="setting-text"><span>Opsyn ${version}</span>${updateLine ? html`<span class="text-xs update-line ${updateTone}" aria-live="${download?.state === 'downloading' ? 'off' : 'polite'}">${updateLine}</span>` : ''}${download?.state === 'downloading' ? html`<progress class="update-progress" max="100" ${download.received ? raw(`value="${downloadPercent(download)}"`) : ''} aria-label="${tr('下载进度')}"></progress>` : ''}</span>
               <div class="btn-group">
                 ${updateButton}
-                ${download?.state === 'downloading' || download?.state === 'ready' ? '' : html`<button class="btn btn-sm" type="button" data-action="check-update" ${update?.checking ? raw('disabled aria-busy="true"') : ''}>${ico('refresh', 'sm')}${tr('检查更新')}</button>`}
+                ${['downloading', 'ready', 'installing'].includes(download?.state) ? '' : html`<button class="btn btn-sm" type="button" data-action="check-update" ${update?.checking ? raw('disabled aria-busy="true"') : ''}>${ico('refresh', 'sm')}${tr('检查更新')}</button>`}
               </div>
             </div>
             <div class="setting">

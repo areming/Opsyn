@@ -1,5 +1,6 @@
-// In-app update (Windows installed builds): download the new installer in the background, check it
-// against the release's checksum, and run it silently when the user restarts. The installer comes
+// In-app update: download the new installer in the background, check it against the release's
+// checksum, and install it when the user restarts. Windows (installed builds): the setup runs
+// silently. macOS (a copy in a folder this user can write to): the disk image's app replaces this one. The installer comes
 // only from this repository's release downloads (update-check.cjs picks the links), and is used only
 // if its sha512 matches latest.yml (or GitHub's sha256 digest of the asset when latest.yml is absent).
 // Nothing runs until the user asks to restart, or quits after the download finished.
@@ -11,7 +12,8 @@ const { tr } = require('./i18n.cjs');
 const { compareVersions } = require('./update-check.cjs');
 
 const HEADERS = { 'User-Agent': 'Opsyn-update-check' };
-const NAME = /^Opsyn-Setup-(\d+\.\d+\.\d+(?:-[\w.]+)?)-x64\.exe$/;
+const NAME = /^Opsyn-(?:Setup-(\d+\.\d+\.\d+(?:-[\w.]+)?)-x64\.exe|(\d+\.\d+\.\d+(?:-[\w.]+)?)-(?:arm64|x64)\.dmg)$/;
+const versionOf = name => { const m = name.match(NAME); return m && (m[1] || m[2]); };
 
 // latest.yml as electron-builder writes it: the sha512 (base64) and size of each file.
 function parseManifest(text) {
@@ -112,14 +114,25 @@ async function download({ fetch, installer, dir, onProgress, signal, alive }) {
 function cleanDownloads(dir, current) {
   if (!fs.existsSync(dir)) return;
   for (const name of fs.readdirSync(dir)) {
-    const m = name.match(NAME);
-    if (!m || compareVersions(m[1], current) <= 0) fs.rmSync(path.join(dir, name), { force: true, recursive: true });
+    const version = versionOf(name);
+    if (!version || compareVersions(version, current) <= 0) fs.rmSync(path.join(dir, name), { force: true, recursive: true });
   }
 }
 
-// Only a copy installed by the NSIS installer can update itself (not a dev run or an unpacked build).
+// Windows: only a copy installed by the NSIS installer (not a dev run or an unpacked build).
+// macOS: Opsyn.app in a folder this user can write to (no administrator password), not opened
+// straight from the disk image, and not moved aside by the system for a first run (App Translocation).
 function canSelfUpdate({ platform, packaged, execPath }) {
-  return platform === 'win32' && packaged && fs.existsSync(path.join(path.dirname(execPath), 'Uninstall Opsyn.exe'));
+  if (!packaged) return false;
+  if (platform === 'win32') return fs.existsSync(path.join(path.dirname(execPath), 'Uninstall Opsyn.exe'));
+  if (platform !== 'darwin') return false;
+  const bundle = macBundle(execPath);
+  return !!bundle && !/[\\/]AppTranslocation[\\/]|^(?:[A-Z]:)?[\\/]Volumes[\\/]/i.test(bundle) && !needsElevation(path.dirname(bundle));
+}
+// …/Opsyn.app/Contents/MacOS/Opsyn → …/Opsyn.app
+function macBundle(execPath) {
+  const bundle = path.resolve(execPath, '../../..');
+  return bundle.endsWith('.app') ? bundle : '';
 }
 
 // Installed where this user cannot write (for all users, under Program Files): the installer has to
@@ -247,4 +260,56 @@ function startInstallWindow(options, { dir, script, powershell, timeout = 10000,
   });
 }
 
-module.exports = { parseManifest, downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, installWindowConfig, windowColors, lowDiskSpace };
+// ---- macOS ------------------------------------------------------------------------------------
+// While Opsyn is still open (so a problem is shown there and nothing has changed): mount the disk
+// image read-only, check that its Opsyn.app is the version expected and intact (codesign; the
+// signature is ad hoc, which still covers every file), and copy it next to the installed one.
+// After Opsyn quits, swapMac() puts it in place with two renames.
+const run = (command, args, { execFile } = {}) => new Promise((resolve, reject) => {
+  (execFile || require('node:child_process').execFile)(command, args, { timeout: 120000 }, (error, stdout, stderr) =>
+    error ? reject(new Error(String(stderr || error.message).trim().split('\n').pop())) : resolve(String(stdout)));
+});
+const STAGED = '.Opsyn-update.app';
+
+async function prepareMac({ file, bundle, version, dir, execFile }) {
+  if (!/-(?:arm64|x64)\.dmg$/.test(file) || versionOf(path.basename(file)) !== version || !fs.existsSync(file)) throw new Error(tr('安装包不见了，请重新下载'));
+  const mount = path.join(dir, 'mount'), staged = path.join(path.dirname(bundle), STAGED);
+  fs.rmSync(staged, { recursive: true, force: true });
+  fs.mkdirSync(mount, { recursive: true });
+  await run('/usr/bin/hdiutil', ['attach', file, '-nobrowse', '-readonly', '-noautoopen', '-mountpoint', mount], { execFile });
+  try {
+    const app = path.join(mount, 'Opsyn.app');
+    const found = (await run('/usr/bin/plutil', ['-extract', 'CFBundleShortVersionString', 'raw', path.join(app, 'Contents', 'Info.plist')], { execFile })).trim();
+    if (found !== version) throw new Error(tr('安装包里的版本是 {0}，不是 {1}', found || '?', version));
+    await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], { execFile });
+    await run('/usr/bin/ditto', [app, staged], { execFile });
+  } catch (error) {
+    fs.rmSync(staged, { recursive: true, force: true });
+    throw new Error(tr('安装未开始，当前版本不受影响：{0}', error.message));
+  } finally {
+    await run('/usr/bin/hdiutil', ['detach', mount, '-force'], { execFile }).catch(() => {});
+  }
+  return staged;
+}
+
+// Waits for Opsyn (pid) to quit, swaps the staged app in, and opens Opsyn again — the new one, or the
+// old one put back if the swap failed. Runs on its own (sh, detached), so it outlives Opsyn.
+const SWAP_SCRIPT = `
+pid=$1 app=$2 staged=$3 reopen=$4 log=$5 open=$6
+i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
+old="$app.old-$"
+if mv "$app" "$old" 2>>"$log"; then
+  if mv "$staged" "$app" 2>>"$log"; then rm -rf "$old"; echo updated >>"$log"
+  else mv "$old" "$app"; rm -rf "$staged"; echo "restored the old version" >>"$log"; fi
+else rm -rf "$staged"; echo "could not move the old version" >>"$log"; fi
+xattr -dr com.apple.quarantine "$app" 2>/dev/null
+[ "$reopen" = 1 ] && "$open" "$app"
+exit 0
+`;
+function swapMac({ pid, bundle, staged, reopen, dir }, { spawnImpl = spawn, open = '/usr/bin/open' } = {}) {
+  if (path.basename(staged) !== STAGED || path.dirname(staged) !== path.dirname(bundle) || !fs.existsSync(staged)) throw new Error(tr('安装包不见了，请重新下载'));
+  fs.mkdirSync(dir, { recursive: true });
+  spawnImpl('/bin/sh', ['-c', SWAP_SCRIPT, 'opsyn-update', String(pid), bundle, staged, reopen ? '1' : '0', path.join(dir, 'install.log'), open], { detached: true, stdio: 'ignore' }).unref();
+}
+
+module.exports = { macBundle, prepareMac, swapMac, SWAP_SCRIPT, parseManifest, downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, installWindowConfig, windowColors, lowDiskSpace };

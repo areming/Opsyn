@@ -1,5 +1,6 @@
 // Update check: asks GitHub for the latest published release and compares versions, and picks out
-// the Windows installer for the in-app update (updater.cjs). Sends no data about the user: one
+// the installer for the in-app update (updater.cjs): the Windows setup, or the macOS disk image of
+// this computer's chip. Sends no data about the user: one
 // anonymous GET with a generic User-Agent.
 const { tr } = require('./i18n.cjs');
 const REPO = 'areming/Opsyn';
@@ -31,15 +32,18 @@ function releaseUrl(url) {
   return typeof url === 'string' && url.startsWith(PAGE) && !/[\s"'<>]/.test(url) ? url : '';
 }
 
-// The Windows installer of a release and its checksum manifest (latest.yml), if the release has them.
+// The installer of a release and its checksum: Windows, the setup and latest.yml; macOS, the disk
+// image of this chip, checked by GitHub's sha256 digest (there is no manifest for it).
 // Only download links of this repository's releases are taken; anything else counts as absent.
 const DOWNLOAD = `https://github.com/${REPO}/releases/download/`;
-function installerAsset(release, version) {
+function installerAsset(release, version, { platform = 'win32', arch = 'x64' } = {}) {
   const assets = Array.isArray(release?.assets) ? release.assets : [];
   const pick = name => assets.find(a => a?.name === name && typeof a.browser_download_url === 'string' && a.browser_download_url.startsWith(DOWNLOAD) && !/[\s"'<>]/.test(a.browser_download_url));
-  const exe = pick(`Opsyn-Setup-${version}-x64.exe`);
+  const mac = platform === 'darwin';
+  if (mac && !['arm64', 'x64'].includes(arch)) return null;
+  const exe = pick(mac ? `Opsyn-${version}-${arch}.dmg` : `Opsyn-Setup-${version}-x64.exe`);
   if (!exe || !(exe.size > 0)) return null;
-  const manifest = pick('latest.yml');
+  const manifest = mac ? null : pick('latest.yml');
   return {
     name: exe.name,
     url: exe.browser_download_url,
@@ -72,7 +76,7 @@ async function checkForUpdate({ current, fetch, signal, platform = process.platf
       newer: compareVersions(latest, current) > 0 && hasInstaller(release, latest, { platform, arch }),
       url: releaseUrl(release.html_url) || PAGE + 'latest',
       publishedAt: typeof release.published_at === 'string' ? release.published_at : '',
-      installer: installerAsset(release, latest),
+      installer: installerAsset(release, latest, { platform, arch }),
     };
   } catch (error) {
     throw new Error(error.name === 'AbortError' ? tr('检查更新超时') : tr('检查更新失败：{0}', error.message));

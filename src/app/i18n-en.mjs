@@ -580,6 +580,7 @@ export default {
   "正在下载 {0}：{1} / {2}": "Downloading {0}: {1} / {2}",
   "{0} 已下载好，重启后完成更新": "{0} is downloaded; restart to finish updating",
   "没下载成功：{0}": "Download failed: {0}",
+  "正在安装 {0}…": "Installing {0}…",
   "取消下载": "Cancel download",
   "更新到 {0}": "Update to {0}",
   "下载进度": "Download progress",
