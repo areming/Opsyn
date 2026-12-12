@@ -12,7 +12,7 @@ import { matchHighlights } from './highlight-rules.mjs';
 // Ours are written as "palette of 256, entry 0–15", which shows the same color as the plain 16 that
 // servers send (ESC[31m): that is how our own cells are told from the server's.
 const OURS = 0x2000000, MODE = 0x3000000, COLOR = 0x3ffffff;
-const ENTRY = { prompt: 2, cwd: 4, network: 4, success: 2, error: 1, warning: 3 };
+const ENTRY = { prompt: 2, root: 1, cwd: 4, network: 4, success: 2, info: 6, error: 1, warning: 3, dim: 8 };
 const ours = fg => (fg & MODE) === OURS && (fg & 0xffffff) < 16;
 
 export class SemanticHighlights {
@@ -100,7 +100,7 @@ export class SemanticHighlights {
         const own = cells.filter(c => c.end > match.start && c.start < match.end);
         // A line the server colors is the server's. (The prompt: only its own part, the command
         // after it may be colored by the shell while it is typed.)
-        const isPrompt = match.kind === 'prompt' || match.kind === 'cwd';
+        const isPrompt = match.kind === 'prompt' || match.kind === 'root' || match.kind === 'cwd';
         if (isPrompt ? own.some(c => !c.plain) : serverColors) continue;
         for (const c of own) (wanted[c.y - top] ||= [])[c.x] = ENTRY[match.kind];
       }

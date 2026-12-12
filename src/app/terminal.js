@@ -17,7 +17,7 @@ export const TERMINAL_FONTS = {
   system: { label: tr('系统等宽字体'), short: tr('系统'), family: 'Consolas, "SF Mono", Menlo, monospace' },
 };
 const fontFamily = key => (TERMINAL_FONTS[key] || TERMINAL_FONTS.jetbrains).family;
-const fontsReady = document.fonts.load('14px "JetBrains Mono"').catch(() => {});
+const fontsReady = document.fonts.load('500 14px "JetBrains Mono"').catch(() => {});
 
 const AUTH_FAILURE = /authentication|认证|密码|passphrase|All configured authentication methods failed/i;
 
@@ -279,6 +279,8 @@ export function createTerminalPage(element, app) {
       fontFamily: fontFamily(preferences.terminalFont),
       fontSize: preferences.terminalFontSize || 14,
       lineHeight: 1.25,
+      // 500: at 400 the strokes look thin on the dark ground and pale on the light one.
+      fontWeight: 500,
       fontWeightBold: 700,
       cursorBlink: true,
       cursorStyle: 'bar',

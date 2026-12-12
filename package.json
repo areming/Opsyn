@@ -65,6 +65,9 @@
         "NSDesktopFolderUsageDescription": "Opsyn opens this folder when you browse to it. 用于打开你浏览到的文件夹。"
       }
     },
+    "dmg": {
+      "title": "${productName}"
+    },
     "electronLanguages": [
       "zh-CN",
       "zh-TW",
