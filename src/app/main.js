@@ -61,7 +61,7 @@ function renderShell() {
       <button class="btn btn-ghost btn-icon" type="button" id="help-button" aria-label="${tr('使用说明')}" title="${tr('使用说明')}">${ico('question')}</button>
       <button class="btn btn-ghost btn-icon" type="button" id="theme-toggle"></button>
     </header>
-    <main class="content" id="main" tabindex="-1">
+    <main class="content" id="main">
       ${[...PAGES, { id: 'settings' }].map(p => html`<section class="view" id="view-${p.id}" data-view="${p.id}" hidden></section>`)}
     </main>`);
 }

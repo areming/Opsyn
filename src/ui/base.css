@@ -1086,6 +1086,12 @@ a:hover {
   animation: dialog-in var(--dur-slow) var(--ease-out);
 }
 
+/* A click on the dialog's empty space focuses the dialog itself; the next key would ring the whole box.
+   The dialog is a container, not a control: its fields and buttons keep their own rings. */
+.dialog:focus-visible {
+  outline: none;
+}
+
 .dialog::backdrop {
   background: var(--scrim);
 }
