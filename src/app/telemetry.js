@@ -100,7 +100,7 @@ const level = value => !Number.isFinite(value) ? '' : value >= 90 ? 'critical' :
 
 export function view(variant, metrics, points) {
   if (!metrics || metrics.status === 'offline') return html``;
-  if (metrics.status === 'unavailable') return html`<p class="tm-note">${tr('这台主机不支持实时状态（需要 Linux 的 /proc）')}</p>`;
+  if (metrics.status === 'unavailable') return html`<p class="tm-note">${tr('这台主机不支持实时状态（支持 Linux、macOS、FreeBSD）')}</p>`;
   const cpu = metrics.cpu, mem = metrics.memory?.percent, disk = metrics.disk?.percent;
   const net = metrics.network;
   const waiting = metrics.status === 'sampling' || !Number.isFinite(cpu);

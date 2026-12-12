@@ -93,6 +93,22 @@ jobs:
           name: opsyn-macos-${{ matrix.arch }}
           path: release/*/Opsyn-*.dmg
           if-no-files-found: error
+      # Host monitoring on a real Mac: the script as a login shell (zsh) runs it, two samples.
+      - name: Check host monitoring on macOS
+        timeout-minutes: 2
+        run: |
+          node - <<'CHECK'
+          const { execFileSync } = require('node:child_process');
+          const { MONITOR_COMMAND, parseSample, deriveSample } = require('./src/host-monitor.cjs');
+          const sample = () => { const out = execFileSync('/bin/zsh', ['-c', MONITOR_COMMAND], { timeout: 10000 }).toString(); console.log(out); return parseSample(out); };
+          const first = sample();
+          execFileSync('sleep', ['2']);
+          const d = deriveSample(sample(), first);
+          console.log(JSON.stringify(d));
+          const ok = Number.isFinite(d.cpu) && d.cpu >= 0 && d.cpu <= 100 && d.memory?.percent > 0 && d.memory.percent <= 100
+            && d.disk?.percent > 0 && d.load >= 0 && d.uptime > 0 && d.network && d.network.rx >= 0;
+          if (!ok) { console.log('::error::host monitoring gave no usable reading on macOS'); process.exit(1); }
+          CHECK
       # Install from the disk image as a person would, then open every page once.
       - name: Check the installer
         timeout-minutes: 5

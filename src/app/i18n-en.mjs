@@ -593,7 +593,7 @@ export default {
   "{0} 天 {1} 小时": "{0} d {1} h",
   "{0} 小时 {1} 分": "{0} h {1} min",
   "{0} 分钟": "{0} min",
-  "这台主机不支持实时状态（需要 Linux 的 /proc）": "This host doesn't support live status (needs Linux /proc)",
+  "这台主机不支持实时状态（支持 Linux、macOS、FreeBSD）": "Live status isn't available for this host (Linux, macOS and FreeBSD are supported)",
   "CPU 使用率": "CPU usage",
   "CPU 近 5 分钟": "CPU, last 5 minutes",
   "内存": "Memory",

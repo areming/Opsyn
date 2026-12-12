@@ -476,7 +476,7 @@ module.exports = {
   "没有选择要导出的内容": "Nothing chosen to export",
   "导出密码至少 {0} 位": "The export password needs at least {0} characters",
   "导出密码不对": "Wrong export password",
-  "此主机暂不支持 Linux 监控": "Linux monitoring isn't supported on this host yet",
+  "此主机暂不支持实时状态": "Live status isn't supported on this host",
   "CPU 采样无效": "Invalid CPU sample",
   "连接已断开": "Disconnected",
   "监控采样超时": "Monitoring sample timed out",
