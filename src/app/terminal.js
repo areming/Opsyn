@@ -76,7 +76,7 @@ export function createTerminalPage(element, app) {
   const searchBar = $('#term-search', element);
   const searchInput = $('#term-search-input', element);
   const statusBar = $('#term-status', element);
-  const ai = createTerminalAI({ app });
+  const ai = createTerminalAI({ app, changed: tab => { if (tab.pin) outputFor(tab); } });
 
   const stateOf = t => ({ ready: 'connected', connecting: 'connecting', closed: 'disconnected', failed: 'failed' }[t.status] || 'connecting');
 
@@ -339,6 +339,7 @@ export function createTerminalPage(element, app) {
           return;
         }
         trackLine(tab, data);
+        if (data.includes('\r')) tab.ran = true;   // a command was sent: back at the prompt, it has ended
         api.write(tab.id, data);
       }
       else if ((tab.status === 'closed' || tab.status === 'failed') && data === '\r') connect(tab);
@@ -411,7 +412,9 @@ export function createTerminalPage(element, app) {
   }
 
   // A pinned terminal's strip (folded at a screen edge) says what it printed last, and that it is
-  // printing: output in the last moment is work going on.
+  // printing: output in the last moment is work going on; back at the prompt after that, it has ended.
+  // While the assistant works in it (# 提问), the strip follows the assistant instead: its step,
+  // what it waits for you to allow or answer (marked), how it ended.
   const BUSY_FOR = 1500;
   function outputFor(tab) {
     tab.lastOutput = Date.now();
@@ -422,16 +425,17 @@ export function createTerminalPage(element, app) {
   }
   function showActivity(tab) {
     if (!tab.pin) return;
-    const lines = lastLines(tab.term, PEEK_LINES);
-    const last = [...lines].reverse().find((l, i) => l.trim() && !(i === 0 && /[$#>%]\s*$/.test(l))) || '';
-    tab.pin.set({
-      name: app.hostLabel(tab.hostId), state: stateOf(tab), busy: Date.now() - (tab.lastOutput || 0) < BUSY_FOR,
-      activity: last.trim(),
-      more: html`<pre class="pin-peek-lines" translate="no">${lines.join('\n')}</pre>`,
-    });
+    const lines = lastLines(tab.term, 9);
+    const name = app.hostLabel(tab.hostId);
+    const glance = tab.status === 'ready' && tab.ai?.glance();
+    if (glance) { tab.ran = false; return tab.pin.set({ name, ...glance }); }
+    const state = stateOf(tab), busy = Date.now() - (tab.lastOutput || 0) < BUSY_FOR;
+    const atPrompt = /[$#>%]\s*$/.test(lines.at(-1) || '');
+    const last = [...lines].reverse().find((l, i) => l.trim() && !(i === 0 && atPrompt)) || '';
+    const label = state !== 'connected' ? undefined : busy ? tr('运行中') : atPrompt && tab.ran ? tr('已结束') : undefined;
+    tab.pin.set({ name, state, label, busy, activity: last.trim() });
   }
-  // The peek: the screen's last lines up to the cursor (blank ones at the end left off).
-  const PEEK_LINES = 9;
+  // The screen's last lines up to the cursor (blank ones at the end left off).
   function lastLines(term, count) {
     const b = term.buffer.active;
     let end = b.baseY + b.cursorY;
@@ -479,7 +483,7 @@ export function createTerminalPage(element, app) {
   }
 
   function drawPinned() {
-    for (const t of tabs) t.pin?.set({ name: app.hostLabel(t.hostId), state: stateOf(t) });
+    for (const t of tabs) showActivity(t);
     for (const g of groups) {
       const t = g.current?.pin ? g.current : null;
       g.pinned.hidden = !t;

@@ -94,7 +94,8 @@ export function toolLabel(event) {
 
 // ---- sessions ---------------------------------------------------------------------------
 
-export function createTerminalAI({ app }) {
+// changed(tab): something new was drawn (a pinned card's strip follows it: glance()).
+export function createTerminalAI({ app, changed }) {
   const sessions = new Map();   // taskId -> session
 
   app.on('agent', event => { const s = sessions.get(event.taskId); if (s) s.refresh(); });
@@ -102,7 +103,7 @@ export function createTerminalAI({ app }) {
 
   function begin(tab, question, { context } = {}) {
     if (tab.ai) return;
-    const s = new Session(tab, sessions, app);
+    const s = new Session(tab, sessions, app, changed);
     tab.ai = s;
     s.open(question, context ?? screenText(tab.term));
   }
@@ -114,7 +115,7 @@ export function createTerminalAI({ app }) {
   // send: a message sent at once. It can be left while the assistant works (Ctrl+Z): the work goes on.
   function chat(tab, options = {}) {
     if (tab.ai) return;
-    const s = new Session(tab, sessions, app);
+    const s = new Session(tab, sessions, app, changed);
     s.chatting = true;
     tab.ai = s;
     s.openChat(options);
@@ -144,9 +145,9 @@ export function createTerminalAI({ app }) {
 }
 
 class Session {
-  constructor(tab, registry, app) {
+  constructor(tab, registry, app, changed) {
     Object.assign(this, {
-      tab, registry, app, busy: false, epoch: 0, term: tab.term, held: [], heldBytes: 0, live: 0, phase: 'starting', menu: null, input: null, panel: null,
+      tab, registry, app, changed, busy: false, epoch: 0, term: tab.term, held: [], heldBytes: 0, live: 0, phase: 'starting', menu: null, input: null, panel: null,
       printed: new Set(), done: new Set(), preview: '', frame: 0, since: Date.now(), task: null, taskId: null, credentials: null,
       timer: null, fetching: false, again: false, label: '',
       echoing: true,   // shell output passes through until the newline after the comment
@@ -312,7 +313,28 @@ class Session {
     if (this.pending == null) { this.pending = ''; queueMicrotask(() => this.flush()); }
     this.pending += text;
   }
-  flush() { const text = this.pending; this.pending = null; if (text) this.term.write(text); }
+  flush() { const text = this.pending; this.pending = null; if (text) { this.term.write(text); this.changed?.(this.tab); } }
+
+  // One line of where it is, for a pinned card's strip: the step it is on (and the last words of what
+  // it is writing), what it waits for you to allow or answer, or how it ended.
+  glance() {
+    const t = this.task, status = t?.status;
+    const lastLine = text => String(text || '').split('\n').map(l => l.trim()).filter(Boolean).pop() || '';
+    if (this.phase === 'running' || this.phase === 'starting') {
+      return { state: 'running', label: tr('执行中'), busy: true, activity: [this.label || tr('思考中'), lastLine(this.preview)].filter(Boolean).join(' · ') };
+    }
+    if (this.phase === 'menu') return { state: 'connecting', label: this.menu?.ask?.label || tr('等你选择'), attention: true, activity: this.menu?.ask?.text || '' };
+    if (this.phase === 'questions') return { state: 'connecting', label: tr('等你回答'), attention: true, activity: this.panel?.questions?.[0]?.question || '' };
+    let said = '';
+    for (const e of [...(t?.events || [])].reverse()) {
+      said = e.type === 'result' ? e.report?.headline : e.type === 'assistant' && !e.superseded ? e.content : e.type === 'notice' ? e.content : '';
+      if (said) break;
+    }
+    if (status === 'completed') return { state: 'success', label: tr('已完成'), activity: lastLine(said) };
+    if (status === 'failed') return { state: 'failed', label: tr('失败'), activity: lastLine(said) };
+    if (!t) return { state: 'connected', label: tr('等你输入'), activity: '' };
+    return { state: 'connecting', label: tr('等你回复'), attention: ['awaiting_reply', 'needs_input', 'awaiting_input'].includes(status), activity: lastLine(said) };
+  }
 
   // ---- live region ----
   clearLive() {
@@ -533,11 +555,12 @@ class Session {
   }
 
   // ---- prompts ----
-  showMenu(key, options, { escLabel, onEsc } = {}) {
+  // ask: what the menu waits for, for the strip ({ label, text }).
+  showMenu(key, options, { escLabel, onEsc, ask } = {}) {
     if (this.menu?.key === key && this.phase === 'menu') return;
     if (this.done.has(key)) return;
     this.stopSpin();
-    this.menu = { key, options, index: 0, escLabel, onEsc };
+    this.menu = { key, options, index: 0, escLabel, onEsc, ask };
     this.phase = 'menu';
     this.redraw();
   }
@@ -576,7 +599,7 @@ class Session {
     this.showMenu('approval:' + request.id, [
       { label: tr('允许执行'), hint: tr('只放行这一次'), run: answer(true) },
       { label: tr('不执行'), hint: tr('助手会换别的办法或说明情况'), run: answer(false) },
-    ], { escLabel: tr('不执行'), onEsc: 1 });
+    ], { escLabel: tr('不执行'), onEsc: 1, ask: { label: tr('等你确认'), text: request.purpose || request.command || request.path || '' } });
   }
 
   planMenu(proposal) {
@@ -584,7 +607,7 @@ class Session {
       { label: tr('执行方案'), run: () => api.agentExecutePlan({ id: this.taskId, revision: proposal.revision, credentials: this.credentials }) },
       { label: tr('修改方案…'), hint: tr('说说要改哪里'), run: () => this.askReply(this.task, this.chatting ? this.app.texts.chatPlan : tr('说说方案要改哪里，↵ 发送 · Esc 回到命令行')) },
       { label: tr('先不做'), run: () => this.leave() },
-    ], { escLabel: tr('先不做'), onEsc: 2 });
+    ], { escLabel: tr('先不做'), onEsc: 2, ask: { label: tr('方案待确认'), text: proposal.title || '' } });
   }
 
   // ask(): all questions in one panel (ask-panel.mjs), sent together. What was already answered is

@@ -24,7 +24,7 @@ const { identityKey, probeInventory } = require('./host-os.cjs');
 const atomicFile = require('./atomic-file.cjs');
 const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir } = require('./app-icon.cjs');
 const { macMenu } = require('./app-menu.cjs');
-const { isPinName, pinKind, validSaved, pinWindowOptions, inside, dockEdge, stripBounds, dockedWindow, cardBounds, PIN_MIN } = require('./pin.cjs');
+const { isPinName, pinKind, validSaved, pinWindowOptions, inside, dockEdge, stripBounds, dockedWindow, cardBounds, PIN_MIN, PIN_STRIP, PIN_PAD } = require('./pin.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
 const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
 const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, lowDiskSpace, macBundle, prepareMac, swapMac } = require('./updater.cjs');
@@ -584,34 +584,46 @@ function installHandlers() {
     if (pin.edge && pin.mode !== 'card') setPinMode(child, pin, 'card');
     child.focus();
   });
-  // A strip dragged: the card comes out under the pointer, free, and follows it until it is let go;
-  // grab is where on the strip it was taken.
-  handle('pinDragOut', (name, grab) => {
+  // A strip dragged: it stays a strip (its window just the strip now, no preview) and follows the
+  // pointer until it is let go; grab is where on the strip it was taken.
+  handle('pinDrag', (name, grab) => {
     const [child, pin] = pinNamed(name);
-    if (!child || pin.mode !== 'strip') return null;
+    if (!child || pin.mode !== 'strip' || pin.dragging) return null;
     const at = screen.getCursorScreenPoint();
-    const size = pin.size;
-    const bounds = { ...size, x: Math.round(at.x - Math.min(Math.max(grab.x, 24), size.width - 64)), y: Math.round(at.y - 20) };
-    pin.edge = ''; pin.strip = null;
-    setPinMode(child, pin, 'free');
-    child.setBounds(bounds);
-    child.focus();
-    const offset = { x: at.x - bounds.x, y: at.y - bounds.y };
+    const offset = { x: Math.round(Math.min(Math.max(grab.x, 0), PIN_STRIP.width)), y: Math.round(Math.min(Math.max(grab.y, 0), PIN_STRIP.height)) };
+    pin.dragging = true;
+    pin.over = false;
+    passThrough(child, false);
+    send({ type: 'pin-dock', name: pin.name, edge: '', mode: 'strip', pop: '', dragging: true, strip: { x: 0, y: 0 }, peek: null });
+    child.setBounds({ x: at.x - offset.x, y: at.y - offset.y, ...PIN_STRIP });
     clearInterval(pin.follow);
     pin.follow = setInterval(() => {
       if (child.isDestroyed()) return clearInterval(pin.follow);
       const p = screen.getCursorScreenPoint();
-      child.setPosition(Math.round(p.x - offset.x), Math.round(p.y - offset.y));
+      // setBounds, not setPosition: on a scaled screen a move alone lets the size creep.
+      child.setBounds({ x: Math.round(p.x - offset.x), y: Math.round(p.y - offset.y), ...PIN_STRIP });
     }, 16);
     return true;
   });
-  // Let go: at an edge it docks again, elsewhere it stays a free card.
+  // Let go: at an edge it docks there; elsewhere it opens as a card under the pointer.
   handle('pinDrop', name => {
     const [child, pin] = pinNamed(name);
-    if (!child) return;
+    if (!child || !pin.dragging) return;
     clearInterval(pin.follow);
     pin.follow = null;
-    dropped(child, pin);
+    pin.dragging = false;
+    const at = screen.getCursorScreenPoint();
+    const area = screen.getDisplayNearestPoint(at).workArea;
+    const edge = dockEdge(at, area);
+    if (edge) return dock(child, pin, edge, child.getBounds(), area);
+    const strip = child.getBounds(), size = pin.size;
+    pin.edge = ''; pin.strip = null;
+    setPinMode(child, pin, 'free');
+    // Where the strip was, its bar under the pointer as it was on the strip, kept on the screen.
+    const x = Math.min(Math.max(strip.x + (strip.width - size.width) / 2, area.x), area.x + area.width - size.width);
+    const y = Math.min(Math.max(strip.y - PIN_PAD.height / 2 + 4, area.y), area.y + area.height - size.height);
+    child.setBounds({ x: Math.round(x), y: Math.round(y), ...size });
+    child.focus();
   });
   handle('relaunch', () => { updateFile = ''; app.relaunch(); quitting = true; app.quit(); });   // a downloaded update waits for the next quit
   ipcMain.on('opsyn:write', (event, id, data) => {
@@ -838,8 +850,9 @@ function pinOptions(kind) {
 }
 function keepPinned(child, name) {
   const kind = pinKind(name);
-  const pin = { name, kind, mode: 'free', edge: '', size: null, strip: null, moving: false, over: false };
+  const pin = { name, kind, mode: 'free', edge: '', size: null, strip: null, moving: false, over: false, dragging: false };
   pins.set(child, pin);
+  pinsThrottle();
   child.setAlwaysOnTop(true, 'floating');   // above other apps' windows (not full-screen ones)
   if (process.platform === 'darwin') child.setVisibleOnAllWorkspaces(true);
   child.setMenu?.(null);
@@ -856,10 +869,17 @@ function keepPinned(child, name) {
   // Clicked: above the other pinned windows. Another window clicked: a docked card folds back.
   child.on('focus', () => child.moveTop());
   child.on('blur', () => { if (pin.edge && pin.mode === 'card' && !pin.moving) setPinMode(child, pin, 'strip'); });
-  // Dragged by its bar and let go (a strip is dragged by the page: pinDragOut, pinDrop).
+  // Dragged by its bar and let go (a strip is dragged by the page: pinDrag, pinDrop).
   child.on('will-move', () => { pin.moving = true; });
   child.on('moved', () => { pin.moving = false; if (pin.mode !== 'strip') dropped(child, pin); });
-  child.on('closed', () => { clearInterval(pin.follow); pins.delete(child); });
+  child.on('closed', () => { clearInterval(pin.follow); pins.delete(child); pinsThrottle(); });
+}
+// A pinned card runs on the main page's code (its timers, the terminal's writes, the assistant's
+// drawing). With the main window closed to the tray or minimized, Chromium slows a hidden page's
+// timers to about once a second, and the card on screen stutters. While a card is out, the page
+// keeps its pace; with none, hidden, it may slow down again.
+function pinsThrottle() {
+  if (window && !window.isDestroyed()) window.webContents.setBackgroundThrottling(![...pins.keys()].some(w => !w.isDestroyed()));
 }
 const sizeOf = b => ({ width: b.width, height: b.height });
 // Let go: near an edge it docks there as a strip; away, a free card.
@@ -872,8 +892,12 @@ function dropped(child, pin) {
     if (pin.edge) { pin.edge = ''; pin.strip = null; setPinMode(child, pin, 'free'); }
     return;
   }
-  pin.edge = edge;
   pin.size = sizeOf(bounds);
+  dock(child, pin, edge, bounds, area);
+}
+// At an edge, a strip: where the card or strip let go there was, past strips already at that edge.
+function dock(child, pin, edge, bounds, area) {
+  pin.edge = edge;
   const taken = [...pins].filter(([w, p]) => w !== child && p.edge === edge && p.strip).map(([, p]) => p.strip);
   pin.strip = stripBounds(edge, bounds, area, taken);
   setPinMode(child, pin, 'strip');
@@ -888,7 +912,7 @@ let stripTimer = null;
 function watchStrips() {
   if (stripTimer) return;
   stripTimer = setInterval(() => {
-    const strips = [...pins].filter(([w, p]) => p.mode === 'strip' && !w.isDestroyed());
+    const strips = [...pins].filter(([w, p]) => p.mode === 'strip' && !p.dragging && !w.isDestroyed());
     if (!strips.length) { clearInterval(stripTimer); stripTimer = null; return; }
     const at = screen.getCursorScreenPoint();
     for (const [child, pin] of strips) {
@@ -904,9 +928,9 @@ function setPinMode(child, pin, mode) {
   if (child.isDestroyed()) return;
   pin.mode = mode;
   const area = pin.strip && screen.getDisplayMatching(pin.strip).workArea;
-  const docked = mode === 'strip' ? dockedWindow(pin.edge, pin.strip, area) : null;
+  const docked = mode === 'strip' ? dockedWindow(pin.edge, pin.strip, area, pin.size || undefined) : null;
   // The page lays the card out first (src/app/pin.js), then the window takes its size.
-  send({ type: 'pin-dock', name: pin.name, edge: pin.edge, mode, pop: docked?.pop || '' });
+  send({ type: 'pin-dock', name: pin.name, edge: pin.edge, mode, pop: docked?.pop || '', strip: docked?.strip || null, peek: docked?.peek || null });
   pin.over = false;
   if (mode === 'strip') {
     child.setMinimumSize(1, 1);

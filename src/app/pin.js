@@ -56,7 +56,6 @@ export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen }
         <span class="pin-progress" aria-hidden="true"></span>
         <span class="pin-grip" aria-hidden="true"></span>
       </section>
-      <div class="pin-peek" aria-hidden="true"></div>
       <button class="pin-tack" type="button" aria-pressed="true" aria-label="${tr('取消钉住，放回主窗口')}" data-tip="${tr('取消钉住，放回主窗口')}">${ico('pin')}</button>
     </div>`);
   const card = doc.querySelector('.pin-card');
@@ -64,7 +63,6 @@ export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen }
   const status = doc.querySelector('.pin-bar .status');
   const title = doc.querySelector('.pin-title');
   const activity = doc.querySelector('.pin-activity');
-  const peek = doc.querySelector('.pin-peek');
   const stateWord = doc.querySelector('.pin-state');
 
   let closed = false;
@@ -78,17 +76,24 @@ export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen }
   doc.querySelector('.pin-tack').addEventListener('click', finish);
   // Closed some other way: what it shows goes back before the page goes.
   win.addEventListener('pagehide', finish);
-  win.addEventListener('resize', () => onResize?.());
+  // Fitted to the card only: docked, the window holds the strip and the preview, and the content
+  // keeps the card's size in the preview (a terminal keeps its columns and rows on the server).
+  win.addEventListener('resize', () => { if (!strip()) onResize?.(); });
 
   const frame = doc.querySelector('.pin-window');
   frame.dataset.mode = 'free';
-  // Docked as a strip it is only watched: the pointer on it shows its details beside it (the strip
-  // stays where it is); a double click opens the card against the edge, a drag pulls the card out.
+  // Docked as a strip it is only watched: the pointer resting on it fades in a preview beside it, the
+  // card's own content, live and read only (the strip stays where it is). A double click opens the
+  // card against the edge; a drag moves the strip (main.cjs: let go away from an edge, it is a card).
   const strip = () => frame.dataset.mode === 'strip';
   let peekTimer = null;
   const showPeek = on => {
     clearTimeout(peekTimer);
-    peekTimer = setTimeout(() => { frame.dataset.peek = String(on && strip()); }, on ? 150 : 120);
+    peekTimer = setTimeout(() => {
+      const shown = on && strip() && frame.dataset.dragging !== 'true';
+      if (shown) for (const list of body.querySelectorAll('.stream')) list.scrollTop = list.scrollHeight;   // the newest in sight
+      frame.dataset.peek = String(shown);
+    }, on ? 400 : 150);
   };
   overs.set(name, over => showPeek(over));   // main.cjs: the pointer came onto the strip or left it
   card.addEventListener('dblclick', () => { if (strip()) api.pinOpen(name).catch(() => {}); });
@@ -96,14 +101,15 @@ export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen }
     if (!strip() || event.button !== 0) return;
     event.preventDefault();
     card.setPointerCapture(event.pointerId);
-    const from = { x: event.screenX, y: event.screenY, grabX: event.clientX - card.getBoundingClientRect().left };
+    const box = card.getBoundingClientRect();
+    const from = { x: event.screenX, y: event.screenY, grab: { x: event.clientX - box.left, y: event.clientY - box.top } };
     let out = false;
-    // Moved far enough: the card comes out and follows the pointer (main.cjs) until it is let go.
+    // Moved far enough: the strip follows the pointer (main.cjs) until it is let go.
     const move = e => {
       if (out || Math.hypot(e.screenX - from.x, e.screenY - from.y) < 5) return;
       out = true;
       showPeek(false);
-      api.pinDragOut(name, { x: from.grabX }).catch(() => {});
+      api.pinDrag(name, from.grab).catch(() => {});
     };
     const end = () => {
       card.removeEventListener('pointermove', move);
@@ -116,14 +122,22 @@ export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen }
     card.addEventListener('pointercancel', end);
   });
   const open = () => api.pinOpen(name).catch(() => {});
-  docks.set(name, ({ edge, mode, pop }) => {
+  // strip, peek: where the strip and its preview are in the window (src/pin.cjs: dockedWindow).
+  docks.set(name, ({ edge, mode, pop, dragging, strip: at, peek: room }) => {
     const was = frame.dataset.mode;
     if (edge) frame.dataset.edge = edge; else delete frame.dataset.edge;
     frame.dataset.mode = mode;
     frame.dataset.pop = pop || '';
+    frame.dataset.dragging = String(!!dragging);
     clearTimeout(peekTimer);
     frame.dataset.peek = 'false';
+    const place = { '--strip-x': at?.x, '--strip-y': at?.y, '--peek-x': room?.x, '--peek-y': room?.y, '--peek-w': room?.width, '--peek-h': room?.height };
+    for (const [key, value] of Object.entries(place)) {
+      if (value == null) frame.style.removeProperty(key); else frame.style.setProperty(key, value + 'px');
+    }
+    body.inert = mode === 'strip';   // the preview is only looked at
     if (mode === 'strip') doc.activeElement?.blur?.();   // typing into a strip would go unseen
+    else if (was === 'strip') win.requestAnimationFrame(() => onResize?.());   // the card's size again
     if (mode === 'card' && was !== 'card') onOpen?.();
   });
   if (app && !listening) {
@@ -154,10 +168,8 @@ export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen }
     win, body,
     // state: a .status state; label: what it says (defaults for a connection's states);
     // attention: it waits for the person (the card is marked, so it is seen from across the screen).
-    // activity: one line of where it is (the strip shows it); busy: work is going on now;
-    // more: what the peek shows (read only: the last lines, the last steps).
-    set({ name, state, label, attention = false, activity: line, busy, more }) {
-      if (more !== undefined) render(peek, more);
+    // activity: one line of where it is (the strip shows it); busy: work is going on now.
+    set({ name, state, label, attention = false, activity: line, busy }) {
       if (line !== undefined && activity.textContent !== line) activity.textContent = line;
       if (busy !== undefined) card.dataset.busy = String(!!busy);
       if (title.textContent !== name) { title.textContent = name; doc.title = name; }

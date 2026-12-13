@@ -1262,24 +1262,25 @@ html:has(> body.pin-page) { background: transparent; }
 .pin-window[data-edge="left"] .pin-card { border-top-left-radius: 0; border-bottom-left-radius: 0; }
 .pin-window[data-edge="right"] .pin-card { border-top-right-radius: 0; border-bottom-right-radius: 0; }
 /* Docked, the card is a strip (watch: name, state, the latest line; a line running along its bottom
-   while work goes on; amber when it waits for you). It stays put: the pointer on it shows its details
-   beside it like a tooltip (read only: the last lines or steps). Its window holds both (src/pin.cjs:
-   STRIP 60 px, GAP 8 px); the rest of it lets the pointer through. Worked in only as a card. */
-.pin-activity, .pin-progress, .pin-peek { display: none; }
+   while work goes on; amber when it waits for you). It stays put: the pointer resting on it fades in a
+   preview beside it, the card's own content (live, read only). Its window holds both, placed by
+   src/pin.cjs (dockedWindow: --strip-*, --peek-*); the rest of it lets the pointer through. Worked in
+   only as a card. Dragged, the window is just the strip. */
+.pin-activity, .pin-progress { display: none; }
 .pin-window[data-mode="strip"] { padding: 0; position: relative; height: 100vh; box-sizing: border-box; }
 .pin-window[data-mode="strip"] .pin-card {
-  position: absolute; left: 0; right: 0; top: 0; height: 60px; box-sizing: border-box;
+  position: absolute; left: var(--strip-x, 0px); top: var(--strip-y, 0px); width: 320px; height: 60px; box-sizing: border-box;
   justify-content: center; gap: var(--sp-1); padding: var(--sp-2) var(--sp-3); cursor: default;
   --pin-edge: var(--accent); box-shadow: none; background: color-mix(in srgb, var(--terminal-bg) 94%, transparent);
 }
-.pin-window[data-mode="strip"][data-pop="above"] .pin-card { top: auto; bottom: 0; }
-/* The line runs along the edge it is docked to (no shadow: the strip fills its window). */
+.pin-window[data-mode="strip"][data-dragging="true"] .pin-card { cursor: grabbing; border-radius: var(--r-md); box-shadow: var(--pin-shadow); }
+/* The line runs along the edge it is docked to (no shadow: the strip is flush with the screen's edge). */
 .pin-window[data-mode="strip"][data-edge="top"] .pin-card { box-shadow: inset 0 2px 0 var(--pin-edge); }
 .pin-window[data-mode="strip"][data-edge="bottom"] .pin-card { box-shadow: inset 0 -2px 0 var(--pin-edge); }
 .pin-window[data-mode="strip"][data-edge="left"] .pin-card { box-shadow: inset 2px 0 0 var(--pin-edge); }
 .pin-window[data-mode="strip"][data-edge="right"] .pin-card { box-shadow: inset -2px 0 0 var(--pin-edge); }
 .pin-page[data-kind="a"] .pin-window[data-mode="strip"] .pin-card { background: color-mix(in srgb, var(--bg) 94%, transparent); }
-.pin-window[data-mode="strip"] :is(.pin-body, .pin-grip, .pin-tack) { display: none; }
+.pin-window[data-mode="strip"] :is(.pin-grip, .pin-tack) { display: none; }
 .pin-window[data-mode="strip"] .pin-bar { height: auto; padding: 0; gap: var(--sp-2); -webkit-app-region: no-drag; }
 .pin-window[data-mode="strip"] .pin-label { min-width: 0; }
 .pin-window[data-mode="strip"] .pin-state { display: block; margin-left: auto; flex: none; font-size: var(--fs-xs); color: var(--hint); }
@@ -1287,6 +1288,25 @@ html:has(> body.pin-page) { background: transparent; }
 .pin-page[data-kind="t"] .pin-activity { font-family: var(--font-mono); }
 .pin-window[data-mode="strip"] .pin-card[data-attention="true"] { --pin-edge: var(--warning); border-color: var(--warning); }
 .pin-window[data-mode="strip"] .pin-card[data-attention="true"] :is(.pin-activity, .pin-state) { color: var(--warning); }
+/* The preview: the card's own content where the window keeps room for it (fixed: out of the strip),
+   at the card's size, so a terminal keeps its columns. It rests a moment, then rises in from the
+   strip's side; the pointer leaving, it fades out. */
+.pin-window[data-mode="strip"] .pin-body {
+  position: fixed; left: var(--peek-x, 0px); top: var(--peek-y, 0px); width: var(--peek-w, 0px); height: var(--peek-h, 0px);
+  box-sizing: border-box; overflow: hidden; pointer-events: none;
+  border: var(--border) solid var(--line-strong); border-radius: var(--r-md);
+  background: var(--terminal-bg); box-shadow: var(--edge-highlight), var(--pin-shadow);
+  opacity: 0; transform: translateY(-6px);
+  transition: opacity 240ms var(--ease-out), transform 240ms var(--ease-out);
+}
+.pin-window[data-mode="strip"][data-pop="above"] .pin-body { transform: translateY(6px); }
+.pin-window[data-mode="strip"][data-peek="true"] .pin-body { opacity: 1; transform: none; }
+.pin-window[data-mode="strip"][data-dragging="true"] .pin-body { display: none; }
+.pin-page[data-kind="a"] .pin-window[data-mode="strip"] .pin-body { background: var(--bg); }
+/* Nothing to type into or press here (the pointer goes through to what is under it): that is done on
+   the opened card. */
+.pin-window[data-mode="strip"] .pin-body :is(.composer, button) { display: none; }
+@media (prefers-reduced-motion: reduce) { .pin-window[data-mode="strip"] .pin-body { transition: none; transform: none; } }
 .pin-card[data-busy="true"] .pin-progress {
   display: block; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; overflow: hidden;
   background: color-mix(in srgb, var(--accent) 20%, transparent);
@@ -1297,35 +1317,6 @@ html:has(> body.pin-page) { background: transparent; }
 }
 @keyframes pin-progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) { .pin-progress::after { animation: none; width: 100%; opacity: .6; } }
-/* The details: beside the strip (below it, or above when there is no room), fading in and out. */
-.pin-window[data-mode="strip"] .pin-peek {
-  position: absolute; left: 0; right: 0; top: calc(60px + 8px); max-height: calc(100% - 60px - 8px); box-sizing: border-box;
-  display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); overflow: hidden;
-  border: var(--border) solid var(--line-strong); border-radius: var(--r-md);
-  background: var(--terminal-bg); box-shadow: var(--pin-shadow);
-  opacity: 0; pointer-events: none; transition: opacity var(--dur-fast) var(--ease-out);
-}
-.pin-page[data-kind="a"] .pin-window[data-mode="strip"] .pin-peek { background: var(--bg); }
-.pin-window[data-mode="strip"][data-pop="above"] .pin-peek { top: auto; bottom: calc(60px + 8px); }
-.pin-window[data-mode="strip"][data-peek="true"] .pin-peek { opacity: 1; }
-@media (prefers-reduced-motion: reduce) { .pin-window[data-mode="strip"] .pin-peek { transition: none; } }
-.pin-peek-lines {
-  margin: 0; flex: 0 1 auto; min-height: 0; overflow: hidden; white-space: pre; text-overflow: clip;
-  font: var(--fs-xs)/1.45 var(--font-mono); color: var(--text);
-  display: flex; flex-direction: column; justify-content: flex-end;   /* the newest at the bottom, the oldest cut */
-}
-.pin-peek-lines[data-tone="warning"] {
-  flex: none; padding: var(--sp-2); border-radius: var(--r-sm); background: var(--surface-inset);
-  color: var(--warning); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 5.8em;
-}
-.pin-steps { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: var(--sp-1); min-height: 0; overflow: hidden; justify-content: flex-end; flex: 0 1 auto; }
-.pin-steps li { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; font-size: var(--fs-xs); color: var(--muted); }
-.pin-steps li > .icon { flex: none; }
-.pin-steps li[data-tone="success"] > .icon { color: var(--success); }
-.pin-steps li[data-tone="running"] > .icon { color: var(--accent); }
-.pin-steps li[data-tone="danger"] > .icon { color: var(--danger); }
-.pin-steps li[data-tone="warning"] > .icon { color: var(--warning); }
-.pin-steps li[data-tone="running"] { color: var(--text); }
 /* A conversation pinned away: where it went, in its place in the main window. */
 .pinned-away { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-3); padding: var(--sp-4); text-align: center; }
 .pinned-away-text { margin: 0; color: var(--muted); }

@@ -74,40 +74,26 @@ const shorten = (text, n = 60) => { const line = String(text || '').trim().split
 // Human label for an execution-console row.
 // One line of where a conversation is: the step it is on, waits at or ended with (a pinned card's
 // strip shows it, next to its state).
+// What waits for you comes first; text being written shows its newest line.
 function activityOf(t) {
   const [label] = STATUS[t.status] || [''];
+  const newest = text => String(text || '').split('\n').map(l => l.trim()).filter(Boolean).pop() || '';
+  const pending = t.interaction?.status === 'pending' ? t.interaction : null;
+  if (t.status === 'awaiting_approval' && pending) {
+    const r = (t.events || []).findLast(e => e.type === 'approval-request' && e.request?.id === pending.id)?.request;
+    const what = r && (r.purpose || r.command || r.path);
+    if (what) return shorten(what, 120);
+  }
+  if (pending?.questions?.length) return shorten(pending.questions[0].question, 120);
   let what = '';
   for (const e of [...(t.events || [])].reverse()) {
     if (e.type === 'result' && e.report?.headline) what = e.report.headline;
-    else if (e.type === 'approval-request' && t.status === 'awaiting_approval') what = e.request?.purpose || e.request?.command;
     else if (e.type === 'tool' && toolLabel(e)) what = toolLabel(e);
-    else if (e.type === 'assistant' && !e.superseded && e.content) what = e.content;
+    else if (e.type === 'assistant' && !e.superseded && e.content) what = newest(e.content);
     else if (e.type === 'notice') what = e.content;
     if (what) break;
   }
   return shorten(what, 120) || label;
-}
-
-// The peek of a pinned conversation (read only): its last steps, and what it waits for you to allow.
-const PEEK_STEPS = 5;
-function peekOf(t) {
-  const steps = [];
-  for (const e of [...(t.events || [])].reverse()) {
-    if (steps.length >= PEEK_STEPS) break;
-    if (e.type === 'tool' && toolLabel(e)) {
-      const tone = { running: 'running', awaiting_approval: 'warning', pending: 'warning', queued: 'muted', failed: 'danger', timeout: 'danger', interrupted: 'danger', refused: 'danger' }[e.status] || 'success';
-      steps.push({ tone, icon: { success: 'check', running: 'play', warning: 'clock', muted: 'clock', danger: 'close' }[tone], text: toolLabel(e) });
-    } else if (e.type === 'assistant' && !e.superseded && e.content) steps.push({ tone: '', icon: 'assistant', text: shorten(e.content, 120) });
-    else if (e.type === 'result' && e.report?.headline) steps.push({ tone: e.report.outcome === 'completed' ? 'success' : 'warning', icon: e.report.outcome === 'completed' ? 'status-success' : 'status-warning', text: shorten(e.report.headline, 120) });
-    else if (e.type === 'notice') steps.push({ tone: 'warning', icon: 'status-warning', text: shorten(e.content, 120) });
-    else if (e.type === 'user' || e.type === 'answer') steps.push({ tone: 'muted', icon: 'user', text: shorten(String(e.content).replace(/^用户回答：\n/, ''), 120) });
-  }
-  const waits = t.status === 'awaiting_approval' && t.interaction?.status === 'pending';
-  const r = waits ? (t.events || []).findLast(e => e.type === 'approval-request' && e.request?.id === t.interaction.id)?.request : null;
-  const target = r && (r.command || r.path);
-  return html`
-    <ul class="pin-steps">${steps.reverse().map(s => html`<li data-tone="${s.tone}">${ico(s.icon, 'sm')}<span class="truncate">${s.text}</span></li>`)}</ul>
-    ${target ? html`<pre class="pin-peek-lines" data-tone="warning" translate="no">${shorten(target, 200)}</pre>` : ''}`;
 }
 
 function toolLabel(event) {
@@ -1256,7 +1242,7 @@ export function createAssistantPage(element, app) {
     // Waiting for the person here (not for an agent that sent the work): the card says so.
     const waiting = ['awaiting_approval', 'awaiting_input', 'plan_ready', 'awaiting_reply', 'needs_input'].includes(t.status) && t.origin?.kind !== 'agent';
     const state = t.status === 'running' ? 'running' : tone === 'success' ? 'success' : tone === 'danger' ? 'failed' : waiting ? 'connecting' : 'disconnected';
-    p.handle.set({ name: t.title, state, label, attention: waiting, activity: activityOf(t), busy: t.status === 'running', more: peekOf(t) });
+    p.handle.set({ name: t.title, state, label, attention: waiting, activity: activityOf(t), busy: t.status === 'running' });
   }
 
   // The pinned window's own events, the same as the page's for a conversation.

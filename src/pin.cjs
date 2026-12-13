@@ -64,12 +64,15 @@ function pinWindowOptions({ saved, open, displays, near, kind }) {
 
 // ---- docking ------------------------------------------------------------------------------------
 // Dropped near a screen edge, a card docks there as a strip (watch: name, state, the latest line).
-// The strip never moves or changes size: the pointer on it shows its details beside it, like a
-// tooltip (the window holds both; the empty part lets the pointer through). A double click opens the
-// card against the edge, a drag pulls the card out; leaving the card for another window folds it.
+// The strip does not change size: the pointer resting on it fades in a preview beside it, the card's
+// own content at the card's size, live and read only (the window holds both; the empty part lets the
+// pointer through). The strip is dragged as a strip: let go at an edge it docks there, elsewhere it
+// opens as a card. A double click opens the card against the edge; leaving it for another window
+// folds it back.
 const SNAP = 24;                          // px between the pointer letting go and an edge that count as "at it"
 const STRIP = { width: 320, height: 60 };
-const PEEK = 220;                         // the details' height, beside the strip
+const PEEK = 120;                         // the preview's least height
+const ROOM = 16;                          // around the preview, for its shadow
 const GAP = 8;                            // between strips at the same edge, and a strip and its details
 
 // The edge a card is let go at: where the pointer is (the nearest edge within SNAP), or ''. Not the
@@ -111,12 +114,29 @@ function stripBounds(edge, dropped, area, taken = []) {
   return strip;
 }
 
-// The docked window: the strip, and room for its details away from the edge (below it on the sides,
-// above when there is no room below). pop: where the details are.
-function dockedWindow(edge, strip, area) {
-  const height = STRIP.height + GAP + PEEK;
-  const below = edge === 'top' || (edge !== 'bottom' && strip.y + height <= area.y + area.height);
-  return { bounds: { x: strip.x, y: below ? strip.y : strip.y + STRIP.height - height, width: STRIP.width, height }, pop: below ? 'below' : 'above' };
+// The docked window: the strip, and its preview away from the edge (below it on the sides, above
+// when there is more room there), the size of the card it was (size: the card's window, PAD in it),
+// as much of it as the screen has room for. pop: where the preview is; strip, peek: where they are
+// in the window.
+function dockedWindow(edge, strip, area, size = DEFAULT) {
+  const want = { width: Math.max(STRIP.width, size.width - PAD.width), height: Math.max(PEEK, size.height - PAD.height) };
+  const roomBelow = area.y + area.height - (strip.y + STRIP.height + GAP) - ROOM;
+  const roomAbove = strip.y - area.y - GAP - ROOM;
+  const below = edge === 'top' || (edge !== 'bottom' && (roomBelow >= want.height || roomBelow >= roomAbove));
+  const width = Math.min(want.width, area.width - 2 * ROOM);
+  const height = Math.max(PEEK, Math.min(want.height, below ? roomBelow : roomAbove));
+  const centred = edge === 'left' ? strip.x : edge === 'right' ? strip.x + strip.width - width : strip.x + (strip.width - width) / 2;
+  const peek = { x: Math.round(clamp(centred, area.x + (edge === 'left' ? 0 : ROOM), area.x + area.width - width - (edge === 'right' ? 0 : ROOM))), y: below ? strip.y + STRIP.height + GAP : strip.y - GAP - height, width, height };
+  const left = Math.max(area.x, Math.min(strip.x, peek.x - ROOM));
+  const right = Math.min(area.x + area.width, Math.max(strip.x + strip.width, peek.x + width + ROOM));
+  const top = below ? strip.y : Math.max(area.y, peek.y - ROOM);
+  const bottom = below ? Math.min(area.y + area.height, peek.y + height + ROOM) : strip.y + STRIP.height;
+  return {
+    bounds: { x: left, y: top, width: right - left, height: bottom - top },
+    pop: below ? 'below' : 'above',
+    strip: { x: strip.x - left, y: strip.y - top },
+    peek: { x: peek.x - left, y: peek.y - top, width, height },
+  };
 }
 
 // The open card against the edge, over where its strip is (the pointer that opened it is on it).
