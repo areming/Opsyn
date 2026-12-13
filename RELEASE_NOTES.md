@@ -1,20 +1,26 @@
-# Opsyn 3.6.4
+# Opsyn 3.7.0
 
 **你和你的智能体的运维协作者。** SSH 终端、文件，加一个守规矩的服务器助手：你说要做什么，它在服务器上查清楚、动手、验证；有不同意见会先说，危险操作先问你，密钥只留在本机。介绍页：https://opsyn.online
 
-*No focus ring around the whole page or a dialog after clicking empty space and pressing a key.*
+*Pin a terminal or a conversation to a small card above every other window; hover hints drawn in the app's own style.*
 
-## 修复
+## 新功能
 
-- 点击页面或弹框的空白处后再按键（如回车），不再出现围住整块区域的选中框；按钮、输入框的键盘焦点提示不受影响。
+- **钉到小窗**：终端标签旁或对话标题栏的钉子（也在右键菜单里），把它搬进一张浮在所有窗口之上的小卡片，一边做别的一边看着它。终端还是同一个会话，滚动历史、高亮、`#` 提问都在；对话可以在卡片里直接批准、回答、补充，等你确认时卡片变成琥珀色。
+- 卡片可以拖动、拖右下角改大小，位置和大小会记住；点右上角的钉子放回主窗口。
+- 拖到屏幕边缘会收成一条横条：显示名字、状态和最近一步，有任务在跑时底部有走线；鼠标移上去在旁边显示最近几行或几步，双击或按住拖出来恢复成卡片。
+
+## 改进
+
+- 按钮和图标的悬停提示改为与界面一致的样式（此前是系统自带的提示框）。
 
 macOS 3.6.2 及以上可以在 设置 → 关于 里直接更新到本版；3.6.1 及更早版本需手动下载一次。
 
 ## 下载
 
-- Windows：`Opsyn-Setup-3.6.4-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
-- macOS（Apple 芯片）：`Opsyn-3.6.4-arm64.dmg`
-- macOS（Intel）：`Opsyn-3.6.4-x64.dmg`
+- Windows：`Opsyn-Setup-3.7.0-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
+- macOS（Apple 芯片）：`Opsyn-3.7.0-arm64.dmg`
+- macOS（Intel）：`Opsyn-3.7.0-x64.dmg`
 - Linux 终端版：`opsyn-linux-x64.gz`，安装或更新：
 
 ```sh
