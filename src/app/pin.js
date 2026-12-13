@@ -24,8 +24,10 @@ const MIN = { width: 320, height: 200 };
 
 // kind: 't' (terminal) or 'a' (conversation); key: stable for what is pinned (one window each).
 // onBack: the pin was pulled, or the window closed another way (Alt+F4). onOpen: a docked card was
-// opened to work in. Resolves once the styles and the terminal font are in.
-export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen }) {
+// opened to work in. onWheel(event): the wheel over the preview, for content that scrolls its own way
+// (a terminal: its scrollback, not keys to the server); without it the content scrolls as a page.
+// onPeek(shown): the preview shown or gone. Resolves once the styles and the terminal font are in.
+export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen, onWheel, onPeek }) {
   const name = `opsyn-pin-${kind}-${key}`;
   const win = window.open('about:blank', name);
   if (!win) throw new Error(tr('无法打开小窗'));
@@ -92,9 +94,25 @@ export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen }
     peekTimer = setTimeout(() => {
       const shown = on && strip() && frame.dataset.dragging !== 'true';
       if (shown) for (const list of body.querySelectorAll('.stream')) list.scrollTop = list.scrollHeight;   // the newest in sight
+      if (String(shown) !== frame.dataset.peek) onPeek?.(shown);
       frame.dataset.peek = String(shown);
     }, on ? 400 : 150);
   };
+  // The preview is only looked at, and scrolled: the wheel works in it, nothing else does (a press,
+  // a key, a menu, focus). The things to press in it are not shown (app.css).
+  const look = event => {
+    if (!strip()) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.type === 'focusin') event.target.blur?.();
+  };
+  for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click', 'dblclick', 'auxclick', 'contextmenu', 'keydown', 'keypress', 'paste', 'dragstart', 'focusin']) body.addEventListener(type, look, true);
+  body.addEventListener('wheel', event => {
+    if (!strip() || !onWheel) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onWheel(event);
+  }, { capture: true, passive: false });
   overs.set(name, over => showPeek(over));   // main.cjs: the pointer came onto the strip or left it
   card.addEventListener('dblclick', () => { if (strip()) api.pinOpen(name).catch(() => {}); });
   card.addEventListener('pointerdown', event => {
@@ -135,7 +153,6 @@ export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen }
     for (const [key, value] of Object.entries(place)) {
       if (value == null) frame.style.removeProperty(key); else frame.style.setProperty(key, value + 'px');
     }
-    body.inert = mode === 'strip';   // the preview is only looked at
     if (mode === 'strip') doc.activeElement?.blur?.();   // typing into a strip would go unseen
     else if (was === 'strip') win.requestAnimationFrame(() => onResize?.());   // the card's size again
     if (mode === 'card' && was !== 'card') onOpen?.();

@@ -916,7 +916,8 @@ function watchStrips() {
     if (!strips.length) { clearInterval(stripTimer); stripTimer = null; return; }
     const at = screen.getCursorScreenPoint();
     for (const [child, pin] of strips) {
-      const over = inside(at, pin.strip);
+      // On the strip it shows its preview; then the preview holds it too (to scroll in it).
+      const over = inside(at, pin.strip) || (pin.over && !!pin.keep && inside(at, pin.keep));
       if (over === pin.over) continue;
       pin.over = over;
       passThrough(child, !over);
@@ -933,6 +934,10 @@ function setPinMode(child, pin, mode) {
   send({ type: 'pin-dock', name: pin.name, edge: pin.edge, mode, pop: docked?.pop || '', strip: docked?.strip || null, peek: docked?.peek || null });
   pin.over = false;
   if (mode === 'strip') {
+    // The strip and its preview on the screen (the gap between them included).
+    const b = docked.bounds, p = docked.peek, s = pin.strip;
+    const x = Math.min(s.x, b.x + p.x), y = Math.min(s.y, b.y + p.y);
+    pin.keep = { x, y, width: Math.max(s.x + s.width, b.x + p.x + p.width) - x, height: Math.max(s.y + s.height, b.y + p.y + p.height) - y };
     child.setMinimumSize(1, 1);
     child.setBounds(docked.bounds);
     passThrough(child, true);

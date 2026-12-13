@@ -1225,13 +1225,16 @@ export function createAssistantPage(element, app) {
     const before = $('#assistant-input', p.root);
     const keepFocus = before && doc.activeElement === before;
     const caret = keepFocus ? [before.selectionStart, before.selectionEnd] : null;
+    // Scrolled back to read (on the card, or in its preview): new steps do not pull it down.
+    const old = $('.stream', p.root);
+    const atEnd = !old || old.scrollHeight - old.scrollTop - old.clientHeight < 48;
     render(p.root, withTask(p.task, () => html`
       <div class="conversation">
         <div class="stream" aria-live="polite">${streamBody()}</div>
         ${composerForm({ compact: true })}
       </div>`));
     const stream = $('.stream', p.root);
-    if (stream) stream.scrollTop = stream.scrollHeight;
+    if (stream && atEnd) stream.scrollTop = stream.scrollHeight;
     const input = $('#assistant-input', p.root);
     if (input && !p.ime) {
       if (input.value !== p.draft) input.value = p.draft;

@@ -1300,11 +1300,11 @@ html:has(> body.pin-page) { background: transparent; }
   transition: opacity 240ms var(--ease-out), transform 240ms var(--ease-out);
 }
 .pin-window[data-mode="strip"][data-pop="above"] .pin-body { transform: translateY(6px); }
-.pin-window[data-mode="strip"][data-peek="true"] .pin-body { opacity: 1; transform: none; }
+.pin-window[data-mode="strip"][data-peek="true"] .pin-body { opacity: 1; transform: none; pointer-events: auto; }   /* scrolled in (pin.js) */
 .pin-window[data-mode="strip"][data-dragging="true"] .pin-body { display: none; }
 .pin-page[data-kind="a"] .pin-window[data-mode="strip"] .pin-body { background: var(--bg); }
-/* Nothing to type into or press here (the pointer goes through to what is under it): that is done on
-   the opened card. */
+/* Nothing to type into or press here (it is only looked at and scrolled; pin.js): that is done on the
+   opened card. */
 .pin-window[data-mode="strip"] .pin-body :is(.composer, button) { display: none; }
 @media (prefers-reduced-motion: reduce) { .pin-window[data-mode="strip"] .pin-body { transition: none; transform: none; } }
 .pin-card[data-busy="true"] .pin-progress {

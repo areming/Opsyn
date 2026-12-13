@@ -418,10 +418,11 @@ export function createTerminalPage(element, app) {
   const BUSY_FOR = 1500;
   function outputFor(tab) {
     tab.lastOutput = Date.now();
-    if (tab.activityTimer) return;
-    tab.activityTimer = setTimeout(() => { tab.activityTimer = null; showActivity(tab); }, 250);
+    // Quiet from the last output on, not the first of a burst: else it would say "running" for good.
     clearTimeout(tab.idleTimer);
     tab.idleTimer = setTimeout(() => showActivity(tab), BUSY_FOR + 50);
+    if (tab.activityTimer) return;
+    tab.activityTimer = setTimeout(() => { tab.activityTimer = null; showActivity(tab); }, 250);
   }
   function showActivity(tab) {
     if (!tab.pin) return;
@@ -450,7 +451,18 @@ export function createTerminalPage(element, app) {
     if (tab.pinning) return;
     tab.pinning = true;
     let handle;
-    try { handle = await openPin({ app, kind: 't', key: tab.key, onBack: () => unpin(tab), onResize: () => fitTab(tab), onOpen: () => tab.term.focus() }); }
+    try {
+      handle = await openPin({
+        app, kind: 't', key: tab.key, onBack: () => unpin(tab), onResize: () => fitTab(tab), onOpen: () => tab.term.focus(),
+        // The preview scrolls the scrollback itself: xterm would turn the wheel into keys for a
+        // full-screen program (less, vim), sent to the server. Gone, it is at the newest again.
+        onWheel: event => {
+          const lines = event.deltaMode === 1 ? event.deltaY : event.deltaY / 33;
+          tab.term.scrollLines(Math.sign(lines) * Math.max(1, Math.round(Math.abs(lines))));
+        },
+        onPeek: shown => { if (!shown) tab.term.scrollToBottom(); },
+      });
+    }
     catch (error) { return fail(error); }
     finally { tab.pinning = false; }
     if (!tabs.includes(tab)) return handle.close();   // closed while the window opened
