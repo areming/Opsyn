@@ -67,11 +67,11 @@ export function createSettingsPage(element, app) {
               <span class="setting-text"><span>${tr('主机')}</span><span class="text-xs text-muted">${d.hosts ? tr('{0} / {1} 台可以直接用{2}{3}', d.ready, d.hosts, d.ready < d.hosts ? tr('（其余需要保存密码并连接一次）') : '', d.queued ? tr('，{0} 个对话在排队', d.queued) : '') : tr('还没有主机：可以在这里添加，也可以让智能体添加')}</span></span>
             </div>
             <div class="setting">
-              <span class="setting-text"><span>${tr('接入')}</span><span class="text-xs text-muted mono truncate" translate="no" title="${tr('链接末尾是令牌')}">${d.url}/…</span></span>
+              <span class="setting-text"><span>${tr('接入')}</span><span class="text-xs text-muted mono truncate" translate="no" data-tip="${tr('链接末尾是令牌')}">${d.url}/…</span></span>
               <div class="btn-group">
-                <button class="btn btn-sm" type="button" data-action="delegate-copy" title="${tr('粘贴到任何支持 MCP 的智能体里（链接含令牌）')}">${ico('copy', 'sm')}${tr('复制链接')}</button>
-                <button class="btn btn-sm" type="button" data-action="delegate-install" aria-haspopup="menu" title="${tr('Claude Code、Codex、Gemini CLI 的安装命令，VS Code、Cursor 一键添加')}">${tr('安装到…')}${ico('chevron-down', 'sm')}</button>
-                <button class="btn btn-sm btn-ghost" type="button" data-action="delegate-rotate" title="${tr('旧令牌立即失效')}">${ico('refresh', 'sm')}${tr('更换令牌')}</button>
+                <button class="btn btn-sm" type="button" data-action="delegate-copy" data-tip="${tr('粘贴到任何支持 MCP 的智能体里（链接含令牌）')}">${ico('copy', 'sm')}${tr('复制链接')}</button>
+                <button class="btn btn-sm" type="button" data-action="delegate-install" aria-haspopup="menu" data-tip="${tr('Claude Code、Codex、Gemini CLI 的安装命令，VS Code、Cursor 一键添加')}">${tr('安装到…')}${ico('chevron-down', 'sm')}</button>
+                <button class="btn btn-sm btn-ghost" type="button" data-action="delegate-rotate" data-tip="${tr('旧令牌立即失效')}">${ico('refresh', 'sm')}${tr('更换令牌')}</button>
               </div>
             </div>` : ''}
         </div>
@@ -87,16 +87,16 @@ export function createSettingsPage(element, app) {
           const active = c.id === settings.activeId;
           return html`
             <li class="row" aria-selected="${active}">
-              <button class="row-button" type="button" data-use="${c.id}" ${active ? raw('aria-current="true"') : ''} title="${active ? tr('正在使用') : tr('使用这个通道')}">
+              <button class="row-button" type="button" data-use="${c.id}" ${active ? raw('aria-current="true"') : ''} data-tip="${active ? tr('正在使用') : tr('使用这个通道')}">
                 <span class="channel-mark" aria-hidden="true">${active ? ico('check', 'sm') : ''}</span>
                 <span class="row-main"><span class="row-title">${c.name}<span class="visually-hidden">${active ? tr('（正在使用）') : tr('（点击使用）')}</span></span><span class="row-meta mono" translate="no">${c.model} · ${hostOf(c.baseUrl)}</span></span>
                 ${c.keyBroken ? html`<span class="badge badge-warning">${tr('密钥需重填')}</span>` : ''}
                 ${c.id === settings.fallbackId && !active ? html`<span class="badge badge-outline">${tr('备用')}</span>` : ''}
               </button>
               <div class="quick-actions">
-                <button class="btn btn-icon btn-sm btn-ghost" type="button" data-test="${c.id}" aria-label="${tr('测试 {0}', c.name)}" title="${tr('测试连接')}" ${testing ? raw('disabled') : ''} ${testing === c.id ? raw('aria-busy="true"') : ''}>${ico('activity', 'sm')}</button>
-                <button class="btn btn-icon btn-sm btn-ghost" type="button" data-edit="${c.id}" aria-label="${tr('编辑 {0}', c.name)}" title="${tr('编辑')}">${ico('edit', 'sm')}</button>
-                <button class="btn btn-icon btn-sm btn-ghost" type="button" data-remove="${c.id}" aria-label="${tr('删除 {0}', c.name)}" title="${tr('删除')}">${ico('trash', 'sm')}</button>
+                <button class="btn btn-icon btn-sm btn-ghost" type="button" data-test="${c.id}" aria-label="${tr('测试 {0}', c.name)}" data-tip="${tr('测试连接')}" ${testing ? raw('disabled') : ''} ${testing === c.id ? raw('aria-busy="true"') : ''}>${ico('activity', 'sm')}</button>
+                <button class="btn btn-icon btn-sm btn-ghost" type="button" data-edit="${c.id}" aria-label="${tr('编辑 {0}', c.name)}" data-tip="${tr('编辑')}">${ico('edit', 'sm')}</button>
+                <button class="btn btn-icon btn-sm btn-ghost" type="button" data-remove="${c.id}" aria-label="${tr('删除 {0}', c.name)}" data-tip="${tr('删除')}">${ico('trash', 'sm')}</button>
               </div>
             </li>`;
         })}</ul>` : ''}
@@ -108,7 +108,7 @@ export function createSettingsPage(element, app) {
             <span class="setting-text" id="s-fallback-label"><span>${tr('备用通道')}</span><span class="text-xs text-muted">${tr('正在使用的通道限流或额度用完时，这次对话改用它')}</span></span>
             <div class="chips" role="radiogroup" aria-labelledby="s-fallback-label" id="s-fallback">
               <button class="chip" type="button" role="radio" data-fallback="" aria-checked="${!others.some(c => c.id === settings.fallbackId)}">${tr('不用')}</button>
-              ${others.map(c => html`<button class="chip" type="button" role="radio" data-fallback="${c.id}" aria-checked="${c.id === settings.fallbackId}" title="${c.name}"><span class="truncate">${c.name}</span></button>`)}
+              ${others.map(c => html`<button class="chip" type="button" role="radio" data-fallback="${c.id}" aria-checked="${c.id === settings.fallbackId}" data-tip="${c.name}"><span class="truncate">${c.name}</span></button>`)}
             </div>
           </div>
           <div class="setting">
@@ -139,7 +139,7 @@ export function createSettingsPage(element, app) {
           <input class="input mono" id="m-model" name="model" value="${channel?.model || ''}" placeholder="${tr('例如 deepseek-chat…')}" required spellcheck="false">
         </div>
         <div class="field">
-          <label class="field-label" for="m-key" title="${tr('用系统加密保存在本机；更换接口地址后需要重新填写')}">${tr('API 密钥')}<span class="optional">${channel?.keyBroken ? '' : channel?.hasKey ? tr('已保存，留空则不变') : tr('本机接口可以不填')}</span></label>
+          <label class="field-label" for="m-key" data-tip="${tr('用系统加密保存在本机；更换接口地址后需要重新填写')}">${tr('API 密钥')}<span class="optional">${channel?.keyBroken ? '' : channel?.hasKey ? tr('已保存，留空则不变') : tr('本机接口可以不填')}</span></label>
           <input class="input mono" id="m-key" name="apiKey" type="password" placeholder="${channel?.hasKey ? '••••••••' : 'sk-…'}" autocomplete="off">
           ${channel?.keyBroken ? html`<p class="field-error">${ico('status-warning', 'sm')}${tr('已保存的密钥无法在这台电脑上解密，请重新填写。')}</p>` : ''}
         </div>
@@ -222,7 +222,7 @@ export function createSettingsPage(element, app) {
               <span class="setting-text"><span>${tr('配色')}</span><span class="text-xs text-muted">${tr('和暗色、亮色分开选，每套都有两种')}</span></span>
               <div class="palettes" role="radiogroup" aria-label="${tr('配色')}" id="s-palette">
                 ${Object.entries(PALETTES).map(([id, p]) => html`
-                  <button type="button" role="radio" class="palette" data-palette-choice="${id}" title="${tr(p.note)}" aria-checked="${(preferences.palette || 'opsyn') === id}">
+                  <button type="button" role="radio" class="palette" data-palette-choice="${id}" data-tip="${tr(p.note)}" aria-checked="${(preferences.palette || 'opsyn') === id}">
                     <span class="palette-swatch" aria-hidden="true">${(preferences.theme === 'light' ? p.swatchLight : p.swatch).map(color => raw(`<span style="background:${color}"></span>`))}</span>
                     <span class="palette-name">${tr(p.name)}</span>
                   </button>`)}
@@ -231,14 +231,14 @@ export function createSettingsPage(element, app) {
             <div class="setting">
               <span class="setting-text"><span>${tr('终端字号')}</span><span class="text-xs text-muted">${preferences.terminalFontSize} px</span></span>
               <div class="btn-group">
-                <button class="btn btn-icon btn-sm" type="button" data-font="-1" aria-label="${tr('减小终端字号')}" title="${tr('减小')}">−</button>
-                <button class="btn btn-icon btn-sm" type="button" data-font="1" aria-label="${tr('增大终端字号')}" title="${tr('增大')}">${ico('plus', 'sm')}</button>
+                <button class="btn btn-icon btn-sm" type="button" data-font="-1" aria-label="${tr('减小终端字号')}" data-tip="${tr('减小')}">−</button>
+                <button class="btn btn-icon btn-sm" type="button" data-font="1" aria-label="${tr('增大终端字号')}" data-tip="${tr('增大')}">${ico('plus', 'sm')}</button>
               </div>
             </div>
             <div class="setting">
               <span class="setting-text" id="s-font-label"><span>${tr('终端字体')}</span></span>
               <div class="segmented segmented-sm" role="radiogroup" aria-labelledby="s-font-label" id="s-font">
-                ${Object.entries(TERMINAL_FONTS).map(([key, font]) => html`<button type="button" role="radio" data-font-choice="${key}" aria-checked="${(preferences.terminalFont || 'jetbrains') === key}" title="${font.label}" style="font-family: ${font.family}">${font.short}</button>`)}
+                ${Object.entries(TERMINAL_FONTS).map(([key, font]) => html`<button type="button" role="radio" data-font-choice="${key}" aria-checked="${(preferences.terminalFont || 'jetbrains') === key}" data-tip="${font.label}" style="font-family: ${font.family}">${font.short}</button>`)}
               </div>
             </div>
             <div class="setting">
@@ -268,7 +268,7 @@ export function createSettingsPage(element, app) {
               <li class="row">
                 ${ico('shield', 'sm')}
                 <div class="row-main"><span class="row-title mono">${k.address}:${k.port}</span><span class="row-meta mono truncate" translate="no">${k.fingerprint}</span></div>
-                <div class="quick-actions"><button class="btn btn-icon btn-sm btn-ghost" type="button" data-forget="${k.key}" aria-label="${tr('删除 {0} 的指纹', k.address)}" title="${tr('删除指纹')}">${ico('trash', 'sm')}</button></div>
+                <div class="quick-actions"><button class="btn btn-icon btn-sm btn-ghost" type="button" data-forget="${k.key}" aria-label="${tr('删除 {0} 的指纹', k.address)}" data-tip="${tr('删除指纹')}">${ico('trash', 'sm')}</button></div>
               </li>`)}</ul>`
           : html`<p class="text-muted">${tr('还没有记录。')}</p>`}
         </section>

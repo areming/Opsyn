@@ -29,7 +29,7 @@ export function guideSteps({ hosts, preferences }, facts) {
 }
 
 function stepAction(step, hosts) {
-  if (step.id === 'host') return html`<div class="btn-group"><button class="btn btn-primary" type="button" data-action="add">${ico('plus', 'sm')}${tr('添加主机')}</button><button class="btn" type="button" data-action="transfer" title="${tr('从 ~/.ssh/config 或 Opsyn 配置文件导入')}" aria-haspopup="menu">${tr('导入')}</button></div>`;
+  if (step.id === 'host') return html`<div class="btn-group"><button class="btn btn-primary" type="button" data-action="add">${ico('plus', 'sm')}${tr('添加主机')}</button><button class="btn" type="button" data-action="transfer" data-tip="${tr('从 ~/.ssh/config 或 Opsyn 配置文件导入')}" aria-haspopup="menu">${tr('导入')}</button></div>`;
   if (step.id === 'model') return html`<button class="btn" type="button" data-guide="model">${tr('设置模型')}</button>`;
   return hosts.length ? html`<button class="btn" type="button" data-guide="terminal">${tr('打开终端')}</button>` : '';
 }
@@ -62,7 +62,7 @@ export function strip(steps, hosts) {
   const left = steps.filter(s => !s.done);
   return html`
     <section class="guide-strip card" aria-label="${tr('上手')}">
-      <span class="guide-progress" title="${tr('上手进度')}">${steps.length - left.length}/${steps.length}</span>
+      <span class="guide-progress" data-tip="${tr('上手进度')}">${steps.length - left.length}/${steps.length}</span>
       <ul class="guide-strip-steps">
         ${left.map((step, i) => html`
           <li class="guide-strip-step">
@@ -71,7 +71,7 @@ export function strip(steps, hosts) {
             ${stepAction(step, hosts)}
           </li>`)}
       </ul>
-      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-guide="dismiss" aria-label="${tr('不再显示上手提示')}" title="${tr('不再显示')}">${ico('close', 'sm')}</button>
+      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-guide="dismiss" aria-label="${tr('不再显示上手提示')}" data-tip="${tr('不再显示')}">${ico('close', 'sm')}</button>
     </section>`;
 }
 

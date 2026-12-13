@@ -44,16 +44,16 @@ export function createFilesPage(element, app) {
     return html`
       <section class="files-pane" data-side="local" aria-label="${tr('本机文件')}">
         <div class="toolbar files-toolbar">
-          <a class="pane-label" href="#" data-local-go="" title="${navigator.platform.startsWith('Win') ? tr('所有磁盘') : tr('根目录')}">${ico('laptop', 'sm')}${tr('本机')}</a>
+          <a class="pane-label" href="#" data-local-go="" data-tip="${navigator.platform.startsWith('Win') ? tr('所有磁盘') : tr('根目录')}">${ico('laptop', 'sm')}${tr('本机')}</a>
           <ol class="breadcrumb files-path" aria-label="${tr('本机当前文件夹')}">
             ${crumbs.map((c, i) => i === crumbs.length - 1
               ? html`<li aria-current="page" translate="no">${c.name}</li>`
               : html`<li><a href="#" data-local-go="${c.path}" translate="no">${c.name}</a></li>`)}
           </ol>
           <span class="toolbar-spacer"></span>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="refresh" aria-label="${tr('刷新本机文件')}" title="${tr('刷新')}">${ico('refresh', 'sm')}</button>
-          ${path ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="reveal" aria-label="${tr('在系统文件管理器中打开')}" title="${tr('在系统文件管理器中打开')}">${ico('external', 'sm')}</button>` : ''}
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="hide" aria-label="${tr('收起本机栏')}" title="${tr('收起本机栏')}">${ico('close', 'sm')}</button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="refresh" aria-label="${tr('刷新本机文件')}" data-tip="${tr('刷新')}">${ico('refresh', 'sm')}</button>
+          ${path ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="reveal" aria-label="${tr('在系统文件管理器中打开')}" data-tip="${tr('在系统文件管理器中打开')}">${ico('external', 'sm')}</button>` : ''}
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="hide" aria-label="${tr('收起本机栏')}" data-tip="${tr('收起本机栏')}">${ico('close', 'sm')}</button>
         </div>
         <div class="files-body" data-drop="${path ? 'download' : ''}">
           ${loading ? html`<div class="files-state"><span class="spinner"></span>${tr('正在打开…')}</div>`
@@ -64,10 +64,10 @@ export function createFilesPage(element, app) {
                 ${files.map(f => html`
                   <li class="row" data-path="${f.path}" data-dir="${f.directory ? 1 : 0}" data-name="${f.name}">
                     ${f.directory
-                      ? html`<button class="row-button" type="button" data-local-open title="${tr('打开')} ${f.name}${path ? tr('（拖到右侧上传）') : ''}" ${path ? raw('draggable="true"') : ''}>${localRowBody(f)}</button>`
-                      : html`<button class="row-button" type="button" data-local-edit draggable="true" title="${tr('编辑 {0}（拖到右侧上传）', f.name)}">${localRowBody(f)}</button>`}
+                      ? html`<button class="row-button" type="button" data-local-open data-tip="${tr('打开')} ${f.name}${path ? tr('（拖到右侧上传）') : ''}" ${path ? raw('draggable="true"') : ''}>${localRowBody(f)}</button>`
+                      : html`<button class="row-button" type="button" data-local-edit draggable="true" data-tip="${tr('编辑 {0}（拖到右侧上传）', f.name)}">${localRowBody(f)}</button>`}
                     ${path ? html`<div class="quick-actions">
-                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="upload" aria-label="${tr('上传 {0} 到服务器 {1}', f.name, current.path)}" title="${tr('上传到服务器 {0}', current.path)}">${ico('upload', 'sm')}</button>
+                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="upload" aria-label="${tr('上传 {0} 到服务器 {1}', f.name, current.path)}" data-tip="${tr('上传到服务器 {0}', current.path)}">${ico('upload', 'sm')}</button>
                     </div>` : ''}
                   </li>`)}
                 ${!files.length ? html`<li class="row"><span class="text-muted files-empty">${tr('空文件夹，把服务器上的文件拖进来即可下载')}</span></li>` : ''}
@@ -91,9 +91,9 @@ export function createFilesPage(element, app) {
     return html`
       <section class="files-pane" data-side="remote" aria-label="${tr('服务器文件')}">
         <div class="toolbar files-toolbar">
-          ${split ? '' : html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="show" aria-label="${tr('显示本机栏')}" title="${tr('显示本机栏，拖动即可传输')}">${ico('columns', 'sm')}</button>`}
-          <button class="btn btn-sm" type="button" data-action="switch" title="${tr('切换主机')}">${ico('host', 'sm')}<span class="truncate">${app.hostLabel(current.hostId)}</span>${ico('chevron-down', 'sm')}</button>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="disconnect" aria-label="${tr('断开 {0} 的文件连接', app.hostLabel(current.hostId))}" title="${tr('断开连接')}">${ico('power', 'sm')}</button>
+          ${split ? '' : html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-local-action="show" aria-label="${tr('显示本机栏')}" data-tip="${tr('显示本机栏，拖动即可传输')}">${ico('columns', 'sm')}</button>`}
+          <button class="btn btn-sm" type="button" data-action="switch" data-tip="${tr('切换主机')}">${ico('host', 'sm')}<span class="truncate">${app.hostLabel(current.hostId)}</span>${ico('chevron-down', 'sm')}</button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="disconnect" aria-label="${tr('断开 {0} 的文件连接', app.hostLabel(current.hostId))}" data-tip="${tr('断开连接')}">${ico('power', 'sm')}</button>
           <ol class="breadcrumb files-path" aria-label="${tr('当前目录')}">
             <li><a href="#" data-go="/">/</a></li>
             ${segments.map((segment, i) => i === segments.length - 1
@@ -102,11 +102,11 @@ export function createFilesPage(element, app) {
           </ol>
           ${current.busy ? html`<span class="files-busy" role="status"><span class="spinner"></span>${current.busy}</span>` : ''}
           <span class="toolbar-spacer"></span>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="goto" aria-label="${tr('前往路径')}" title="${tr('前往路径')}">${ico('arrow-right', 'sm')}</button>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="new" aria-label="${tr('新建文件或文件夹')}" title="${tr('新建')}" aria-haspopup="menu">${ico('plus', 'sm')}</button>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="refresh" aria-label="${tr('刷新')}" title="${tr('刷新')}">${ico('refresh', 'sm')}</button>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="upload-folder" aria-label="${tr('上传文件夹')}" title="${tr('上传文件夹')}">${ico('folder-upload', 'sm')}</button>
-          <button class="btn btn-sm btn-primary" type="button" data-action="upload" aria-label="${tr('上传文件')}" title="${tr('上传文件')}">${ico('upload', 'sm')}<span class="btn-text">${tr('上传')}</span></button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="goto" aria-label="${tr('前往路径')}" data-tip="${tr('前往路径')}">${ico('arrow-right', 'sm')}</button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="new" aria-label="${tr('新建文件或文件夹')}" data-tip="${tr('新建')}" aria-haspopup="menu">${ico('plus', 'sm')}</button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="refresh" aria-label="${tr('刷新')}" data-tip="${tr('刷新')}">${ico('refresh', 'sm')}</button>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="upload-folder" aria-label="${tr('上传文件夹')}" data-tip="${tr('上传文件夹')}">${ico('folder-upload', 'sm')}</button>
+          <button class="btn btn-sm btn-primary" type="button" data-action="upload" aria-label="${tr('上传文件')}" data-tip="${tr('上传文件')}">${ico('upload', 'sm')}<span class="btn-text">${tr('上传')}</span></button>
         </div>
         <div class="files-body" id="files-drop" data-drop="upload" aria-busy="${!!current.busy}">
           ${status === 'connecting' ? html`<div class="files-state"><span class="spinner"></span>${tr('正在连接 {0}…', app.hostLabel(current.hostId))}</div>`
@@ -117,16 +117,16 @@ export function createFilesPage(element, app) {
                 ${path !== '/' ? html`<li class="row" data-path="${parent(path)}" data-dir="1"><button class="row-button" type="button" data-open>${ico('folder', 'sm')}<span class="row-main"><span class="row-title">..</span></span></button></li>` : ''}
                 ${files.map(f => html`
                   <li class="row" data-path="${f.path}" data-dir="${f.directory ? 1 : 0}" data-name="${f.name}">
-                    <button class="row-button" type="button" data-open title="${f.directory ? tr('打开') : tr('编辑')} ${f.name}${tr('（拖到文件夹上可移动）')}" draggable="true">
+                    <button class="row-button" type="button" data-open data-tip="${f.directory ? tr('打开') : tr('编辑')} ${f.name}${tr('（拖到文件夹上可移动）')}" draggable="true">
                       <span class="${f.directory ? '' : 'text-muted'}">${ico(f.directory ? 'folder' : f.symlink ? 'link' : 'file', 'sm')}</span>
                       <span class="row-main"><span class="row-title" translate="no">${f.name}</span></span>
                       <span class="row-aside num">${f.directory ? '' : bytes(f.size)}</span>
                       <span class="row-aside row-when">${when(f.modified)}</span>
                     </button>
                     <div class="quick-actions">
-                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="download" aria-label="${tr('下载')} ${f.name}${localTarget() ? tr(' 到本机 {0}', local.path) : ''}" title="${localTarget() ? tr('下载到本机 {0}', local.path) : tr('下载')}">${ico('download', 'sm')}</button>
-                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="rename" aria-label="${tr('重命名 {0}', f.name)}" title="${tr('重命名')}">${ico('edit', 'sm')}</button>
-                      <button class="btn btn-icon btn-sm btn-ghost btn-danger-ghost" type="button" data-action="delete" aria-label="${tr('删除 {0}', f.name)}" title="${tr('删除')}">${ico('trash', 'sm')}</button>
+                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="download" aria-label="${tr('下载')} ${f.name}${localTarget() ? tr(' 到本机 {0}', local.path) : ''}" data-tip="${localTarget() ? tr('下载到本机 {0}', local.path) : tr('下载')}">${ico('download', 'sm')}</button>
+                      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="rename" aria-label="${tr('重命名 {0}', f.name)}" data-tip="${tr('重命名')}">${ico('edit', 'sm')}</button>
+                      <button class="btn btn-icon btn-sm btn-ghost btn-danger-ghost" type="button" data-action="delete" aria-label="${tr('删除 {0}', f.name)}" data-tip="${tr('删除')}">${ico('trash', 'sm')}</button>
                     </div>
                   </li>`)}
                 ${!files.length ? html`<li class="row"><span class="text-muted files-empty">${tr('空文件夹，把文件拖进来即可上传')}</span></li>` : ''}
@@ -147,13 +147,13 @@ export function createFilesPage(element, app) {
       <div class="transfer-row" data-state="${t.state}">
         ${ico(t.direction === 'upload' ? 'upload' : 'download', 'sm')}
         <div class="transfer-main">
-          <span class="transfer-title"><span class="truncate">${label} ${t.name || ''}</span>${t.by ? html`<span class="badge badge-outline" title="${tr('{0} 通过 Opsyn 传的文件，你可以取消', t.by)}">${tr('来自')} <span translate="no">${t.by}</span></span>` : ''}</span>
+          <span class="transfer-title"><span class="truncate">${label} ${t.name || ''}</span>${t.by ? html`<span class="badge badge-outline" data-tip="${tr('{0} 通过 Opsyn 传的文件，你可以取消', t.by)}">${tr('来自')} <span translate="no">${t.by}</span></span>` : ''}</span>
           <span class="text-xs text-muted">${state}</span>
           ${t.state === 'running' ? html`<progress max="100" value="${percent}" aria-label="${tr('{0}进度', label)}"></progress>` : ''}
         </div>
         ${['started', 'running', 'conflict'].includes(t.state)
           ? html`<button class="btn btn-sm btn-ghost" type="button" data-cancel="${id}" ${t.by ? raw('data-delegated="1"') : ''}>${tr('取消')}</button>`
-          : html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-dismiss="${id}" aria-label="${tr('移除')}" title="${tr('移除')}">${ico('close', 'sm')}</button>`}
+          : html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-dismiss="${id}" aria-label="${tr('移除')}" data-tip="${tr('移除')}">${ico('close', 'sm')}</button>`}
       </div>`;
   }
 
@@ -195,7 +195,7 @@ export function createFilesPage(element, app) {
       body: html`
         <div class="editor">
           <div class="editor-meta">
-            <span class="mono truncate" translate="no" title="${where}">${where}</span>
+            <span class="mono truncate" translate="no" data-tip="${where}">${where}</span>
             <span class="editor-state" role="status"></span>
             <span class="editor-format">UTF-8${opened.bom ? ' BOM' : ''} · ${opened.eol === '\r\n' ? 'CRLF' : 'LF'}</span>
           </div>

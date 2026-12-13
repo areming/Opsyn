@@ -50,14 +50,14 @@ export function createHostsPage(element, app) {
   function actions(host) {
     return html`
       <div class="host-actions" role="group" aria-label="${tr('{0} 的操作', host.name)}">
-        <button class="host-action" type="button" data-action="terminal" aria-label="${tr('打开 {0} 的终端', host.name)}" title="${tr('终端')}">${ico('terminal', 'sm')}</button>
-        <button class="host-action" type="button" data-action="files" aria-label="${tr('浏览 {0} 的文件', host.name)}" title="${tr('文件')}">${ico('folder', 'sm')}</button>
-        <button class="host-action" type="button" data-action="assistant" aria-label="${tr('把 {0} 交给助手', host.name)}" title="${tr('助手')}">${ico('assistant', 'sm')}</button>
+        <button class="host-action" type="button" data-action="terminal" aria-label="${tr('打开 {0} 的终端', host.name)}" data-tip="${tr('终端')}">${ico('terminal', 'sm')}</button>
+        <button class="host-action" type="button" data-action="files" aria-label="${tr('浏览 {0} 的文件', host.name)}" data-tip="${tr('文件')}">${ico('folder', 'sm')}</button>
+        <button class="host-action" type="button" data-action="assistant" aria-label="${tr('把 {0} 交给助手', host.name)}" data-tip="${tr('助手')}">${ico('assistant', 'sm')}</button>
       </div>
       <div class="host-tools">
-        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="edit" aria-label="${tr('编辑 {0}', host.name)}" title="${tr('编辑')}">${ico('edit', 'sm')}</button>
-        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="copy" aria-label="${tr('复制 {0} 的地址', host.name)}" title="${tr('复制地址')}">${ico('copy', 'sm')}</button>
-        <button class="btn btn-icon btn-sm btn-ghost btn-danger-ghost" type="button" data-action="delete" aria-label="${tr('删除 {0}', host.name)}" title="${tr('删除主机')}">${ico('trash', 'sm')}</button>
+        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="edit" aria-label="${tr('编辑 {0}', host.name)}" data-tip="${tr('编辑')}">${ico('edit', 'sm')}</button>
+        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="copy" aria-label="${tr('复制 {0} 的地址', host.name)}" data-tip="${tr('复制地址')}">${ico('copy', 'sm')}</button>
+        <button class="btn btn-icon btn-sm btn-ghost btn-danger-ghost" type="button" data-action="delete" aria-label="${tr('删除 {0}', host.name)}" data-tip="${tr('删除主机')}">${ico('trash', 'sm')}</button>
       </div>`;
   }
 
@@ -65,7 +65,7 @@ export function createHostsPage(element, app) {
   function disconnect(host) {
     const count = (store.get().sessions || []).filter(t => t.kind === 'terminal' && t.hostId === host.id).length;
     const label = count > 1 ? tr('关闭 {0} 个终端', count) : tr('关闭终端');
-    return html`<button class="live-off" type="button" data-action="disconnect" aria-label="${label}（${host.name}）" title="${label}">${ico('power', 'sm')}</button>`;
+    return html`<button class="live-off" type="button" data-action="disconnect" aria-label="${label}（${host.name}）" data-tip="${label}">${ico('power', 'sm')}</button>`;
   }
   const targetOf = host => `${host.username}@${host.address}${host.port !== 22 ? ':' + host.port : ''}`;
   // Jump hosts in connection order (outermost first), up to 4 levels.
@@ -83,7 +83,7 @@ export function createHostsPage(element, app) {
     const chain = jumps(host);
     if (!chain.length) return '';
     const names = chain.map(h => h.name);
-    return html`<span class="via-chip" title="${[tr('本机'), ...names, host.name].join(' → ')}">${ico('jump', 'sm')}<span class="truncate">${names.join(' › ')}</span></span>`;
+    return html`<span class="via-chip" data-tip="${[tr('本机'), ...names, host.name].join(' → ')}">${ico('jump', 'sm')}<span class="truncate">${names.join(' › ')}</span></span>`;
   }
   // A small tile with the system's initial; lit when the host is online.
   function glyph(host) {
@@ -95,7 +95,7 @@ export function createHostsPage(element, app) {
   const LEVEL_TAG = { careful: [tr('谨慎'), 'badge-warning'], strict: [tr('严格'), 'badge-danger'] };
   function levelTag(host) {
     const tag = LEVEL_TAG[host.securityLevel];
-    return tag ? html`<span class="badge ${tag[1]} level-tag" title="${tr('安全级别：{0}（设置 → 安全级别）', tag[0])}">${tag[0]}</span>` : '';
+    return tag ? html`<span class="badge ${tag[1]} level-tag" data-tip="${tr('安全级别：{0}（设置 → 安全级别）', tag[0])}">${tag[0]}</span>` : '';
   }
 
   // A terminal on its way (one click on the card): the status light turns while it connects.
@@ -110,14 +110,14 @@ export function createHostsPage(element, app) {
         <header class="host-card-head">
           <span class="host-pulse" aria-hidden="true"></span>
           <div class="host-card-main">
-            <h3 class="host-card-title"><a class="card-link truncate" href="#terminal" data-action="connect" title="${tr('单击连接，双击打开终端')}" draggable="false">${host.name}</a>${levelTag(host)}</h3>
+            <h3 class="host-card-title"><a class="card-link truncate" href="#terminal" data-action="connect" data-tip="${tr('单击连接，双击打开终端')}" draggable="false">${host.name}</a>${levelTag(host)}</h3>
             <p class="host-card-target"><span class="mono truncate" translate="no">${target}</span>${via(host)}</p>
           </div>
-          ${OS_LABEL(host) ? html`<span class="host-os truncate" title="${OS_LABEL(host)}">${OS_LABEL(host).replace(/ LTS$/, '')}</span>` : ''}
+          ${OS_LABEL(host) ? html`<span class="host-os truncate" data-tip="${OS_LABEL(host)}">${OS_LABEL(host).replace(/ LTS$/, '')}</span>` : ''}
         </header>
         ${online
           ? html`<div class="host-live"><div class="host-telemetry" data-telemetry="${host.id}" data-variant="card">${view('card', telemetry.get(host.id), telemetry.history(host.id))}</div>${disconnect(host)}</div>`
-          : facts.length ? html`<div class="host-idle" title="${tr('打开终端后显示实时状态')}"><span class="host-facts">${facts.map(f => html`<span>${f}</span>`)}</span></div>` : ''}
+          : facts.length ? html`<div class="host-idle" data-tip="${tr('打开终端后显示实时状态')}"><span class="host-facts">${facts.map(f => html`<span>${f}</span>`)}</span></div>` : ''}
         <footer class="host-card-foot">
           ${actions(host)}
         </footer>
@@ -130,7 +130,7 @@ export function createHostsPage(element, app) {
       <li class="host-line" data-host="${host.id}" data-online="${online}" data-connecting="${connecting(host, online)}" aria-busy="${connecting(host, online)}" draggable="true" style="view-transition-name: host-${host.id}">
         ${glyph(host)}
         <div class="host-line-main">
-          <span class="host-line-head"><a class="host-line-name card-link truncate" href="#terminal" data-action="connect" draggable="false" title="${tr('单击连接，双击打开终端')}">${host.name}</a>${levelTag(host)}</span>
+          <span class="host-line-head"><a class="host-line-name card-link truncate" href="#terminal" data-action="connect" draggable="false" data-tip="${tr('单击连接，双击打开终端')}">${host.name}</a>${levelTag(host)}</span>
           <span class="host-line-target"><span class="mono truncate" translate="no">${targetOf(host)}</span>${via(host)}</span>
         </div>
         ${online
@@ -172,20 +172,20 @@ export function createHostsPage(element, app) {
         <div class="page-header">
           <h2 class="page-title">${tr('主机')}<span class="count">${tr('{0} 台', hosts.length)}</span>${connected.size ? html`<span class="online-count"><span class="dot"></span>${tr('{0} 台在线', connected.size)}</span>` : ''}</h2>
           <div class="segmented" role="radiogroup" aria-label="${tr('显示方式')}" id="host-view">
-            <button type="button" role="radio" data-view="grid" aria-checked="${view === 'grid'}" aria-label="${tr('卡片')}" title="${tr('卡片')}">${ico('view-grid', 'sm')}</button>
-            <button type="button" role="radio" data-view="list" aria-checked="${view === 'list'}" aria-label="${tr('列表')}" title="${tr('列表')}">${ico('view-list', 'sm')}</button>
+            <button type="button" role="radio" data-view="grid" aria-checked="${view === 'grid'}" aria-label="${tr('卡片')}" data-tip="${tr('卡片')}">${ico('view-grid', 'sm')}</button>
+            <button type="button" role="radio" data-view="list" aria-checked="${view === 'list'}" aria-label="${tr('列表')}" data-tip="${tr('列表')}">${ico('view-list', 'sm')}</button>
           </div>
-          <button class="btn btn-icon" type="button" data-action="transfer" aria-label="${tr('导入、导出')}" title="${tr('导入主机，或导入、导出配置')}" aria-haspopup="menu">${ico('import', 'sm')}</button>
-          <button class="btn btn-primary btn-icon btn-round" type="button" data-action="add" aria-label="${tr('添加主机')}" title="${tr('添加主机')}">${ico('plus')}</button>
+          <button class="btn btn-icon" type="button" data-action="transfer" aria-label="${tr('导入、导出')}" data-tip="${tr('导入主机，或导入、导出配置')}" aria-haspopup="menu">${ico('import', 'sm')}</button>
+          <button class="btn btn-primary btn-icon btn-round" type="button" data-action="add" aria-label="${tr('添加主机')}" data-tip="${tr('添加主机')}">${ico('plus')}</button>
         </div>
         ${guideLeft ? strip(steps, hosts) : ''}
         ${groupList.length > 1 || groupList[0]?.[0] !== UNGROUPED ? html`
           <div class="host-groups-bar">
             <div class="tabs" role="tablist" aria-label="${tr('主机分组')}" id="host-groups">
               <button class="tab" type="button" role="tab" data-group="${ALL}" aria-selected="${group === ALL}">${tr('全部')}<span class="count">${hosts.length}</span></button>
-              ${groupList.map(([name, count]) => html`<button class="tab" type="button" role="tab" data-group="${name}" aria-selected="${group === name}" ${name === UNGROUPED ? '' : html`draggable="true" title="${tr('拖动调整分组顺序；把主机拖到这里即移入该分组')}"`}>${groupName(name)}<span class="count">${count}</span></button>`)}
+              ${groupList.map(([name, count]) => html`<button class="tab" type="button" role="tab" data-group="${name}" aria-selected="${group === name}" ${name === UNGROUPED ? '' : html`draggable="true" data-tip="${tr('拖动调整分组顺序；把主机拖到这里即移入该分组')}"`}>${groupName(name)}<span class="count">${count}</span></button>`)}
             </div>
-            ${group !== ALL && group !== UNGROUPED ? html`<button class="btn btn-sm btn-ghost" type="button" data-action="group-menu" title="${tr('重命名或解散分组“{0}”', group)}">${ico('more', 'sm')}${tr('管理分组')}</button>` : ''}
+            ${group !== ALL && group !== UNGROUPED ? html`<button class="btn btn-sm btn-ghost" type="button" data-action="group-menu" data-tip="${tr('重命名或解散分组“{0}”', group)}">${ico('more', 'sm')}${tr('管理分组')}</button>` : ''}
           </div>` : ''}
         ${!list.length ? html`<p class="text-muted empty-inline">${tr('没有匹配“{0}”的主机', store.get().hostQuery || '')}</p>`
           : view === 'list' ? html`<div class="host-list">${hostsView(list, connected, 'list')}</div>`
@@ -256,7 +256,7 @@ export function createHostsPage(element, app) {
           <label class="field-label" for="h-password">${tr('密码')}${host?.hasPassword ? raw(tr('<span class="optional">已保存</span>')) : ''}</label>
           <input class="input" id="h-password" name="password" type="password" autocomplete="new-password" placeholder="${host?.hasPassword ? tr('留空保持不变') : tr('留空则连接时再问')}">
           <p class="field-note" id="h-pw-note" aria-live="polite" hidden>${ico('status-warning', 'sm')}<span>${tr('密码少于 8 位：出现在命令输出里时，助手无法先把它隐藏再发给模型')}</span></p>
-          <label class="check"><input type="checkbox" name="rememberPassword" ${!host || host.hasPassword ? raw('checked') : ''}><span title="${tr('用系统加密保存在本机，不会上传')}">${tr('记住密码')}</span></label>
+          <label class="check"><input type="checkbox" name="rememberPassword" ${!host || host.hasPassword ? raw('checked') : ''}><span data-tip="${tr('用系统加密保存在本机，不会上传')}">${tr('记住密码')}</span></label>
         </div>
         <div class="field" data-for="key" ${isKey ? '' : raw('hidden')}>
           <label class="field-label" for="h-key">${tr('私钥文件')}</label>
@@ -268,7 +268,7 @@ export function createHostsPage(element, app) {
         <div class="field">
           <span class="field-label" id="h-level-label">${tr('安全级别')}</span>
           <div class="segmented" role="radiogroup" aria-labelledby="h-level-label" id="h-level">
-            ${[['standard', tr('标准'), tr('只有删除、停服务、改防火墙等危险操作需要你确认')], ['careful', tr('谨慎'), tr('再加上设置 → 安全级别里为“谨慎”勾选的操作')], ['strict', tr('严格'), tr('再加上设置 → 安全级别里为“严格”勾选的操作')]].map(([key, label, tip]) => html`<button type="button" role="radio" data-level="${key}" title="${tip}" aria-checked="${(v.securityLevel || 'standard') === key}">${label}</button>`)}
+            ${[['standard', tr('标准'), tr('只有删除、停服务、改防火墙等危险操作需要你确认')], ['careful', tr('谨慎'), tr('再加上设置 → 安全级别里为“谨慎”勾选的操作')], ['strict', tr('严格'), tr('再加上设置 → 安全级别里为“严格”勾选的操作')]].map(([key, label, tip]) => html`<button type="button" role="radio" data-level="${key}" data-tip="${tip}" aria-checked="${(v.securityLevel || 'standard') === key}">${label}</button>`)}
           </div>
           <input type="hidden" name="securityLevel" value="${v.securityLevel || 'standard'}">
         </div>

@@ -35,6 +35,7 @@ The full overview and a product demo are at **[www.opsyn.online](https://www.ops
    - In a terminal, type `# a question` and press Enter, e.g. `# disk is almost full`. The assistant looks around and acts in that terminal and writes its answer there; Esc gives the prompt back.
    - Or open the assistant page, pick hosts and describe the job: it inspects first, proposes a plan, then runs it and verifies each goal.
    - Deleting data, restarting services or touching the firewall stops first and shows the exact command. Edited files can be undone; say "clean up" to remove temporary files the work left behind.
+   - The pin on a terminal tab or a conversation's title bar puts it in a small card above every other window, in sight while you do something else; drop it at a screen edge and it folds into a strip: hover for details, double-click to open.
 
 ## Linux terminal edition
 

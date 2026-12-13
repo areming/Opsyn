@@ -1,7 +1,7 @@
 // Opsyn 2.0 renderer entry: app shell, navigation, theme, prompts, command palette.
 import { tr, LOCALE } from './i18n.mjs';
 import { hydrateIcons, icon } from '../ui/icons.js';
-import { api, html, raw, ico, render, $, $$, on, dialog, toast, fail, createStore, escape, setCollapsedGroups, brandMark, brandWordmark } from './ui.js';
+import { api, html, raw, ico, render, $, $$, on, dialog, toast, fail, createStore, escape, setCollapsedGroups, brandMark, brandWordmark, hoverTips } from './ui.js';
 import { createHostsPage } from './hosts.js';
 import { createTerminalPage } from './terminal.js';
 import { createFilesPage } from './files.js';
@@ -41,7 +41,7 @@ for (const node of document.querySelectorAll('[data-i18n]')) node.textContent = 
 function renderShell() {
   render($('#app'), html`
     <nav class="rail" aria-label="${tr('主导航')}">
-      <div class="rail-brand"><a href="#hosts" data-page="hosts" title="${tr('Opsyn · 回到主机')}">${brandMark(34, 'Opsyn')}</a></div>
+      <div class="rail-brand"><a href="#hosts" data-page="hosts" data-tip="${tr('Opsyn · 回到主机')}">${brandMark(34, 'Opsyn')}</a></div>
       <div class="rail-nav">
         ${PAGES.map(p => html`<a class="rail-item" href="#${p.id}" data-page="${p.id}">${ico(p.icon)}${p.label}</a>`)}
       </div>
@@ -58,7 +58,7 @@ function renderShell() {
         <input id="global-search" type="text" role="combobox" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list" aria-keyshortcuts="${MAC ? 'Meta+K' : 'Control+K'}" aria-label="${tr('搜索主机或操作')}" placeholder="${tr('搜索主机或操作…')}" autocomplete="off" spellcheck="false">
         <kbd class="kbd">${keyLabel('Ctrl K')}</kbd>
       </div>
-      <button class="btn btn-ghost btn-icon" type="button" id="help-button" aria-label="${tr('使用说明')}" title="${tr('使用说明')}">${ico('question')}</button>
+      <button class="btn btn-ghost btn-icon" type="button" id="help-button" aria-label="${tr('使用说明')}" data-tip="${tr('使用说明')}">${ico('question')}</button>
       <button class="btn btn-ghost btn-icon" type="button" id="theme-toggle"></button>
     </header>
     <main class="content" id="main">
@@ -94,7 +94,7 @@ function applyTheme() {
   const label = light ? tr('切换到暗色主题') : tr('切换到亮色主题');
   toggle.innerHTML = icon(light ? 'moon' : 'sun');
   toggle.setAttribute('aria-label', label);
-  toggle.title = label;
+  toggle.dataset.tip = label;
 }
 
 async function setPreferences(patch) {
@@ -134,6 +134,7 @@ async function credentials(hostId, { force = false, reason = '' } = {}) {
     const needsPassphrase = host.auth === 'key' && force;
     if (!needsPassword && !needsPassphrase) continue;
     const label = needsPassword ? tr('密码') : tr('私钥口令');
+    if (!document.hasFocus()) api.showWindow().catch(() => {});   // asked from a pinned window: the question is here
     const { value, data } = await dialog({
       icon: 'key', title: tr('连接 {0}', host.name),
       body: html`
@@ -143,7 +144,7 @@ async function credentials(hostId, { force = false, reason = '' } = {}) {
           <label class="field-label" for="cred-secret">${label}</label>
           <input class="input" id="cred-secret" name="secret" type="password" autocomplete="off" ${needsPassword ? raw('required') : ''} autofocus>
         </div>
-        ${needsPassword ? html`<label class="check"><input type="checkbox" name="remember" ${store.get().delegateOn ? raw('checked') : ''}><span title="${tr('用系统加密保存在本机，不会上传。其他智能体派来的活要用保存的密码连接')}">${tr('记住密码')}</span></label>` : ''}`,
+        ${needsPassword ? html`<label class="check"><input type="checkbox" name="remember" ${store.get().delegateOn ? raw('checked') : ''}><span data-tip="${tr('用系统加密保存在本机，不会上传。其他智能体派来的活要用保存的密码连接')}">${tr('记住密码')}</span></label>` : ''}`,
       actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('连接'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return null;
@@ -293,7 +294,7 @@ function updateArrived(update) {
     rail.dataset.update = String(!!result?.newer);
     const hint = download?.state === 'downloading' ? tr('正在下载新版本 {0}%', downloadPercent(download))
       : download?.state === 'ready' ? tr('新版本已下载好，重启后完成更新') : '';
-    if (hint) rail.title = hint; else rail.removeAttribute('title');
+    if (hint) rail.dataset.tip = hint; else rail.removeAttribute('data-tip');
   }
   const state = download ? `${download.state}:${download.version}` : '';
   if (state !== lastDownloadState) {
@@ -321,11 +322,11 @@ function showTerminalCount() {
   const rail = $('.rail-item[data-page="terminal"]');
   if (!rail) return;
   let badge = $('.rail-count', rail);
-  if (!ready && !connecting) { badge?.remove(); rail.removeAttribute('title'); return; }
+  if (!ready && !connecting) { badge?.remove(); rail.removeAttribute('data-tip'); return; }
   if (!badge) { badge = document.createElement('span'); badge.className = 'rail-count'; rail.append(badge); }
   badge.textContent = ready ? String(ready) : '';
   badge.dataset.connecting = String(connecting > 0);
-  rail.title = [ready ? tr('{0} 个终端已连接', ready) : '', connecting ? tr('{0} 个正在连接', connecting) : ''].filter(Boolean).join(tr('，'));
+  rail.dataset.tip = [ready ? tr('{0} 个终端已连接', ready) : '', connecting ? tr('{0} 个正在连接', connecting) : ''].filter(Boolean).join(tr('，'));
 }
 
 // ---- delegated work ---------------------------------------------------------------------
@@ -336,14 +337,15 @@ function showDelegateActivity(list = []) {
   document.documentElement.dataset.delegateWorking = String(working.length > 0);
   const rail = $('.rail-item[data-page="assistant"]');
   if (!rail) return;
-  if (!list.length) { delete rail.dataset.working; rail.removeAttribute('title'); return; }
+  if (!list.length) { delete rail.dataset.working; rail.removeAttribute('data-tip'); return; }
   rail.dataset.working = working.length ? 'true' : 'waiting';
-  rail.title = list.map(a => `${a.waiting ? tr('等 {0} 决定', a.by) : tr('{0} 发起', a.by)}：${a.title}（${a.hosts.join('、')}）`).join('\n');
+  rail.dataset.tip = list.map(a => `${a.waiting ? tr('等 {0} 决定', a.by) : tr('{0} 发起', a.by)}：${a.title}（${a.hosts.join('、')}）`).join('\n');
 }
 
 // ---- boot -----------------------------------------------------------------------------
 async function boot() {
   renderShell();
+  hoverTips();
   const initial = await api.init();
   setCollapsedGroups(initial.preferences.collapsedGroups);
   store.set({ hosts: initial.hosts, preferences: initial.preferences, version: initial.version, update: initial.update, language: initial.language });

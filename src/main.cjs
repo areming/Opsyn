@@ -1,6 +1,6 @@
 // Opsyn 2.0 main process: hosts, terminals, files, assistant, settings.
 const { tr, setLanguage } = require('./i18n.cjs');
-const { app, BrowserWindow, ipcMain, dialog, safeStorage, clipboard, Menu, shell, Tray, nativeImage, net, session: electronSession, systemPreferences } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, safeStorage, clipboard, Menu, shell, Tray, nativeImage, net, session: electronSession, systemPreferences, screen } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -24,6 +24,7 @@ const { identityKey, probeInventory } = require('./host-os.cjs');
 const atomicFile = require('./atomic-file.cjs');
 const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir } = require('./app-icon.cjs');
 const { macMenu } = require('./app-menu.cjs');
+const { isPinName, pinKind, validSaved, pinWindowOptions, inside, dockEdge, stripBounds, dockedWindow, cardBounds, PIN_MIN } = require('./pin.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
 const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
 const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, lowDiskSpace, macBundle, prepareMac, swapMac } = require('./updater.cjs');
@@ -124,6 +125,8 @@ function savePreferences(input) {
   if (typeof input.terminalHighlights === 'boolean') next.terminalHighlights = input.terminalHighlights;
   if (typeof input.closeToTray === 'boolean') next.closeToTray = input.closeToTray;
   if (typeof input.filesLocal === 'boolean') next.filesLocal = input.filesLocal;
+  // Where pinned windows were last left, per kind (src/pin.cjs).
+  if (validSaved(input.pinBounds)) next.pinBounds = Object.fromEntries(Object.entries(input.pinBounds).map(([k, b]) => [k, { x: b.x, y: b.y, width: b.width, height: b.height }]));
   // Host groups folded away in lists (pickers).
   if (Array.isArray(input.collapsedGroups) && input.collapsedGroups.length <= 500 && input.collapsedGroups.every(name => typeof name === 'string' && name.length <= 100)) next.collapsedGroups = [...new Set(input.collapsedGroups)];
   // Group order the user dragged into place: names only (hosts keep their own group field).
@@ -571,6 +574,45 @@ function installHandlers() {
   // Read once by the preload, synchronously, so the page renders in its language from the first frame.
   ipcMain.on('opsyn:lang', event => { event.returnValue = trusted(event) ? (windowLanguage ||= uiLanguage()) : 'zh'; });
   // Restart to switch the interface language (open terminals close, like quitting).
+  // A pinned window's "open in the main window", and a question it needs answered there.
+  handle('showWindow', () => showWindow());
+  // A docked strip double-clicked, or the pinned window asked for from the main window: open the
+  // card to work in.
+  handle('pinOpen', name => {
+    const [child, pin] = pinNamed(name);
+    if (!child) return;
+    if (pin.edge && pin.mode !== 'card') setPinMode(child, pin, 'card');
+    child.focus();
+  });
+  // A strip dragged: the card comes out under the pointer, free, and follows it until it is let go;
+  // grab is where on the strip it was taken.
+  handle('pinDragOut', (name, grab) => {
+    const [child, pin] = pinNamed(name);
+    if (!child || pin.mode !== 'strip') return null;
+    const at = screen.getCursorScreenPoint();
+    const size = pin.size;
+    const bounds = { ...size, x: Math.round(at.x - Math.min(Math.max(grab.x, 24), size.width - 64)), y: Math.round(at.y - 20) };
+    pin.edge = ''; pin.strip = null;
+    setPinMode(child, pin, 'free');
+    child.setBounds(bounds);
+    child.focus();
+    const offset = { x: at.x - bounds.x, y: at.y - bounds.y };
+    clearInterval(pin.follow);
+    pin.follow = setInterval(() => {
+      if (child.isDestroyed()) return clearInterval(pin.follow);
+      const p = screen.getCursorScreenPoint();
+      child.setPosition(Math.round(p.x - offset.x), Math.round(p.y - offset.y));
+    }, 16);
+    return true;
+  });
+  // Let go: at an edge it docks again, elsewhere it stays a free card.
+  handle('pinDrop', name => {
+    const [child, pin] = pinNamed(name);
+    if (!child) return;
+    clearInterval(pin.follow);
+    pin.follow = null;
+    dropped(child, pin);
+  });
   handle('relaunch', () => { updateFile = ''; app.relaunch(); quitting = true; app.quit(); });   // a downloaded update waits for the next quit
   ipcMain.on('opsyn:write', (event, id, data) => {
     if (!trusted(event)) return;
@@ -746,7 +788,11 @@ function createWindow() {
     webPreferences: { preload: path.join(__dirname, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false },
   });
   showTaskbarIcon(preferences);
-  window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  // The only window the page may open: a terminal pinned out of it, as a blank page it draws itself.
+  window.webContents.setWindowOpenHandler(({ url, frameName }) => (url === 'about:blank' && isPinName(frameName)
+    ? { action: 'allow', overrideBrowserWindowOptions: pinOptions(pinKind(frameName)) }
+    : { action: 'deny' }));
+  window.webContents.on('did-create-window', (child, { frameName }) => { if (isPinName(frameName)) keepPinned(child, frameName); });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.once('ready-to-show', () => window.show());
   // Closing the window keeps Opsyn (and its terminals) running in the tray, like most desktop
@@ -769,6 +815,110 @@ function createWindow() {
     }
   });
   window.loadURL(indexUrl);
+}
+
+// ---- pinned terminals and conversations ---------------------------------------------------
+// A terminal or conversation pinned out of the window: a small transparent window over every other
+// one, where the page draws a card with a pin in it (src/app/pin.js). It runs no code of its own;
+// its IPC calls are refused like any other window's (trusted()).
+// mode: 'free' (a card anywhere), or docked at edge: 'strip' (watch; its details show beside it on
+// the pointer) or 'card' (work in it, while it has the focus). size: the card's, docked.
+const pins = new Map();   // window -> { name, kind, mode, edge, size, strip, moving, over }
+let pinSaveTimer = null;
+const savedPins = () => (validSaved(preferences.pinBounds) ? preferences.pinBounds : {});
+const pinNamed = name => [...pins].find(([w, p]) => p.name === name && !w.isDestroyed()) || [];
+function pinOptions(kind) {
+  return pinWindowOptions({
+    kind,
+    saved: savedPins()[kind],
+    open: [...pins.keys()].filter(w => !w.isDestroyed()).map(w => w.getBounds()),
+    displays: screen.getAllDisplays().map(d => d.workArea),
+    near: screen.getDisplayMatching(window.getBounds()).workArea,
+  });
+}
+function keepPinned(child, name) {
+  const kind = pinKind(name);
+  const pin = { name, kind, mode: 'free', edge: '', size: null, strip: null, moving: false, over: false };
+  pins.set(child, pin);
+  child.setAlwaysOnTop(true, 'floating');   // above other apps' windows (not full-screen ones)
+  if (process.platform === 'darwin') child.setVisibleOnAllWorkspaces(true);
+  child.setMenu?.(null);
+  child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  child.webContents.on('will-navigate', event => event.preventDefault());
+  // The next pinned window opens where a free one was last left.
+  const remember = () => {
+    if (pin.mode !== 'free') { if (pin.mode === 'card' && !pin.moving) pin.size = sizeOf(child.getBounds()); return; }   // resized while open at its edge
+    clearTimeout(pinSaveTimer);
+    pinSaveTimer = setTimeout(() => { if (!child.isDestroyed() && pin.mode === 'free') savePreferences({ pinBounds: { ...savedPins(), [kind]: child.getBounds() } }); }, 400);
+  };
+  child.on('move', remember);
+  child.on('resize', remember);
+  // Clicked: above the other pinned windows. Another window clicked: a docked card folds back.
+  child.on('focus', () => child.moveTop());
+  child.on('blur', () => { if (pin.edge && pin.mode === 'card' && !pin.moving) setPinMode(child, pin, 'strip'); });
+  // Dragged by its bar and let go (a strip is dragged by the page: pinDragOut, pinDrop).
+  child.on('will-move', () => { pin.moving = true; });
+  child.on('moved', () => { pin.moving = false; if (pin.mode !== 'strip') dropped(child, pin); });
+  child.on('closed', () => { clearInterval(pin.follow); pins.delete(child); });
+}
+const sizeOf = b => ({ width: b.width, height: b.height });
+// Let go: near an edge it docks there as a strip; away, a free card.
+function dropped(child, pin) {
+  const bounds = child.getBounds();
+  const at = screen.getCursorScreenPoint();
+  const area = screen.getDisplayNearestPoint(at).workArea;
+  const edge = dockEdge(at, area);
+  if (!edge) {
+    if (pin.edge) { pin.edge = ''; pin.strip = null; setPinMode(child, pin, 'free'); }
+    return;
+  }
+  pin.edge = edge;
+  pin.size = sizeOf(bounds);
+  const taken = [...pins].filter(([w, p]) => w !== child && p.edge === edge && p.strip).map(([, p]) => p.strip);
+  pin.strip = stripBounds(edge, bounds, area, taken);
+  setPinMode(child, pin, 'strip');
+  child.blur();
+  watchStrips();
+}
+// A docked window lets the pointer through to what is under it except on its strip; on the strip,
+// its details show beside it. Read from where the pointer is on the screen (a window letting the
+// pointer through hears nothing of it).
+const passThrough = (child, through) => child.setIgnoreMouseEvents(through);
+let stripTimer = null;
+function watchStrips() {
+  if (stripTimer) return;
+  stripTimer = setInterval(() => {
+    const strips = [...pins].filter(([w, p]) => p.mode === 'strip' && !w.isDestroyed());
+    if (!strips.length) { clearInterval(stripTimer); stripTimer = null; return; }
+    const at = screen.getCursorScreenPoint();
+    for (const [child, pin] of strips) {
+      const over = inside(at, pin.strip);
+      if (over === pin.over) continue;
+      pin.over = over;
+      passThrough(child, !over);
+      send({ type: 'pin-over', name: pin.name, over });
+    }
+  }, 80);
+}
+function setPinMode(child, pin, mode) {
+  if (child.isDestroyed()) return;
+  pin.mode = mode;
+  const area = pin.strip && screen.getDisplayMatching(pin.strip).workArea;
+  const docked = mode === 'strip' ? dockedWindow(pin.edge, pin.strip, area) : null;
+  // The page lays the card out first (src/app/pin.js), then the window takes its size.
+  send({ type: 'pin-dock', name: pin.name, edge: pin.edge, mode, pop: docked?.pop || '' });
+  pin.over = false;
+  if (mode === 'strip') {
+    child.setMinimumSize(1, 1);
+    child.setBounds(docked.bounds);
+    passThrough(child, true);
+    watchStrips();
+    return;
+  }
+  passThrough(child, false);
+  if (mode === 'card') child.setBounds(cardBounds(pin.edge, pin.strip, pin.size, area));
+  child.setMinimumSize(PIN_MIN.width, PIN_MIN.height);
+  if (mode === 'card') child.moveTop();
 }
 
 // ---- tray (Windows / Linux) -------------------------------------------------------------

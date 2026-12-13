@@ -9,6 +9,7 @@ import { SemanticHighlights } from './terminal-highlights.js';
 import { view } from './telemetry.js';
 import { keyLabel, terminalKey } from './keys.mjs';
 import { createTerminalAI, trackLine, questionOf } from './terminal-ask.js';
+import { openPin } from './pin.js';
 
 // Terminal fonts offered in settings. JetBrains Mono ships with the app.
 export const TERMINAL_FONTS = {
@@ -17,9 +18,15 @@ export const TERMINAL_FONTS = {
   system: { label: tr('系统等宽字体'), short: tr('系统'), family: 'Consolas, "SF Mono", Menlo, monospace' },
 };
 const fontFamily = key => (TERMINAL_FONTS[key] || TERMINAL_FONTS.jetbrains).family;
+// Pinned to a card, a terminal is a glance away: the smallest size the settings offer shows the most.
+const PINNED_SIZE = 11;
+const fontSize = (size, pinned) => (pinned ? PINNED_SIZE : size || 14);
 const fontsReady = document.fonts.load('500 14px "JetBrains Mono"').catch(() => {});
 
 const AUTH_FAILURE = /authentication|认证|密码|passphrase|All configured authentication methods failed/i;
+
+// On a card the terminal has no ground of its own: the card's, partly see-through, shows.
+const themeFor = tab => (tab.pin ? { ...terminalTheme(), background: 'rgba(0, 0, 0, 0)' } : terminalTheme());
 
 function terminalTheme() {
   const style = getComputedStyle(document.documentElement);
@@ -55,9 +62,9 @@ export function createTerminalPage(element, app) {
       <div class="terminal-tabs" role="tablist" aria-label="${tr('终端')}" id="term-tabs"></div>
       <div class="terminal-search" id="term-search" hidden>
         <div class="input-group">${ico('search', 'sm')}<input class="input" id="term-search-input" type="text" placeholder="${tr('在终端中查找…')}" aria-label="${tr('在终端中查找')}" autocomplete="off"></div>
-        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="prev" aria-label="${tr('上一个')}" title="${tr('上一个 (Shift+Enter)')}">${ico('chevron-up', 'sm')}</button>
-        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="next" aria-label="${tr('下一个')}" title="${tr('下一个 (Enter)')}">${ico('chevron-down', 'sm')}</button>
-        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="close" aria-label="${tr('关闭查找')}" title="${tr('关闭查找 (Esc)')}">${ico('close', 'sm')}</button>
+        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="prev" aria-label="${tr('上一个')}" data-tip="${tr('上一个 (Shift+Enter)')}">${ico('chevron-up', 'sm')}</button>
+        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="next" aria-label="${tr('下一个')}" data-tip="${tr('下一个 (Enter)')}">${ico('chevron-down', 'sm')}</button>
+        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-search="close" aria-label="${tr('关闭查找')}" data-tip="${tr('关闭查找 (Esc)')}">${ico('close', 'sm')}</button>
       </div>
       <div class="terminal-panes" id="term-panes"></div>
       <div class="terminal-status" id="term-status" hidden></div>
@@ -71,12 +78,14 @@ export function createTerminalPage(element, app) {
   const statusBar = $('#term-status', element);
   const ai = createTerminalAI({ app });
 
+  const stateOf = t => ({ ready: 'connected', connecting: 'connecting', closed: 'disconnected', failed: 'failed' }[t.status] || 'connecting');
+
   // Live state of the active tab's host under the terminal.
   function drawStatus() {
     statusBar.hidden = !active;
     if (!active) return;
     const host = store.get().hosts.find(h => h.id === active.hostId);
-    const state = { ready: 'connected', connecting: 'connecting', closed: 'disconnected', failed: 'failed' }[active.status] || 'connecting';
+    const state = stateOf(active);
     const label = { connected: tr('已连接'), connecting: tr('连接中…'), disconnected: tr('已断开'), failed: tr('连接失败') }[state];
     render(statusBar, html`
       <span class="status" data-state="${state}"><span class="dot"></span>${label}</span>
@@ -91,22 +100,25 @@ export function createTerminalPage(element, app) {
   }
 
   const tabRow = (t, g) => html`
-    <div class="terminal-tab" role="tab" draggable="true" tabindex="${t === g.current ? 0 : -1}" aria-selected="${t === g.current}" data-active="${t === active}" data-tab="${t.id}" title="${app.hostLabel(t.hostId)}">
-      <span class="status" data-state="${{ ready: 'connected', connecting: 'connecting', closed: 'disconnected', failed: 'failed' }[t.status] || 'connecting'}"><span class="dot"></span></span>
+    <div class="terminal-tab" role="tab" draggable="true" tabindex="${t === g.current ? 0 : -1}" aria-selected="${t === g.current}" data-active="${t === active}" data-tab="${t.id}" data-tip="${app.hostLabel(t.hostId)}">
+      <span class="status" data-state="${stateOf(t)}"><span class="dot"></span></span>
       <span class="truncate">${app.hostLabel(t.hostId)}</span>
-      <button class="tab-close" type="button" data-close="${t.id}" aria-label="${tr('关闭 {0}', app.hostLabel(t.hostId))}" title="${tr('关闭')}">${ico('close', 'sm')}</button>
+      ${t.pin ? html`<span class="terminal-tab-pin" role="img" aria-label="${tr('已钉到小窗')}" data-tip="${tr('已钉到小窗')}">${ico('pin', 'sm')}</span>` : ''}
+      <button class="tab-close" type="button" data-close="${t.id}" aria-label="${tr('关闭 {0}', app.hostLabel(t.hostId))}" data-tip="${tr('关闭')}">${ico('close', 'sm')}</button>
     </div>`;
-  const newButton = index => html`<button class="btn btn-icon btn-sm btn-ghost terminal-new" type="button" data-new="${index}" aria-label="${tr('新建终端')}" title="${tr('新建终端')}">${ico('plus', 'sm')}</button>`;
+  const newButton = index => html`<button class="btn btn-icon btn-sm btn-ghost terminal-new" type="button" data-new="${index}" aria-label="${tr('新建终端')}" data-tip="${tr('新建终端')}">${ico('plus', 'sm')}</button>`;
 
   function drawTabs() {
     const split = layout > 1;
     render(tabStrip, html`
       ${split ? '' : html`${groups[0]?.tabs.map(t => tabRow(t, groups[0])) || ''}${newButton(0)}`}
-      ${tabs.length ? html`<button class="btn btn-sm btn-ghost terminal-ask" type="button" data-ask-open ${active ? '' : 'disabled'} title="${tr('在命令行输入 # 加一句话，回车')}">${ico('assistant', 'sm')}${tr('问 AI')}</button>
+      ${tabs.length ? html`<button class="btn btn-sm btn-ghost terminal-ask" type="button" data-ask-open ${active ? '' : 'disabled'} data-tip="${tr('在命令行输入 # 加一句话，回车')}">${ico('assistant', 'sm')}${tr('问 AI')}</button>
+        <button class="btn btn-icon btn-sm btn-ghost terminal-pin" type="button" data-pin-toggle ${active ? '' : 'disabled'} aria-pressed="${String(!!active?.pin)}" aria-label="${active?.pin ? tr('放回主窗口') : tr('钉到小窗')}" data-tip="${active?.pin ? tr('放回主窗口') : tr('钉到小窗：始终在最上层，可以边做别的边看')}">${ico('pin', 'sm')}</button>
         <div class="segmented terminal-layout" role="radiogroup" aria-label="${tr('分屏')}" id="term-layout">
-          ${LAYOUTS.map(([n, label, icon]) => html`<button type="button" role="radio" data-layout="${n}" aria-checked="${layout === n}" aria-label="${label}" title="${label}">${ico(icon, 'sm')}</button>`)}
+          ${LAYOUTS.map(([n, label, icon]) => html`<button type="button" role="radio" data-layout="${n}" aria-checked="${layout === n}" aria-label="${label}" data-tip="${label}">${ico(icon, 'sm')}</button>`)}
         </div>` : ''}`);
     groups.forEach((g, i) => render(g.head, split && i < layout ? html`${g.tabs.map(t => tabRow(t, g))}${newButton(i)}` : html``));
+    drawPinned();
     empty.hidden = tabs.length > 0;
     panes.hidden = tabs.length === 0;
     drawStatus();
@@ -140,10 +152,14 @@ export function createTerminalPage(element, app) {
       const blank = document.createElement('div');
       blank.className = 'terminal-blank';
       blank.innerHTML = tr('<span>点 + 新建终端，或把标签拖到这里</span>');
-      body.append(blank);
+      // The shown tab is pinned out to its own window: say so here, with the way back.
+      const pinned = document.createElement('div');
+      pinned.className = 'terminal-pinned';
+      pinned.hidden = true;
+      body.append(blank, pinned);
       el.append(head, body);
       panes.append(el);
-      groups.push({ el, head, body, blank, tabs: [], current: null });
+      groups.push({ el, head, body, blank, pinned, tabs: [], current: null });
     }
     return groups[index];
   }
@@ -156,7 +172,7 @@ export function createTerminalPage(element, app) {
     if (g) { g.current = tab; focused = groups.indexOf(g); }
     place();
     drawTabs();
-    if (tab) requestAnimationFrame(() => { fitVisible(); tab.term.focus(); });
+    if (tab) requestAnimationFrame(() => { fitVisible(); if (!tab.pin) tab.term.focus(); });
   }
 
   // Lay the panes out: each pane shows its current tab, an empty one says how to fill it.
@@ -168,10 +184,12 @@ export function createTerminalPage(element, app) {
       g.el.hidden = i >= layout;
       if (!g.tabs.includes(g.current)) g.current = g.tabs[0] || null;
       for (const t of g.tabs) {
+        if (t.pin) continue;   // in its own window
         if (t.pane.parentNode !== g.body) g.body.append(t.pane);
         t.pane.hidden = t !== g.current;
       }
       g.blank.hidden = g.tabs.length > 0;
+      g.pinned.hidden = !g.current?.pin;
     });
     active = groups[focused]?.current || null;
   }
@@ -198,7 +216,7 @@ export function createTerminalPage(element, app) {
     if (was) { const g = groupOf(was); g.current = was; focused = groups.indexOf(g); }
     place();
     drawTabs();
-    requestAnimationFrame(() => { fitVisible(); active?.term.focus(); });
+    requestAnimationFrame(() => { fitVisible(); if (!active?.pin) active?.term.focus(); });
   }
 
   // A tab to another pane (dragged there, or from its menu), before `before` or at the end.
@@ -287,6 +305,7 @@ export function createTerminalPage(element, app) {
       cursorWidth: 2,
       scrollback: 10000,
       allowProposedApi: true,
+      allowTransparency: true,   // pinned to a card, it shows the card's see-through ground (pin.js)
       theme: terminalTheme(),
     });
     const fit = new FitAddon();
@@ -295,7 +314,8 @@ export function createTerminalPage(element, app) {
     term.loadAddon(search);
     term.open(pane);
     const highlights = new SemanticHighlights(term, preferences.terminalHighlights !== false);
-    const tab = { id: uid('t'), hostId, term, fit, search, pane, highlights, status: 'connecting', line: '', background };
+    // key: stays the same across reconnects (the id does not); names the tab's pinned window.
+    const tab = { id: uid('t'), key: uid('p'), hostId, term, fit, search, pane, highlights, status: 'connecting', line: '', background, pin: null };
     // The bundled font may still be loading: re-measure once it is ready.
     fontsReady.then(() => { term.options.fontFamily = fontFamily(store.get().preferences.terminalFont); fitTab(tab); });
     tabs.push(tab);
@@ -328,7 +348,7 @@ export function createTerminalPage(element, app) {
       const action = terminalKey(event, { selected: term.hasSelection() });
       if (action === 'copy' || action === 'copy-clear') copySelection(tab);
       if (action === 'copy-clear') term.clearSelection();
-      if (action === 'find') openSearch();
+      if (action === 'find' && !tab.pin) openSearch();   // the search bar is in the main window
       // 'paste': the browser fires a paste event on xterm's textarea and xterm pastes from it.
       // Only keep xterm from also sending the key itself (^V).
       return !action;
@@ -342,8 +362,10 @@ export function createTerminalPage(element, app) {
           ? { label: tr('问 AI'), icon: 'assistant', run: () => ai.prompt(tab, { question: tr('看看选中的这段输出是什么情况，有问题就处理'), context: selection.trim().slice(-6000) }) }
           : { label: tr('问 AI'), icon: 'assistant', hint: tr('# 问题 ↵'), run: () => ai.prompt(tab) }]),
         'separator',
-        { label: tr('查找'), icon: 'search', hint: keyLabel('Ctrl F'), run: openSearch },
+        ...(tab.pin ? [] : [{ label: tr('查找'), icon: 'search', hint: keyLabel('Ctrl F'), run: openSearch }]),
         { label: tr('清屏'), icon: 'refresh', run: () => term.clear() },
+        'separator',
+        pinItem(tab),
       ], term.textarea);
     });
 
@@ -368,7 +390,111 @@ export function createTerminalPage(element, app) {
     try { const text = await api.readClipboard(); if (text) tab.term.paste(text); } catch (error) { fail(error); }
   }
 
+  // ---- pinned out to a window of its own (pin.js) ----------------------------------------
+  const pinItem = tab => (tab.pin
+    ? { label: tr('放回主窗口'), icon: 'pin', run: () => unpin(tab) }
+    : { label: tr('钉到小窗'), icon: 'pin', run: () => pin(tab) });
+
+  // xterm schedules its next frame and the cursor's blink on the window it is in. Moved to another
+  // window, one still waiting in the old one would never run if that window closes (a frame in the
+  // closed window: the terminal stops drawing). Start them again in the new one. (xterm internals:
+  // its version is pinned; the shell and pin smokes check drawing after a move.)
+  function rehome(tab, from) {
+    const debouncer = tab.term._core?._renderService?._renderDebouncer;
+    if (debouncer?._animationFrame !== undefined) {
+      try { from.cancelAnimationFrame(debouncer._animationFrame); } catch { /* already closed */ }
+      debouncer._animationFrame = undefined;
+    }
+    tab.term.options.cursorBlink = false;
+    tab.term.options.cursorBlink = true;
+    tab.term.refresh(0, tab.term.rows - 1);
+  }
+
+  // A pinned terminal's strip (folded at a screen edge) says what it printed last, and that it is
+  // printing: output in the last moment is work going on.
+  const BUSY_FOR = 1500;
+  function outputFor(tab) {
+    tab.lastOutput = Date.now();
+    if (tab.activityTimer) return;
+    tab.activityTimer = setTimeout(() => { tab.activityTimer = null; showActivity(tab); }, 250);
+    clearTimeout(tab.idleTimer);
+    tab.idleTimer = setTimeout(() => showActivity(tab), BUSY_FOR + 50);
+  }
+  function showActivity(tab) {
+    if (!tab.pin) return;
+    const lines = lastLines(tab.term, PEEK_LINES);
+    const last = [...lines].reverse().find((l, i) => l.trim() && !(i === 0 && /[$#>%]\s*$/.test(l))) || '';
+    tab.pin.set({
+      name: app.hostLabel(tab.hostId), state: stateOf(tab), busy: Date.now() - (tab.lastOutput || 0) < BUSY_FOR,
+      activity: last.trim(),
+      more: html`<pre class="pin-peek-lines" translate="no">${lines.join('\n')}</pre>`,
+    });
+  }
+  // The peek: the screen's last lines up to the cursor (blank ones at the end left off).
+  const PEEK_LINES = 9;
+  function lastLines(term, count) {
+    const b = term.buffer.active;
+    let end = b.baseY + b.cursorY;
+    while (end > 0 && !b.getLine(end)?.translateToString(true).trim()) end--;
+    const lines = [];
+    for (let y = Math.max(0, end - count + 1); y <= end; y++) lines.push(b.getLine(y)?.translateToString(true) ?? '');
+    return lines;
+  }
+
+  async function pin(tab) {
+    if (tab.pin) return tab.pin.focus();
+    if (tab.pinning) return;
+    tab.pinning = true;
+    let handle;
+    try { handle = await openPin({ app, kind: 't', key: tab.key, onBack: () => unpin(tab), onResize: () => fitTab(tab), onOpen: () => tab.term.focus() }); }
+    catch (error) { return fail(error); }
+    finally { tab.pinning = false; }
+    if (!tabs.includes(tab)) return handle.close();   // closed while the window opened
+    tab.pin = handle;
+    showActivity(tab);
+    handle.body.append(tab.pane);
+    tab.pane.hidden = false;
+    tab.term.open(tab.pane);   // xterm notices it is in another window now (its frames, pixel ratio)
+    rehome(tab, window);
+    tab.term.options.fontSize = fontSize(store.get().preferences.terminalFontSize, true);
+    tab.term.options.theme = themeFor(tab);
+    place();
+    drawTabs();
+    handle.win.requestAnimationFrame(() => { fitTab(tab); tab.term.focus(); });
+    handle.focus();
+  }
+
+  // Back into its pane, shown there; the window goes.
+  function unpin(tab) {
+    const handle = tab.pin;
+    if (!handle) return;
+    tab.pin = null;
+    place();
+    tab.term.open(tab.pane);
+    rehome(tab, handle.win);
+    tab.term.options.fontSize = fontSize(store.get().preferences.terminalFontSize, false);
+    tab.term.options.theme = themeFor(tab);
+    handle.close();
+    if (tabs.includes(tab)) select(tab);
+  }
+
+  function drawPinned() {
+    for (const t of tabs) t.pin?.set({ name: app.hostLabel(t.hostId), state: stateOf(t) });
+    for (const g of groups) {
+      const t = g.current?.pin ? g.current : null;
+      g.pinned.hidden = !t;
+      if (t) render(g.pinned, html`
+        <span class="empty-icon">${ico('pin', 'lg')}</span>
+        <p class="terminal-pinned-text">${tr('{0} 已钉到小窗', app.hostLabel(t.hostId))}</p>
+        <div class="terminal-pinned-actions">
+          <button class="btn btn-sm" type="button" data-pin-show="${t.key}">${tr('显示小窗')}</button>
+          <button class="btn btn-sm" type="button" data-pin-back="${t.key}">${tr('放回这里')}</button>
+        </div>`);
+    }
+  }
+
   function close(tab) {
+    if (tab.pin) { const handle = tab.pin; tab.pin = null; handle.close(); }
     ai.detach(tab);
     api.disconnect(tab.id).catch(() => {});
     tab.highlights.dispose();
@@ -419,6 +545,12 @@ export function createTerminalPage(element, app) {
   const page = $('.terminal-page', element);
   on(page, 'click', '[data-close]', (event, button) => { event.stopPropagation(); const tab = byId(button.dataset.close); if (tab) close(tab); });
   on(tabStrip, 'click', '[data-ask-open]', () => { if (active) ai.prompt(active); });
+  on(tabStrip, 'click', '[data-pin-toggle]', () => { if (active) (active.pin ? unpin(active) : pin(active)); });
+  const byKey = key => tabs.find(t => t.key === key);
+  on(panes, 'click', '[data-pin-show]', (_e, button) => byKey(button.dataset.pinShow)?.pin?.focus());
+  on(panes, 'click', '[data-pin-back]', (_e, button) => { const tab = byKey(button.dataset.pinBack); if (tab) unpin(tab); });
+  // The page going (reload): its pinned windows have nothing left to show.
+  window.addEventListener('beforeunload', () => { for (const t of tabs) t.pin?.close(); });
   on(tabStrip, 'click', '[data-layout]', (_e, button) => setLayout(Number(button.dataset.layout)));
   on(page, 'click', '[data-tab]', (_e, tabEl) => select(byId(tabEl.dataset.tab)));
   on(page, 'click', '[data-new]', async (_e, button) => {
@@ -447,6 +579,7 @@ export function createTerminalPage(element, app) {
     contextMenu(event, [
       ...(layout > 1 ? shown().filter(g => g !== from).map(g => ({ label: tr('移到{0}', PANE_NAMES[layout][groups.indexOf(g)]), icon: 'arrow-right', run: () => moveTab(tab, g) })) : []),
       ...(layout > 1 ? ['separator'] : []),
+      pinItem(tab),
       { label: tr('关闭'), icon: 'close', run: () => close(tab) },
     ], tabEl);
   });
@@ -491,7 +624,7 @@ export function createTerminalPage(element, app) {
   const decode = data => Uint8Array.from(atob(data), c => c.charCodeAt(0));
   app.on('data', event => {
     const tab = byId(event.id);
-    if (tab && !ai.hold(tab, decode(event.data))) tab.term.write(decode(event.data));
+    if (tab && !ai.hold(tab, decode(event.data))) { tab.term.write(decode(event.data)); if (tab.pin) outputFor(tab); }
   });
   app.on('stage', event => byId(event.id)?.term.writeln(`\x1b[2m${event.message}\x1b[0m`));
   app.on('fault', event => { const tab = byId(event.id); if (tab) ai.detach(tab); tab?.term.writeln(`\r\n\x1b[31m${event.message}\x1b[0m`); });
@@ -505,14 +638,15 @@ export function createTerminalPage(element, app) {
   });
 
   new ResizeObserver(fitVisible).observe(panes);
-  new MutationObserver(() => { const theme = terminalTheme(); for (const t of tabs) t.term.options.theme = theme; })
+  new MutationObserver(() => { for (const t of tabs) t.term.options.theme = themeFor(t); })
     .observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] });
   store.subscribe(state => {
     const { terminalFontSize: size, terminalFont, terminalHighlights } = state.preferences;
     const family = fontFamily(terminalFont);
     for (const t of tabs) {
-      if ((size && t.term.options.fontSize !== size) || t.term.options.fontFamily !== family) {
-        if (size) t.term.options.fontSize = size;
+      const wanted = fontSize(size, !!t.pin);
+      if (t.term.options.fontSize !== wanted || t.term.options.fontFamily !== family) {
+        t.term.options.fontSize = wanted;
         t.term.options.fontFamily = family;
         fitTab(t);
       }
@@ -534,7 +668,7 @@ export function createTerminalPage(element, app) {
       const mine = own.filter(t => t.status === 'ready').at(-1) || own.at(-1);
       if (mine) select(mine);
       else if (params?.hostId) open(params.hostId);
-      else if (active) requestAnimationFrame(() => { fitVisible(); active.term.focus(); });
+      else if (active) requestAnimationFrame(() => { fitVisible(); if (!active.pin) active.term.focus(); });
     },
   };
 }

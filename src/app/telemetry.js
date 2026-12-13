@@ -106,30 +106,30 @@ export function view(variant, metrics, points) {
   const waiting = metrics.status === 'sampling' || !Number.isFinite(cpu);
   if (variant === 'bar') {
     return html`
-      <span class="tm-item tm-cpu" data-level="${level(cpu)}" title="${tr('CPU 使用率')}">
+      <span class="tm-item tm-cpu" data-level="${level(cpu)}" data-tip="${tr('CPU 使用率')}">
         ${sparkline(points.map(p => p.cpu), { width: 96, height: 18, kind: 'cpu', label: tr('CPU 近 5 分钟'), top: scaleTop(points.map(p => p.cpu)) })}
         <span class="tm-key">CPU</span><span class="tm-val">${waiting ? '…' : percent(cpu)}</span>
       </span>
-      <span class="tm-item" data-level="${level(mem)}" title="${tr('内存')} ${metrics.memory ? bytes(metrics.memory.used) + ' / ' + bytes(metrics.memory.total) : ''}">
+      <span class="tm-item" data-level="${level(mem)}" data-tip="${tr('内存')} ${metrics.memory ? bytes(metrics.memory.used) + ' / ' + bytes(metrics.memory.total) : ''}">
         ${ring(mem, 'mem')}<span class="tm-key">${tr('内存')}</span><span class="tm-val">${percent(mem)}</span>
       </span>
-      <span class="tm-item" data-level="${level(disk)}" title="${tr('根分区')} ${metrics.disk ? bytes(metrics.disk.used) + ' / ' + bytes(metrics.disk.total) : ''}">
+      <span class="tm-item" data-level="${level(disk)}" data-tip="${tr('根分区')} ${metrics.disk ? bytes(metrics.disk.used) + ' / ' + bytes(metrics.disk.total) : ''}">
         ${ring(disk, 'disk')}<span class="tm-key">${tr('磁盘')}</span><span class="tm-val">${percent(disk)}</span>
       </span>
-      <span class="tm-item tm-net" title="${tr('网络（不含本机回环和容器网桥）')}">
+      <span class="tm-item tm-net" data-tip="${tr('网络（不含本机回环和容器网桥）')}">
         <span class="tm-key">↓</span><span class="tm-val">${rate(net?.rx)}</span>
         <span class="tm-key">↑</span><span class="tm-val">${rate(net?.tx)}</span>
       </span>
-      ${metrics.uptime ? html`<span class="tm-item tm-uptime" title="${tr('系统运行时长')}"><span class="tm-key">${tr('uptime::运行')}</span><span class="tm-val">${uptime(metrics.uptime)}</span></span>` : ''}`;
+      ${metrics.uptime ? html`<span class="tm-item tm-uptime" data-tip="${tr('系统运行时长')}"><span class="tm-key">${tr('uptime::运行')}</span><span class="tm-val">${uptime(metrics.uptime)}</span></span>` : ''}`;
   }
   if (variant === 'line') {
     return html`
-      <span class="tm-item tm-cpu" data-level="${level(cpu)}" title="${tr('CPU 使用率，近 5 分钟走势')}">
+      <span class="tm-item tm-cpu" data-level="${level(cpu)}" data-tip="${tr('CPU 使用率，近 5 分钟走势')}">
         ${sparkline(points.map(p => p.cpu), { width: 72, height: 20, kind: 'cpu', label: tr('CPU 近 5 分钟'), top: scaleTop(points.map(p => p.cpu)) })}
         <span class="tm-val">${waiting ? '…' : percent(cpu)}</span>
       </span>
-      <span class="tm-item" data-level="${level(mem)}" title="${tr('内存')} ${metrics.memory ? bytes(metrics.memory.used) + ' / ' + bytes(metrics.memory.total) : ''}">${ring(mem, 'mem')}<span class="tm-val">${percent(mem)}</span></span>
-      <span class="tm-item" data-level="${level(disk)}" title="${tr('磁盘')} ${metrics.disk ? bytes(metrics.disk.used) + ' / ' + bytes(metrics.disk.total) : ''}">${ring(disk, 'disk')}<span class="tm-val">${percent(disk)}</span></span>`;
+      <span class="tm-item" data-level="${level(mem)}" data-tip="${tr('内存')} ${metrics.memory ? bytes(metrics.memory.used) + ' / ' + bytes(metrics.memory.total) : ''}">${ring(mem, 'mem')}<span class="tm-val">${percent(mem)}</span></span>
+      <span class="tm-item" data-level="${level(disk)}" data-tip="${tr('磁盘')} ${metrics.disk ? bytes(metrics.disk.used) + ' / ' + bytes(metrics.disk.total) : ''}">${ring(disk, 'disk')}<span class="tm-val">${percent(disk)}</span></span>`;
   }
   // card
   const cpuPoints = points.map(p => p.cpu);
@@ -137,15 +137,15 @@ export function view(variant, metrics, points) {
   return html`
     <div class="tm-chart" data-level="${level(cpu)}">
       <div class="tm-chart-head"><span class="tm-key">CPU</span><span class="tm-big">${waiting ? '…' : percent(cpu)}</span>
-        ${Number.isFinite(metrics.load) ? html`<span class="tm-aside" title="${tr('1 分钟平均负载')}">${tr('负载 {0}', metrics.load.toFixed(2))}</span>` : ''}</div>
+        ${Number.isFinite(metrics.load) ? html`<span class="tm-aside" data-tip="${tr('1 分钟平均负载')}">${tr('负载 {0}', metrics.load.toFixed(2))}</span>` : ''}</div>
       <div class="tm-plot">
         ${sparkline(cpuPoints, { kind: 'cpu', label: tr('CPU 近 5 分钟走势，纵轴上限 {0}%', top), top })}
         <span class="tm-scale" aria-hidden="true">${top}%</span>
       </div>
     </div>
     <div class="tm-stats">
-      <span class="tm-stat" data-level="${level(mem)}" title="${metrics.memory ? bytes(metrics.memory.used) + ' / ' + bytes(metrics.memory.total) : ''}">${ring(mem, 'mem')}<span><span class="tm-key">${tr('内存')}</span><span class="tm-val">${percent(mem)}</span></span></span>
-      <span class="tm-stat" data-level="${level(disk)}" title="${metrics.disk ? bytes(metrics.disk.used) + ' / ' + bytes(metrics.disk.total) : ''}">${ring(disk, 'disk')}<span><span class="tm-key">${tr('磁盘')}</span><span class="tm-val">${percent(disk)}</span></span></span>
+      <span class="tm-stat" data-level="${level(mem)}" data-tip="${metrics.memory ? bytes(metrics.memory.used) + ' / ' + bytes(metrics.memory.total) : ''}">${ring(mem, 'mem')}<span><span class="tm-key">${tr('内存')}</span><span class="tm-val">${percent(mem)}</span></span></span>
+      <span class="tm-stat" data-level="${level(disk)}" data-tip="${metrics.disk ? bytes(metrics.disk.used) + ' / ' + bytes(metrics.disk.total) : ''}">${ring(disk, 'disk')}<span><span class="tm-key">${tr('磁盘')}</span><span class="tm-val">${percent(disk)}</span></span></span>
       <span class="tm-stat tm-net"><span class="tm-key">↓ ${rate(net?.rx)}</span><span class="tm-key">↑ ${rate(net?.tx)}</span></span>
     </div>`;
 }

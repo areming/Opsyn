@@ -190,7 +190,7 @@ export function dialog({ title, icon = '', tone = 'accent', body = '', actions =
         <div class="dialog-header">
           ${icon ? html`<span class="dialog-mark" data-tone="${tone}">${ico(icon)}</span>` : ''}
           <h2 class="dialog-title" id="${id}">${title}</h2>
-          <button class="btn btn-icon btn-ghost" value="cancel" formnovalidate aria-label="${tr('关闭')}" title="${tr('关闭')}">${ico('close')}</button>
+          <button class="btn btn-icon btn-ghost" value="cancel" formnovalidate aria-label="${tr('关闭')}" data-tip="${tr('关闭')}">${ico('close')}</button>
         </div>
         <div class="dialog-body">${body}</div>
         ${actions.length ? html`<div class="dialog-footer">
@@ -272,36 +272,40 @@ export function uid(prefix = 'x') {
 // Popup menu. items: { label, icon, run, danger, hint, meta, checked } | 'separator'.
 // Opens below the anchor element, or at the pointer when the anchor is a { x, y, focus } point
 // (right-click menus). options.match: as wide as the anchor (used as a dropdown).
+// Opens in the anchor's window: a pinned terminal's menu opens in that small window (src/app/pin.js),
+// whose elements are not instances of this window's Element.
+const isElement = node => node?.nodeType === 1;
 export function menu(anchor, items, options = {}) {
-  document.querySelector('.menu[data-popup]')?.remove();
-  const element = document.createElement('div');
+  const doc = isElement(anchor) ? anchor.ownerDocument : anchor.doc || document, view = doc.defaultView;
+  doc.querySelector('.menu[data-popup]')?.remove();
+  const element = doc.createElement('div');
   element.className = 'menu';
   element.dataset.popup = '';
   element.setAttribute('role', 'menu');
   render(element, html`${items.map((item, i) => item === 'separator'
     ? html`<hr class="menu-sep">`
     : item.heading ? html`<p class="menu-label truncate" role="presentation">${item.heading}</p>`
-    : html`<button class="menu-item ${item.danger ? 'menu-item-danger' : ''}" type="button" role="menuitem" data-index="${i}" ${item.title ? raw(`title="${escape(item.title)}"`) : ''}>${item.icon ? ico(item.icon, 'sm') : ''}<span class="menu-text">${item.meta ? html`<span class="truncate">${item.label}</span><span class="menu-meta mono" translate="no">${item.meta}</span>` : item.label}</span>${item.hint ? html`<kbd class="menu-hint">${item.hint}</kbd>` : ''}${item.checked ? html`<span class="menu-check">${ico('check', 'sm')}</span>` : ''}</button>`)}`);
+    : html`<button class="menu-item ${item.danger ? 'menu-item-danger' : ''}" type="button" role="menuitem" data-index="${i}" ${item.title ? raw(`data-tip="${escape(item.title)}"`) : ''}>${item.icon ? ico(item.icon, 'sm') : ''}<span class="menu-text">${item.meta ? html`<span class="truncate">${item.label}</span><span class="menu-meta mono" translate="no">${item.meta}</span>` : item.label}</span>${item.hint ? html`<kbd class="menu-hint">${item.hint}</kbd>` : ''}${item.checked ? html`<span class="menu-check">${ico('check', 'sm')}</span>` : ''}</button>`)}`);
   element.popover = 'manual';   // top layer: shows above modal dialogs too
   // A modal dialog makes everything outside it inert (unclickable): open inside the dialog.
-  const host = (anchor instanceof Element && anchor.closest('dialog[open]')) || document.body;
+  const host = (isElement(anchor) && anchor.closest('dialog[open]')) || doc.body;
   host.append(element);
   element.showPopover?.();
-  if (options.match && anchor instanceof Element) element.style.width = anchor.offsetWidth + 'px';
-  const point = !(anchor instanceof Element);
+  if (options.match && isElement(anchor)) element.style.width = anchor.offsetWidth + 'px';
+  const point = !isElement(anchor);
   const box = point ? { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y } : anchor.getBoundingClientRect();
   const width = element.offsetWidth, height = element.offsetHeight;
   // Open toward the page: start at the anchor's left edge, or end at its right edge when that
   // would run off the window. Never cover the navigation rail.
-  const floor = (document.querySelector('.rail')?.getBoundingClientRect().right ?? 0) + 8;
-  const start = point || box.left + width <= innerWidth - 8 ? box.left : box.right - width;
-  element.style.left = Math.max(point ? 8 : Math.min(floor, box.left), Math.min(start, innerWidth - width - 8)) + 'px';
-  element.style.top = Math.max(8, box.bottom + height + 8 > innerHeight ? box.top - height - 4 : box.bottom + 4) + 'px';
-  const close = () => { element.remove(); document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', key, true); (point ? anchor.focus : anchor)?.focus?.(); };
+  const floor = (doc.querySelector('.rail')?.getBoundingClientRect().right ?? 0) + 8;
+  const start = point || box.left + width <= view.innerWidth - 8 ? box.left : box.right - width;
+  element.style.left = Math.max(point ? 8 : Math.min(floor, box.left), Math.min(start, view.innerWidth - width - 8)) + 'px';
+  element.style.top = Math.max(8, box.bottom + height + 8 > view.innerHeight ? box.top - height - 4 : box.bottom + 4) + 'px';
+  const close = () => { element.remove(); doc.removeEventListener('pointerdown', outside, true); doc.removeEventListener('keydown', key, true); (point ? anchor.focus : anchor)?.focus?.(); };
   const outside = event => { if (!element.contains(event.target)) close(); };
   const key = event => {
     const buttons = [...element.querySelectorAll('.menu-item')];
-    const index = buttons.indexOf(document.activeElement);
+    const index = buttons.indexOf(doc.activeElement);
     if (event.key === 'Escape') { event.preventDefault(); close(); }
     if (event.key === 'ArrowDown') { event.preventDefault(); buttons[(index + 1) % buttons.length].focus(); }
     if (event.key === 'ArrowUp') { event.preventDefault(); buttons[(index - 1 + buttons.length) % buttons.length].focus(); }
@@ -312,7 +316,7 @@ export function menu(anchor, items, options = {}) {
     close();
     items[Number(button.dataset.index)].run();
   });
-  setTimeout(() => { document.addEventListener('pointerdown', outside, true); document.addEventListener('keydown', key, true); });
+  setTimeout(() => { doc.addEventListener('pointerdown', outside, true); doc.addEventListener('keydown', key, true); });
   (element.querySelector('.menu-check')?.closest('.menu-item') || element.querySelector('.menu-item'))?.focus();
 }
 
@@ -332,7 +336,7 @@ export const sectionRows = (sections, toRow) =>
     const folded = collapsedGroups.has(s.name);
     return html`
       <li class="list-group" data-group-section="${s.name}" data-collapsed="${folded}">
-        <button class="list-section" type="button" data-toggle-group="${s.name}" aria-expanded="${!folded}" title="${tr(folded ? '展开“{0}”' : '收起“{0}”', sectionName(s.name))}">${ico('chevron-down', 'sm')}<span class="truncate">${sectionName(s.name)}</span><span class="count">${s.hosts.length}</span></button>
+        <button class="list-section" type="button" data-toggle-group="${s.name}" aria-expanded="${!folded}" data-tip="${tr(folded ? '展开“{0}”' : '收起“{0}”', sectionName(s.name))}">${ico('chevron-down', 'sm')}<span class="truncate">${sectionName(s.name)}</span><span class="count">${s.hosts.length}</span></button>
         <ul class="list-group-rows">${s.hosts.map(toRow)}</ul>
       </li>`;
   });
@@ -345,7 +349,7 @@ document.addEventListener('click', event => {
     section.dataset.collapsed = String(fold);
     const toggle = section.querySelector('[data-toggle-group]');
     toggle.setAttribute('aria-expanded', String(!fold));
-    toggle.title = tr(fold ? '展开“{0}”' : '收起“{0}”', sectionName(name));
+    toggle.dataset.tip = tr(fold ? '展开“{0}”' : '收起“{0}”', sectionName(name));
   }
   api.savePreferences({ collapsedGroups: [...collapsedGroups] }).catch(() => {});
 });
@@ -353,7 +357,81 @@ document.addEventListener('click', event => {
 // Right-click menu at the pointer. focus: the element that gets focus back afterwards.
 export function contextMenu(event, items, focus = event.target.closest('button, a, [tabindex]')) {
   event.preventDefault();
-  menu({ x: event.clientX, y: event.clientY, focus }, items);
+  menu({ x: event.clientX, y: event.clientY, focus, doc: event.target.ownerDocument }, items);
+}
+
+// Hover hints. The system tooltip can't take the app's look, so a hint is data-tip="…" (never
+// title) and shows in one drawn .tooltip per window: after a short rest, or at once when moving
+// straight on from another hint; below the element (beside it on the rail), above when there is no
+// room; gone on a press, a key, a scroll. A hint that changes while shown (live metrics) follows.
+const TIP_DELAY = 450, TIP_WARM = 400, TIP_GAP = 8;
+export function hoverTips(doc = document) {
+  const view = doc.defaultView;
+  const tip = doc.createElement('div');
+  tip.className = 'tooltip';
+  tip.id = 'hover-tip';
+  tip.setAttribute('role', 'tooltip');
+  tip.popover = 'manual';   // top layer: above modal dialogs and menus
+  let target = null, timer = 0, lastShown = 0, described = false;
+  const follow = new view.MutationObserver(() => (target?.dataset.tip ? show() : hide()));
+
+  function place() {
+    const box = target.getBoundingClientRect();
+    const width = tip.offsetWidth, height = tip.offsetHeight;
+    const vw = view.innerWidth, vh = view.innerHeight;
+    let left, top;
+    if (target.closest('.rail')) {
+      left = box.right + TIP_GAP;
+      top = box.top + (box.height - height) / 2;
+    } else {
+      left = box.left + (box.width - width) / 2;
+      top = box.bottom + TIP_GAP;
+      if (top + height > vh - TIP_GAP && box.top - TIP_GAP - height >= TIP_GAP) top = box.top - TIP_GAP - height;
+    }
+    tip.style.left = Math.round(Math.max(TIP_GAP, Math.min(left, vw - width - TIP_GAP))) + 'px';
+    tip.style.top = Math.round(Math.max(TIP_GAP, Math.min(top, vh - height - TIP_GAP))) + 'px';
+  }
+  function show() {
+    clearTimeout(timer);
+    const text = target?.isConnected && target.dataset.tip?.trim();
+    if (!text) return hide();
+    if (tip.textContent !== text) tip.textContent = text;
+    // Inside a modal dialog the rest of the page is inert: the hint lives in the dialog then.
+    const host = target.closest('dialog[open]') || doc.body;
+    if (tip.parentNode !== host) { tip.remove(); host.append(tip); }
+    if (!tip.matches(':popover-open')) tip.showPopover?.();
+    place();
+    tip.dataset.open = '';
+    if (!target.hasAttribute('aria-describedby')) { target.setAttribute('aria-describedby', tip.id); described = true; }
+    follow.disconnect();
+    follow.observe(target, { attributes: true, attributeFilter: ['data-tip'] });
+    lastShown = Date.now();
+  }
+  function hide() {
+    clearTimeout(timer);
+    follow.disconnect();
+    if (described) target?.removeAttribute('aria-describedby');
+    described = false;
+    if (tip.hasAttribute('data-open')) { lastShown = Date.now(); delete tip.dataset.open; tip.hidePopover?.(); }
+    target = null;
+  }
+  function aim(element) {
+    if (element === target) return;
+    const warm = tip.hasAttribute('data-open') || Date.now() - lastShown < TIP_WARM;
+    hide();
+    if (!element) return;
+    target = element;
+    timer = setTimeout(show, warm ? 0 : TIP_DELAY);
+  }
+  doc.addEventListener('mouseover', event => aim(event.target.closest?.('[data-tip]') || null));
+  doc.addEventListener('mouseout', event => { if (!event.relatedTarget) aim(null); });
+  doc.addEventListener('focusin', event => {
+    const element = event.target.closest?.('[data-tip]');
+    if (element && event.target.matches(':focus-visible')) aim(element);
+  });
+  doc.addEventListener('focusout', () => aim(null));
+  for (const type of ['pointerdown', 'keydown', 'wheel', 'scroll']) doc.addEventListener(type, () => aim(null), { capture: true, passive: true });
+  view.addEventListener('blur', () => aim(null));
 }
 
 // The Opsyn wordmark: lowercase letters drawn with the mark's round strokes, so it needs no font.

@@ -992,6 +992,23 @@ a:hover {
   pointer-events: none;
 }
 
+/* The app's hover hint (ui.js hoverTips): a popover, so undo the top layer's centring. */
+.tooltip[popover] {
+  inset: auto;
+  margin: 0;
+  overflow: visible;
+  display: block;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  opacity: 0;
+  transform: translateY(2px);
+  transition: opacity 120ms ease-out, transform 120ms ease-out;
+}
+.tooltip[popover]:not(:popover-open) { display: none; }
+.tooltip[popover][data-open] { opacity: 1; transform: none; }
+@starting-style { .tooltip[popover][data-open] { opacity: 0; transform: translateY(2px); } }
+@media (prefers-reduced-motion: reduce) { .tooltip[popover] { transition: none; transform: none; } }
+
 .tooltip .kbd {
   height: calc(var(--sp-4) + var(--sp-1));
 }

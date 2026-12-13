@@ -5,6 +5,7 @@ import { tr, LOCALE } from './i18n.mjs';
 import { api, html, raw, ico, render, $, on, dialog, confirm, toast, fail, menu, contextMenu, duration, when, escape, sectionRows, bytes, copied, selectable, uid } from './ui.js';
 import { LONG_WAIT } from './term-text.mjs';
 import { groupHosts } from './host-order.mjs';
+import { openPin } from './pin.js';
 import { quickTasks, moveQuickTask, DEFAULT_QUICK_TASKS, QUICK_TASK_ICONS, QUICK_TASK_LIMITS } from './quick-tasks.mjs';
 
 const STATUS = {
@@ -71,6 +72,44 @@ const basename = path => String(path || '').split('/').filter(Boolean).pop() || 
 const shorten = (text, n = 60) => { const line = String(text || '').trim().split('\n')[0]; return line.length > n ? line.slice(0, n - 1) + '…' : line; };
 
 // Human label for an execution-console row.
+// One line of where a conversation is: the step it is on, waits at or ended with (a pinned card's
+// strip shows it, next to its state).
+function activityOf(t) {
+  const [label] = STATUS[t.status] || [''];
+  let what = '';
+  for (const e of [...(t.events || [])].reverse()) {
+    if (e.type === 'result' && e.report?.headline) what = e.report.headline;
+    else if (e.type === 'approval-request' && t.status === 'awaiting_approval') what = e.request?.purpose || e.request?.command;
+    else if (e.type === 'tool' && toolLabel(e)) what = toolLabel(e);
+    else if (e.type === 'assistant' && !e.superseded && e.content) what = e.content;
+    else if (e.type === 'notice') what = e.content;
+    if (what) break;
+  }
+  return shorten(what, 120) || label;
+}
+
+// The peek of a pinned conversation (read only): its last steps, and what it waits for you to allow.
+const PEEK_STEPS = 5;
+function peekOf(t) {
+  const steps = [];
+  for (const e of [...(t.events || [])].reverse()) {
+    if (steps.length >= PEEK_STEPS) break;
+    if (e.type === 'tool' && toolLabel(e)) {
+      const tone = { running: 'running', awaiting_approval: 'warning', pending: 'warning', queued: 'muted', failed: 'danger', timeout: 'danger', interrupted: 'danger', refused: 'danger' }[e.status] || 'success';
+      steps.push({ tone, icon: { success: 'check', running: 'play', warning: 'clock', muted: 'clock', danger: 'close' }[tone], text: toolLabel(e) });
+    } else if (e.type === 'assistant' && !e.superseded && e.content) steps.push({ tone: '', icon: 'assistant', text: shorten(e.content, 120) });
+    else if (e.type === 'result' && e.report?.headline) steps.push({ tone: e.report.outcome === 'completed' ? 'success' : 'warning', icon: e.report.outcome === 'completed' ? 'status-success' : 'status-warning', text: shorten(e.report.headline, 120) });
+    else if (e.type === 'notice') steps.push({ tone: 'warning', icon: 'status-warning', text: shorten(e.content, 120) });
+    else if (e.type === 'user' || e.type === 'answer') steps.push({ tone: 'muted', icon: 'user', text: shorten(String(e.content).replace(/^用户回答：\n/, ''), 120) });
+  }
+  const waits = t.status === 'awaiting_approval' && t.interaction?.status === 'pending';
+  const r = waits ? (t.events || []).findLast(e => e.type === 'approval-request' && e.request?.id === t.interaction.id)?.request : null;
+  const target = r && (r.command || r.path);
+  return html`
+    <ul class="pin-steps">${steps.reverse().map(s => html`<li data-tone="${s.tone}">${ico(s.icon, 'sm')}<span class="truncate">${s.text}</span></li>`)}</ul>
+    ${target ? html`<pre class="pin-peek-lines" data-tone="warning" translate="no">${shorten(target, 200)}</pre>` : ''}`;
+}
+
 function toolLabel(event) {
   const a = event.args || {};
   switch (event.name) {
@@ -96,7 +135,10 @@ export function createAssistantPage(element, app) {
   let composing = null;       // { hostIds, attachments }: a new conversation being written
   let archivedView = false;   // the sidebar lists archived conversations instead
   let refreshTimer = null;
-  let thinking = null;        // { taskId, events, text }: live preview of the model's reasoning, cleared by the next event
+  const thinking = new Map(); // taskId -> { events, text }: live preview of the model's reasoning, cleared by the next event
+  // Conversations pinned out to small windows (pin.js): taskId -> { handle, root, task, draft, ime }.
+  // Each is a second view of the conversation, drawn by the same code as the page.
+  const pins = new Map();
   let draft = '';
   let imeComposing = false;   // an input method is composing in the message box (see draw)
 
@@ -111,6 +153,12 @@ export function createAssistantPage(element, app) {
       else if (currentId) { currentId = null; task = null; }
       // A wrong password typed for this session must be asked again next time.
       if (task?.status === 'failed' && /认证|登录|authentication/i.test(task.notice || '')) app.forgetCredentials(task.hostIds);
+      for (const [id, p] of pins) {
+        if (!state.tasks.some(t => t.id === id)) { unpinTask(id); continue; }   // deleted
+        if (!p.root) continue;
+        p.task = id === currentId && task ? task : await api.agentTask(id);
+        drawPin(p);
+      }
       draw();
     } catch (error) { fail(error); }
   }
@@ -160,12 +208,13 @@ export function createAssistantPage(element, app) {
     const label = shown?.origin?.kind === 'agent' && waiting ? tr('等 {0}', shown.origin.name) : ownLabel;
     return html`
       <div class="assistant-header">
-        <h2 class="assistant-title truncate" title="${shown?.prompt || ''}">${shown ? shown.title : tr('新对话')}</h2>
+        <h2 class="assistant-title truncate" data-tip="${shown?.prompt || ''}">${shown ? shown.title : tr('新对话')}</h2>
         ${shown ? html`<span class="badge ${tone ? 'badge-' + tone : ''}">${label}</span>` : ''}
-        ${shown?.origin?.kind === 'agent' ? html`<span class="badge badge-outline" title="${tr('{0} 发起的对话：提问、方案、不同意见和风险操作由它回应，你也可以随时接管', shown.origin.name)}">${tr('来自 {0}', shown.origin.name)}</span>` : ''}
+        ${shown?.origin?.kind === 'agent' ? html`<span class="badge badge-outline" data-tip="${tr('{0} 发起的对话：提问、方案、不同意见和风险操作由它回应，你也可以随时接管', shown.origin.name)}">${tr('来自 {0}', shown.origin.name)}</span>` : ''}
         <span class="toolbar-spacer"></span>
         ${shown ? usageMeter(shown) : ''}
-        ${shown ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="task-more" aria-label="${tr('对话操作')}" title="${tr('更多')}">${ico('more', 'sm')}</button>` : ''}
+        ${shown ? html`<button class="btn btn-icon btn-sm btn-ghost assistant-pin" type="button" data-action="pin" aria-pressed="${String(pins.has(shown.id))}" aria-label="${pins.has(shown.id) ? tr('放回主窗口') : tr('钉到小窗')}" data-tip="${pins.has(shown.id) ? tr('放回主窗口') : tr('钉到小窗：始终在最上层，可以边做别的边看')}">${ico('pin', 'sm')}</button>` : ''}
+        ${shown ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="task-more" aria-label="${tr('对话操作')}" data-tip="${tr('更多')}">${ico('more', 'sm')}</button>` : ''}
       </div>`;
   }
 
@@ -202,7 +251,7 @@ export function createAssistantPage(element, app) {
     ];
     return html`
       <details class="usage-meter" data-key="usage" data-tone="${tight ? 'warning' : ''}">
-        <summary title="${tr('这个对话的模型用量')}">${ico('activity', 'sm')}<span class="num">${live ? `${streak}/${max} · ` : ''}${tr('{0} 次 · {1}', count.format(calls), compact.format(tokens))}</span></summary>
+        <summary data-tip="${tr('这个对话的模型用量')}">${ico('activity', 'sm')}<span class="num">${live ? `${streak}/${max} · ` : ''}${tr('{0} 次 · {1}', count.format(calls), compact.format(tokens))}</span></summary>
         <dl class="usage-panel">${rows.map(([k, v]) => html`<dt>${k}</dt><dd translate="no">${v}</dd>`)}</dl>
       </details>`;
   }
@@ -223,16 +272,16 @@ export function createAssistantPage(element, app) {
       <aside class="sessions" aria-label="${tr('对话列表')}">
         <div class="sessions-head">
           ${archivedView
-            ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="archived-close" aria-label="${tr('返回对话列表')}" title="${tr('返回')}">${ico('chevron-left', 'sm')}</button><span class="sessions-title">${tr('已归档')}</span>`
+            ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="archived-close" aria-label="${tr('返回对话列表')}" data-tip="${tr('返回')}">${ico('chevron-left', 'sm')}</button><span class="sessions-title">${tr('已归档')}</span>`
             : html`<span class="sessions-title">${tr('对话')}</span>
-              <button class="btn btn-icon btn-sm" type="button" data-action="new" aria-label="${tr('新对话')}" title="${tr('新对话')}">${ico('plus', 'sm')}</button>`}
+              <button class="btn btn-icon btn-sm" type="button" data-action="new" aria-label="${tr('新对话')}" data-tip="${tr('新对话')}">${ico('plus', 'sm')}</button>`}
         </div>
         <div class="sessions-list">
           ${shown.length ? [...groups].map(([key, list]) => html`
             <div class="sessions-group">
               <p class="sessions-group-title truncate">${key.length > 1 && key !== '*' ? ico('host', 'sm') : ''}<span class="truncate">${groupName(key)}</span></p>
               ${list.map(t => html`
-                <button class="session" type="button" data-task="${t.id}" ${t.id === currentId && !composing ? raw('aria-current="true"') : ''} title="${t.title}">
+                <button class="session" type="button" data-task="${t.id}" ${t.id === currentId && !composing ? raw('aria-current="true"') : ''} data-tip="${t.title}">
                   <span class="session-dot" data-tone="${STATUS[t.status]?.[1] || ''}" aria-hidden="true"></span>
                   <span class="session-title truncate">${t.title}</span>
                   <span class="session-time">${when(t.updatedAt)}</span>
@@ -264,8 +313,8 @@ export function createAssistantPage(element, app) {
   function quickTasksRow() {
     const list = quickList();
     return html`<div class="suggestions" role="group" aria-label="${tr('常用任务')}">${list.map(t => html`
-      <button class="suggestion" type="button" data-quick="${t.id}" title="${t.send ? tr('点一下直接开始') : tr('点一下填入输入框')}：${t.text}">${ico(t.icon, 'sm')}<span>${t.label}</span></button>`)}
-      <button class="suggestion suggestion-manage" type="button" data-action="quick-manage" aria-label="${tr('管理常用任务')}" title="${tr('添加、修改、排序常用任务')}">${ico(list.length ? 'edit' : 'plus', 'sm')}${list.length ? '' : html`<span>${tr('添加常用任务')}</span>`}</button>
+      <button class="suggestion" type="button" data-quick="${t.id}" data-tip="${t.send ? tr('点一下直接开始') : tr('点一下填入输入框')}：${t.text}">${ico(t.icon, 'sm')}<span>${t.label}</span></button>`)}
+      <button class="suggestion suggestion-manage" type="button" data-action="quick-manage" aria-label="${tr('管理常用任务')}" data-tip="${tr('添加、修改、排序常用任务')}">${ico(list.length ? 'edit' : 'plus', 'sm')}${list.length ? '' : html`<span>${tr('添加常用任务')}</span>`}</button>
     </div>`;
   }
 
@@ -283,10 +332,10 @@ export function createAssistantPage(element, app) {
             <textarea id="assistant-input" name="prompt" rows="4" placeholder="${tr('例如：nginx 为什么 502？／用 Docker 部署 nginx，把 80 端口指向 /srv/site…')}" required></textarea>
             <div class="composer-bar">
               <button class="btn btn-sm btn-ghost" type="button" data-action="pick-hosts" aria-haspopup="menu">${ico('host', 'sm')}${composing.hostIds.length ? composing.hostIds.map(app.hostLabel).join('、') : tr('选择主机')}</button>
-              ${composing.attachments.map(a => html`<span class="badge badge-outline">${ico('attach', 'sm')}${a.name}<button class="btn btn-icon btn-sm btn-ghost chip-remove" type="button" data-drop="${a.id}" aria-label="${tr('移除附件 {0}', a.name)}" title="${tr('移除')}">${ico('close', 'sm')}</button></span>`)}
+              ${composing.attachments.map(a => html`<span class="badge badge-outline">${ico('attach', 'sm')}${a.name}<button class="btn btn-icon btn-sm btn-ghost chip-remove" type="button" data-drop="${a.id}" aria-label="${tr('移除附件 {0}', a.name)}" data-tip="${tr('移除')}">${ico('close', 'sm')}</button></span>`)}
               <span class="toolbar-spacer"></span>
               ${channelSwitch()}
-              <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="attach" aria-label="${tr('添加附件')}" title="${tr('添加附件')}">${ico('attach', 'sm')}</button>
+              <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="attach" aria-label="${tr('添加附件')}" data-tip="${tr('添加附件')}">${ico('attach', 'sm')}</button>
               <button class="btn btn-primary btn-sm" type="submit" ${!hosts.length ? raw('disabled') : ''}>${ico('send', 'sm')}${tr('发送')}</button>
             </div>
           </form>
@@ -301,7 +350,7 @@ export function createAssistantPage(element, app) {
     const { channels = [], activeId } = state.settings;
     if (channels.length < 2) return '';
     const active = channels.find(c => c.id === activeId);
-    return html`<button class="btn btn-sm btn-ghost channel-switch" type="button" data-action="pick-channel" aria-haspopup="menu" title="${tr('模型通道：{0}。切换后，之后开始的对话用它', active ? `${active.name}（${active.model}）` : tr('未选择'))}">${ico('assistant', 'sm')}<span class="truncate">${active?.name || tr('选择通道')}</span>${ico('chevron-down', 'sm')}</button>`;
+    return html`<button class="btn btn-sm btn-ghost channel-switch" type="button" data-action="pick-channel" aria-haspopup="menu" data-tip="${tr('模型通道：{0}。切换后，之后开始的对话用它', active ? `${active.name}（${active.model}）` : tr('未选择'))}">${ico('assistant', 'sm')}<span class="truncate">${active?.name || tr('选择通道')}</span>${ico('chevron-down', 'sm')}</button>`;
   }
 
   function pickChannel(button) {
@@ -318,42 +367,66 @@ export function createAssistantPage(element, app) {
   }
 
   function taskView() {
+    // Pinned, the conversation is on its card (one place to work in it): here, where it went.
+    if (pins.has(task.id)) return html`
+      ${header()}
+      <div class="assistant">
+        <div class="pinned-away">
+          <span class="empty-icon">${ico('pin', 'lg')}</span>
+          <p class="pinned-away-text">${tr('这个对话已钉到小窗，在小窗里继续')}</p>
+          <div class="pinned-away-actions">
+            <button class="btn btn-sm" type="button" data-action="pin-show">${tr('显示小窗')}</button>
+            <button class="btn btn-sm" type="button" data-action="pin">${tr('放回这里')}</button>
+          </div>
+        </div>
+      </div>`;
+    return html`
+      ${header()}
+      <div class="assistant">
+        <div class="conversation">
+          <div class="stream" aria-live="polite">${streamBody()}</div>
+          ${composerForm()}
+        </div>
+      </div>`;
+  }
+
+  // The conversation's stream: messages, steps and the cards that wait for the person.
+  function streamBody() {
     const running = task.status === 'running';
     const runningTool = running ? [...task.events].reverse().find(e => e.type === 'tool' && e.status === 'running') : null;
+    return html`
+            ${streamItems(running)}
+            ${running && !runningTool && !task.events.at(-1)?.streaming ? thinkingStep() : ''}
+            ${footprintFold(running)}
+            ${!running && task.status === 'completed' && task.cleanupOffer?.status === 'pending' ? cleanupCard() : ''}
+            ${task.recovery ? recoveryCard() : ''}
+            ${task.notice && !running && task.status !== 'completed' && !task.events.some(e => (e.type === 'notice' && e.content === task.notice) || (e.type === 'result' && e.report?.headline === task.notice)) ? html`<p class="msg-step" data-tone="warning">${ico('status-warning')}${task.notice}</p>` : ''}`;
+  }
+
+  // The box under it. compact (a pinned window): no hosts, no channel, one line to start with.
+  function composerForm({ compact = false } = {}) {
+    const running = task.status === 'running';
     const placeholder = running ? tr('补充要求，例如 不要重启数据库…（立即生效）')
       : task.status === 'awaiting_input' ? tr('也可以直接写回答…')
       : task.status === 'awaiting_approval' ? tr('也可以直接说怎么做…')
       : task.status === 'plan_ready' ? tr('想改方案就直接说…')
       : tr('继续对话…');
     return html`
-      ${header()}
-      <div class="assistant">
-        <div class="conversation">
-          <div class="stream" aria-live="polite">
-            ${streamItems(running)}
-            ${running && !runningTool && !task.events.at(-1)?.streaming ? thinkingStep() : ''}
-            ${footprintFold(running)}
-            ${!running && task.status === 'completed' && task.cleanupOffer?.status === 'pending' ? cleanupCard() : ''}
-            ${task.recovery ? recoveryCard() : ''}
-            ${task.notice && !running && task.status !== 'completed' && !task.events.some(e => (e.type === 'notice' && e.content === task.notice) || (e.type === 'result' && e.report?.headline === task.notice)) ? html`<p class="msg-step" data-tone="warning">${ico('status-warning')}${task.notice}</p>` : ''}
-          </div>
           <form class="composer" data-form="${running ? 'followup' : 'resume'}">
             <label class="visually-hidden" for="assistant-input">${tr('给助手的消息')}</label>
-            <textarea id="assistant-input" name="message" rows="2" placeholder="${placeholder}"></textarea>
+            <textarea id="assistant-input" name="message" rows="${compact ? 1 : 2}" placeholder="${placeholder}"></textarea>
             <div class="composer-bar">
-              ${task.hostIds.map(id => html`<span class="badge badge-outline">${ico('host', 'sm')}${app.hostLabel(id)}</span>`)}
-              ${(task.pendingHostIds || []).map(id => html`<span class="badge badge-outline" title="${tr('下一轮开始时加入')}">${ico('clock', 'sm')}${app.hostLabel(id)}</span>`)}
-              <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="add-hosts" aria-label="${tr('给这个对话加主机')}" title="${tr('加主机')}">${ico('plus', 'sm')}</button>
+              ${compact ? '' : html`${task.hostIds.map(id => html`<span class="badge badge-outline">${ico('host', 'sm')}${app.hostLabel(id)}</span>`)}
+              ${(task.pendingHostIds || []).map(id => html`<span class="badge badge-outline" data-tip="${tr('下一轮开始时加入')}">${ico('clock', 'sm')}${app.hostLabel(id)}</span>`)}
+              <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="add-hosts" aria-label="${tr('给这个对话加主机')}" data-tip="${tr('加主机')}">${ico('plus', 'sm')}</button>`}
               <span class="toolbar-spacer"></span>
-              ${channelSwitch()}
+              ${compact ? '' : channelSwitch()}
               ${running
                 ? html`<button class="btn btn-sm" type="button" data-action="pause">${ico('stop', 'sm')}${tr('暂停')}</button>
                        <button class="btn btn-primary btn-sm" type="submit">${ico('send', 'sm')}${tr('补充')}</button>`
                 : html`<button class="btn btn-primary btn-sm" type="submit">${ico('send', 'sm')}${task.status === 'paused' ? tr('继续') : tr('发送')}</button>`}
             </div>
-          </form>
-        </div>
-      </div>`;
+          </form>`;
   }
 
   // Messages and cards in order; consecutive commands form one block. A finished block of more
@@ -425,7 +498,7 @@ export function createAssistantPage(element, app) {
             ${ico('chevron-right', 'sm')}
           </summary>
           <div class="console-detail">
-            ${command ? html`<div class="console-command"><span>$</span><code translate="no">${command}</code><button class="btn btn-icon btn-sm btn-ghost" type="button" data-copy="${command}" aria-label="${tr('复制命令')}" title="${tr('复制命令')}">${ico('copy', 'sm')}</button></div>` : ''}
+            ${command ? html`<div class="console-command"><span>$</span><code translate="no">${command}</code><button class="btn btn-icon btn-sm btn-ghost" type="button" data-copy="${command}" aria-label="${tr('复制命令')}" data-tip="${tr('复制命令')}">${ico('copy', 'sm')}</button></div>` : ''}
             ${output ? html`<pre class="output" translate="no">${output}</pre>` : ''}
           </div>
         </details>
@@ -479,7 +552,7 @@ export function createAssistantPage(element, app) {
           ${p.questions.length ? html`<p class="field-error">${ico('question', 'sm')}${tr('还有 {0} 个问题待明确，回答后助手会更新方案。', p.questions.length)}</p>` : ''}
         </div>
         <footer class="decision-footer">
-          <span class="hint" title="${tr('改过的文件都可以撤销')}">${tr('确认后助手会自己做完，危险操作仍会先问你')}</span>
+          <span class="hint" data-tip="${tr('改过的文件都可以撤销')}">${tr('确认后助手会自己做完，危险操作仍会先问你')}</span>
           <button class="btn" type="button" data-action="revise">${tr('修改方案')}</button>
           <button class="btn btn-primary" type="button" data-action="execute" data-revision="${p.revision}" ${p.questions.length ? raw('disabled') : ''}>${ico('play', 'sm')}${tr('执行方案')}</button>
         </footer>
@@ -502,7 +575,7 @@ export function createAssistantPage(element, app) {
       <article class="decision" data-kind="approval">
         <header class="decision-header">${ico('status-warning', 'sm')}<span class="decision-kind">${task.origin?.kind === 'agent' ? tr('等 {0} 决定', task.origin.name) : tr('需要你确认')}</span><h3 class="decision-title">${r.purpose || r.reason}</h3></header>
         <div class="decision-body">
-          <p class="approval-target">${ico('host', 'sm')}${app.hostLabel(r.hostId)}${r.purpose ? html`<span class="badge badge-warning" title="${tr('由命令内容判定')}">${r.reason}</span>` : ''}<span class="text-muted">${r.command ? tr('将执行') : tr('将改写')}</span></p>
+          <p class="approval-target">${ico('host', 'sm')}${app.hostLabel(r.hostId)}${r.purpose ? html`<span class="badge badge-warning" data-tip="${tr('由命令内容判定')}">${r.reason}</span>` : ''}<span class="text-muted">${r.command ? tr('将执行') : tr('将改写')}</span></p>
           ${fold ? html`<details class="disclosure approval-command"><summary>${tr('查看命令（{0} 行）', lines)}</summary>${code}</details>` : code}
         </div>
         <footer class="decision-footer">
@@ -542,7 +615,7 @@ export function createAssistantPage(element, app) {
         <header class="decision-header">${ico(done ? 'status-success' : 'status-warning', 'sm')}<span class="decision-kind">${tr('结果')}</span><h3 class="decision-title">${r.headline}</h3><span class="badge ${done ? 'badge-success' : 'badge-warning'}">${done ? tr('已完成') : tr('需要补充')}</span></header>
         <div class="decision-body">
           ${r.checks.length ? html`<ul class="checks">${r.checks.map(c => html`<li ${c.status !== 'passed' ? raw(`data-state="fail"`) : ''}>${ico(c.status === 'passed' ? 'check' : c.status === 'failed' ? 'close' : 'question')}<span>${c.label}</span></li>`)}</ul>` : ''}
-          ${r.artifacts?.map(a => html`<div class="deliverable">${ico('link', 'sm')}<span class="deliverable-label">${a.label}</span><span class="mono truncate" translate="no">${a.value}</span><button class="btn btn-icon btn-sm btn-ghost" type="button" data-copy="${a.value}" aria-label="${tr('复制 {0}', a.label)}" title="${tr('复制')}">${ico('copy', 'sm')}</button></div>`)}
+          ${r.artifacts?.map(a => html`<div class="deliverable">${ico('link', 'sm')}<span class="deliverable-label">${a.label}</span><span class="mono truncate" translate="no">${a.value}</span><button class="btn btn-icon btn-sm btn-ghost" type="button" data-copy="${a.value}" aria-label="${tr('复制 {0}', a.label)}" data-tip="${tr('复制')}">${ico('copy', 'sm')}</button></div>`)}
           <details class="disclosure"><summary>${tr('完整报告')}</summary>${prose(r.summary)}</details>
         </div>
       </article>`;
@@ -578,7 +651,7 @@ export function createAssistantPage(element, app) {
         <div class="footprint-body">
           ${records.map(([hostId, record]) => footprintHost(hostId, record, records.length > 1))}
           <p class="footprint-note">${latest ? tr('统计于 {0} · ', when(latest)) : ''}${tr('Opsyn 对比第一次改动前后得出；对不上这个对话命令的改动另列，不算它留下的')}</p>
-          ${scanned && !running && parts.length && task.cleanupOffer?.status !== 'pending' ? html`<div class="footprint-actions"><button class="btn btn-sm" type="button" data-action="cleanup" title="${tr('助手按这份记录删掉临时的东西，保留你要的结果')}">${ico('trash', 'sm')}${tr('让助手清理')}</button></div>` : ''}
+          ${scanned && !running && parts.length && task.cleanupOffer?.status !== 'pending' ? html`<div class="footprint-actions"><button class="btn btn-sm" type="button" data-action="cleanup" data-tip="${tr('助手按这份记录删掉临时的东西，保留你要的结果')}">${ico('trash', 'sm')}${tr('让助手清理')}</button></div>` : ''}
         </div>
       </details>`;
   }
@@ -690,23 +763,24 @@ export function createAssistantPage(element, app) {
     } catch (error) { fail(error); }
   }
 
-  async function send(form) {
+  // t: the conversation the form is in (the page's, or a pinned one). True once sent.
+  async function send(form, t) {
     const text = form.message.value.trim();
     try {
       if (form.dataset.form === 'followup') {
-        if (!text) return;
-        await api.agentFollowup({ id: task.id, message: text });
+        if (!text) return false;
+        await api.agentFollowup({ id: t.id, message: text });
       } else {
-        const credentials = await secrets(task.hostIds);
-        if (!credentials) return;
-        await api.agentResume({ id: task.id, message: text, credentials });
+        const credentials = await secrets(t.hostIds);
+        if (!credentials) return false;
+        await api.agentResume({ id: t.id, message: text, credentials });
       }
-      draft = '';
       scheduleRefresh();
-    } catch (error) { fail(error); }
+      return true;
+    } catch (error) { fail(error); return false; }
   }
 
-  async function answer(form) {
+  async function answer(form, task) {
     const request = task.interaction;
     const answers = request.questions.map(q => {
       const choice = form.querySelector(`input[name="q-${q.id}"]:checked`);
@@ -774,7 +848,7 @@ export function createAssistantPage(element, app) {
         <div class="field">
           <span class="field-label" id="q-icon-label">${tr('图标')}</span>
           <div class="chips" role="radiogroup" aria-labelledby="q-icon-label" id="q-icon">${QUICK_TASK_ICONS.map(name => html`
-            <button class="chip chip-icon" type="button" role="radio" data-icon="${name}" aria-checked="${v.icon === name}" aria-label="${ICON_NAMES[name] || name}" title="${ICON_NAMES[name] || name}">${ico(name, 'sm')}</button>`)}</div>
+            <button class="chip chip-icon" type="button" role="radio" data-icon="${name}" aria-checked="${v.icon === name}" aria-label="${ICON_NAMES[name] || name}" data-tip="${ICON_NAMES[name] || name}">${ico(name, 'sm')}</button>`)}</div>
           <input type="hidden" name="icon" value="${v.icon}">
         </div>
         <label class="check"><input type="checkbox" name="send" ${v.send ? raw('checked') : ''}><span>${tr('点一下直接开始')}</span></label>
@@ -819,12 +893,12 @@ export function createAssistantPage(element, app) {
       render($('#q-list', element), html`${list.length ? html`<ul class="list quick-list">${list.map((t, i) => html`
         <li class="row" data-id="${t.id}">
           <span class="quick-icon">${ico(t.icon, 'sm')}</span>
-          <span class="row-main"><span class="row-title">${t.label}</span><span class="row-meta truncate" title="${t.text}">${t.send ? tr('直接开始') : tr('填入输入框')} · ${t.text}</span></span>
+          <span class="row-main"><span class="row-title">${t.label}</span><span class="row-meta truncate" data-tip="${t.text}">${t.send ? tr('直接开始') : tr('填入输入框')} · ${t.text}</span></span>
           <span class="quick-actions">
-            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="edit" data-id="${t.id}" aria-label="${tr('修改 {0}', t.label)}" title="${tr('修改')}">${ico('edit', 'sm')}</button>
-            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="up" data-id="${t.id}" aria-label="${tr('往前移 {0}', t.label)}" title="${tr('往前移')}" ${i === 0 ? raw('disabled') : ''}>${ico('chevron-up', 'sm')}</button>
-            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="down" data-id="${t.id}" aria-label="${tr('往后移 {0}', t.label)}" title="${tr('往后移')}" ${i === list.length - 1 ? raw('disabled') : ''}>${ico('chevron-down', 'sm')}</button>
-            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="remove" data-id="${t.id}" aria-label="${tr('删除 {0}', t.label)}" title="${tr('删除')}">${ico('trash', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="edit" data-id="${t.id}" aria-label="${tr('修改 {0}', t.label)}" data-tip="${tr('修改')}">${ico('edit', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="up" data-id="${t.id}" aria-label="${tr('往前移 {0}', t.label)}" data-tip="${tr('往前移')}" ${i === 0 ? raw('disabled') : ''}>${ico('chevron-up', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="down" data-id="${t.id}" aria-label="${tr('往后移 {0}', t.label)}" data-tip="${tr('往后移')}" ${i === list.length - 1 ? raw('disabled') : ''}>${ico('chevron-down', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-q="remove" data-id="${t.id}" aria-label="${tr('删除 {0}', t.label)}" data-tip="${tr('删除')}">${ico('trash', 'sm')}</button>
           </span>
         </li>`)}</ul>` : html`<p class="text-muted">${tr('还没有常用任务。')}</p>`}
         <div class="quick-manage-bar">
@@ -950,8 +1024,8 @@ export function createAssistantPage(element, app) {
     event.preventDefault();
     const form = event.target;
     if (form.dataset.form === 'start') start(form);
-    else if (form.dataset.form === 'answer') answer(form);
-    else send(form);
+    else if (form.dataset.form === 'answer') answer(form, task);
+    else send(form, task).then(sent => { if (sent) draft = ''; });
   });
   on(root, 'click', '[data-task]', (_e, button) => openTask(button.dataset.task));
   root.addEventListener('contextmenu', event => {
@@ -962,6 +1036,7 @@ export function createAssistantPage(element, app) {
     contextMenu(event, [
       { label: tr('打开'), icon: 'assistant', run: () => openTask(id) },
       { label: tr('在新对话里继续这台主机'), icon: 'plus', run: () => newConversation(summary?.hostIds || []) },
+      pinItem(id),
       'separator',
       ...(state.runningIds?.includes(id) ? [] : [summary?.archived
         ? { label: tr('移回对话列表'), icon: 'undo', run: () => archiveTask(id, false) }
@@ -1008,6 +1083,27 @@ export function createAssistantPage(element, app) {
       return;
     }
     if (!task) return;
+    if (action === 'pin') return pins.has(task.id) ? unpinTask(task.id) : pinTask(task.id);
+    if (action === 'pin-show') return pins.get(task.id)?.handle?.focus();
+    if (action === 'task-more') {
+      return menu(button, [
+        { label: tr('在新对话里继续这台主机'), icon: 'plus', run: () => newConversation() },
+        { label: tr('复制第一句话'), icon: 'copy', run: () => api.writeClipboard(task.prompt).then(() => toast(tr('已复制'))).catch(fail) },
+        { label: tr('加主机…'), icon: 'host', run: addHosts },
+        pinItem(task.id),
+        'separator',
+        ...(task.status === 'running' ? [] : [task.archived
+          ? { label: tr('移回对话列表'), icon: 'undo', run: () => archiveTask(task.id, false) }
+          : { label: tr('归档'), icon: 'folder', run: () => archiveTask(task.id, true) }]),
+        { label: tr('删除对话…'), icon: 'trash', danger: true, run: () => removeTask(task.id) },
+      ]);
+    }
+    return act(action, button, task, root);
+  });
+
+  // What the buttons in a conversation do. task: the conversation they are in (the page's or a
+  // pinned one); scope: where its box is.
+  async function act(action, button, task, scope) {
     try {
       if (action === 'pause') { await api.agentPause(task.id); return scheduleRefresh(); }
       if (action === 'allow' || action === 'deny') {
@@ -1024,7 +1120,7 @@ export function createAssistantPage(element, app) {
         await api.agentExecutePlan({ id: task.id, revision: Number(button.dataset.revision), credentials });
         return scheduleRefresh();
       }
-      if (action === 'revise') { const input = $('#assistant-input', root); input.focus(); return; }
+      if (action === 'revise') { $('#assistant-input', scope)?.focus(); return; }
       if (action === 'keep') { await api.agentRecover({ id: task.id, action: 'keep' }); return scheduleRefresh(); }
       if (action === 'continue') {
         const credentials = await secrets(task.hostIds);
@@ -1036,6 +1132,7 @@ export function createAssistantPage(element, app) {
       if (action === 'cleanup-accept') return cleanupTask(task.cleanupOffer?.id);
       if (action === 'cleanup-keep') { await api.agentDeclineCleanup({ id: task.id, requestId: task.cleanupOffer?.id }); return scheduleRefresh(); }
       if (action === 'undo') {
+        if (scope !== root) api.showWindow();   // the question is asked in the main window
         if (!(await confirm({ icon: 'undo', title: tr('撤销本任务的文件改动？'), text: tr('被修改过的文件会恢复成任务开始前的内容；如果文件在任务之后又被改过，会跳过它并告诉你。'), action: tr('撤销改动'), tone: 'primary' }))) return;
         const credentials = await secrets(task.hostIds);
         if (!credentials) return;
@@ -1043,26 +1140,15 @@ export function createAssistantPage(element, app) {
         toast(result.failed ? tr('已撤销 {0} 项，{1} 项未能撤销', result.restored, result.failed) : tr('已撤销 {0} 项', result.restored), { tone: result.failed ? 'warning' : 'success' });
         return scheduleRefresh();
       }
-      if (action === 'task-more') {
-        return menu(button, [
-          { label: tr('在新对话里继续这台主机'), icon: 'plus', run: () => newConversation() },
-          { label: tr('复制第一句话'), icon: 'copy', run: () => api.writeClipboard(task.prompt).then(() => toast(tr('已复制'))).catch(fail) },
-          { label: tr('加主机…'), icon: 'host', run: addHosts },
-          'separator',
-          ...(task.status === 'running' ? [] : [task.archived
-            ? { label: tr('移回对话列表'), icon: 'undo', run: () => archiveTask(task.id, false) }
-            : { label: tr('归档'), icon: 'folder', run: () => archiveTask(task.id, true) }]),
-          { label: tr('删除对话…'), icon: 'trash', danger: true, run: () => removeTask(task.id) },
-        ]);
-      }
     } catch (error) { fail(error); scheduleRefresh(); }
-  });
+  }
 
-  app.on('agent', event => { if (!event.taskId || event.taskId === currentId) scheduleRefresh(); else if (!element.hidden) scheduleRefresh(); });
+  app.on('agent', event => { if (!event.taskId || event.taskId === currentId || pins.has(event.taskId) || !element.hidden) scheduleRefresh(); });
   // "思考中… 12 秒" with the latest line of the model's reasoning, updated in place.
   function thinkingStep() {
     const since = Date.parse(task.events.at(-1)?.at || '') || Date.now();
-    const preview = thinking?.taskId === task.id && thinking.events === task.events.length ? thinking.text : '';
+    const live = thinking.get(task.id);
+    const preview = live?.events === task.events.length ? live.text : '';
     return html`<div class="msg-step thinking-step" data-thinking data-since="${since}" data-long="${long(since)}">
       <span class="glyph-spinner" aria-hidden="true"></span><span><span class="shimmer">${tr('思考中…')}</span><span class="text-muted" data-elapsed>${elapsed(since)}</span></span>
       <span class="thinking-preview text-muted truncate" data-thinking-preview>${preview}</span>
@@ -1073,29 +1159,129 @@ export function createAssistantPage(element, app) {
   const long = since => (longWait(since) ? 'true' : 'false');   // html`` writes a bare false as nothing
   const elapsed = since => { const s = Math.floor((Date.now() - since) / 1000); return s >= 3 ? tr(' {0} 秒', s) : ''; };
   setInterval(() => {
-    const step = $('[data-thinking]', root);
-    if (step) $('[data-elapsed]', step).textContent = elapsed(Number(step.dataset.since));
-    for (const waiting of root.querySelectorAll('[data-long="false"]')) if (longWait(Number(waiting.dataset.since))) waiting.dataset.long = 'true';
+    for (const scope of [root, ...[...pins.values()].map(p => p.root).filter(Boolean)]) {
+      const step = $('[data-thinking]', scope);
+      if (step) $('[data-elapsed]', step).textContent = elapsed(Number(step.dataset.since));
+      for (const waiting of scope.querySelectorAll('[data-long="false"]')) if (longWait(Number(waiting.dataset.since))) waiting.dataset.long = 'true';
+    }
   }, 1000);
   app.on('agent-thinking', event => {
-    if (event.taskId !== currentId || !task) return;
-    thinking = { taskId: task.id, events: task.events.length, text: event.preview };
-    const target = $('[data-thinking-preview]', root);
-    if (target) target.textContent = event.preview;
+    const shown = event.taskId === currentId ? task : pins.get(event.taskId)?.task;
+    if (!shown) return;
+    thinking.set(shown.id, { events: shown.events.length, text: event.preview });
+    for (const scope of views(event.taskId)) {
+      const target = $('[data-thinking-preview]', scope);
+      if (target) target.textContent = event.preview;
+    }
   });
 
+  // Where a conversation is on screen: the page (when it is the open one) and its pinned window.
+  const views = id => [...(id === currentId ? [root] : []), ...(pins.get(id)?.root ? [pins.get(id).root] : [])];
   app.on('agent-delta', event => {
-    if (event.taskId !== currentId) return;
-    const target = $(`[data-event="${event.eventId}"]`, root);
-    if (!target) return scheduleRefresh();
-    // Append streamed text to the last paragraph without re-rendering the page.
-    const caret = $('.caret', target);
-    const paragraph = target.querySelector('p:last-of-type') || target.appendChild(document.createElement('p'));
-    paragraph.append(document.createTextNode(event.text));
-    if (caret) paragraph.append(caret);
-    const stream = $('.stream', root);
-    if (stream && stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120) stream.scrollTop = stream.scrollHeight;
+    for (const scope of views(event.taskId)) {
+      const target = $(`[data-event="${event.eventId}"]`, scope);
+      if (!target) { scheduleRefresh(); continue; }
+      // Append streamed text to the last paragraph without re-rendering the page.
+      const caret = $('.caret', target);
+      const paragraph = target.querySelector('p:last-of-type') || target.appendChild(target.ownerDocument.createElement('p'));
+      paragraph.append(target.ownerDocument.createTextNode(event.text));
+      if (caret) paragraph.append(caret);
+      const stream = $('.stream', scope);
+      if (stream && stream.scrollHeight - stream.scrollTop - stream.clientHeight < 120) stream.scrollTop = stream.scrollHeight;
+    }
   });
+
+  // ---- pinned out to a small window (pin.js) ------------------------------------------------
+  // The page's drawing works on `task`; a pinned view is drawn with its own conversation in its
+  // place (synchronously, so nothing else sees the swap).
+  function withTask(t, draw) {
+    const saved = task;
+    task = t;
+    try { return draw(); } finally { task = saved; }
+  }
+  const pinItem = id => (pins.has(id)
+    ? { label: tr('放回主窗口'), icon: 'pin', run: () => unpinTask(id) }
+    : { label: tr('钉到小窗'), icon: 'pin', run: () => pinTask(id) });
+
+  async function pinTask(id) {
+    const existing = pins.get(id);
+    if (existing) return existing.handle?.focus();
+    const p = { id, handle: null, root: null, task: null, draft: '', ime: false };
+    pins.set(id, p);
+    draw();
+    try {
+      p.task = id === currentId && task ? task : await api.agentTask(id);
+      p.handle = await openPin({
+        app, kind: 'a', key: id, onBack: () => unpinTask(id),
+        onOpen: () => $('#assistant-input', p.root)?.focus(),
+      });
+    } catch (error) { pins.delete(id); draw(); return fail(error); }
+    if (pins.get(id) !== p) return p.handle.close();   // put back while it opened
+    p.root = p.handle.body;
+    p.root.classList.add('pin-conversation');
+    listen(p);
+    drawPin(p);
+    p.handle.focus();
+    $('#assistant-input', p.root)?.focus();
+  }
+
+  function unpinTask(id) {
+    const p = pins.get(id);
+    if (!p) return;
+    pins.delete(id);
+    p.handle?.close();
+    draw();
+  }
+
+  function drawPin(p) {
+    if (!p.root || !p.task) return;
+    const doc = p.root.ownerDocument;
+    const before = $('#assistant-input', p.root);
+    const keepFocus = before && doc.activeElement === before;
+    const caret = keepFocus ? [before.selectionStart, before.selectionEnd] : null;
+    render(p.root, withTask(p.task, () => html`
+      <div class="conversation">
+        <div class="stream" aria-live="polite">${streamBody()}</div>
+        ${composerForm({ compact: true })}
+      </div>`));
+    const stream = $('.stream', p.root);
+    if (stream) stream.scrollTop = stream.scrollHeight;
+    const input = $('#assistant-input', p.root);
+    if (input && !p.ime) {
+      if (input.value !== p.draft) input.value = p.draft;
+      if (keepFocus && doc.activeElement !== input) { input.focus(); input.setSelectionRange(caret[0], caret[1]); }
+    }
+    const t = p.task;
+    const [label, tone] = STATUS[t.status] || ['', ''];
+    // Waiting for the person here (not for an agent that sent the work): the card says so.
+    const waiting = ['awaiting_approval', 'awaiting_input', 'plan_ready', 'awaiting_reply', 'needs_input'].includes(t.status) && t.origin?.kind !== 'agent';
+    const state = t.status === 'running' ? 'running' : tone === 'success' ? 'success' : tone === 'danger' ? 'failed' : waiting ? 'connecting' : 'disconnected';
+    p.handle.set({ name: t.title, state, label, attention: waiting, activity: activityOf(t), busy: t.status === 'running', more: peekOf(t) });
+  }
+
+  // The pinned window's own events, the same as the page's for a conversation.
+  function listen(p) {
+    const box = event => event.target.id === 'assistant-input';
+    p.root.addEventListener('input', event => { if (box(event)) p.draft = event.target.value; });
+    p.root.addEventListener('compositionstart', event => { if (box(event)) p.ime = true; });
+    p.root.addEventListener('compositionend', event => { if (box(event)) { p.ime = false; p.draft = event.target.value; } });
+    p.root.addEventListener('keydown', event => {
+      if (box(event) && event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        event.target.form.requestSubmit();
+      }
+    });
+    p.root.addEventListener('submit', event => {
+      event.preventDefault();
+      const form = event.target;
+      if (form.dataset.form === 'answer') answer(form, p.task);
+      else send(form, p.task).then(sent => { if (sent) { p.draft = ''; drawPin(p); } });
+    });
+    on(p.root, 'click', '[data-copy]', (_e, button) => api.writeClipboard(button.dataset.copy).then(() => copied(button)).catch(fail));
+    on(p.root, 'click', '[data-action]', (_e, button) => act(button.dataset.action, button, p.task, p.root));
+  }
+  // The page going (reload): its pinned windows have nothing left to show.
+  window.addEventListener('beforeunload', () => { for (const p of pins.values()) p.handle?.close(); });
 
   refresh();
   return {
