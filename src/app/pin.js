@@ -185,10 +185,11 @@ export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen, 
     win, body,
     // state: a .status state; label: what it says (defaults for a connection's states);
     // attention: it waits for the person (the card is marked, so it is seen from across the screen).
-    // activity: one line of where it is (the strip shows it); busy: work is going on now.
-    set({ name, state, label, attention = false, activity: line, busy }) {
+    // activity: one line of where it is (the strip shows it); busy: work is going on now. Each call
+    // gives the whole state: left out, busy is off (kept, a finished task's bar ran on for good).
+    set({ name, state, label, attention = false, activity: line, busy = false }) {
       if (line !== undefined && activity.textContent !== line) activity.textContent = line;
-      if (busy !== undefined) card.dataset.busy = String(!!busy);
+      card.dataset.busy = String(!!busy);
       if (title.textContent !== name) { title.textContent = name; doc.title = name; }
       status.dataset.state = state;
       status.dataset.tip = status.ariaLabel = stateWord.textContent = label ?? tr(STATE_LABEL[state] || '');

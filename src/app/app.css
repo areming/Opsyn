@@ -875,11 +875,10 @@ div.setting { cursor: default; }
 .session:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .session-title { flex: 1; min-width: 0; }
 .session-time { flex: none; color: var(--muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
-.session-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--line-strong); }
-.session-dot[data-tone="success"] { background: var(--accent); }
-.session-dot[data-tone="warning"] { background: var(--warning); }
-.session-dot[data-tone="accent"] { background: var(--accent); }
-.session-dot[data-tone="danger"] { background: var(--danger); }
+/* Only what is running (breathing) and what failed (grey) are marked, so a running one is easy to find
+   in a long list; the slot stays so titles line up. The status is still read out (hidden label). */
+.session-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: transparent; }
+.session-dot[data-tone="danger"] { background: var(--muted); }
 .session-dot[data-tone="running"] { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: pulse 1.6s var(--ease-out) infinite; }
 
 /* Commands inside the conversation: quiet lines between the prose, as a chat client shows its tool
