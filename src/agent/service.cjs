@@ -95,7 +95,7 @@ function meter(task, { result, model, ms, kind = 'round', failed = false }) {
 }
 
 class AgentService {
-  constructor({ directory, vault, hosts, verify, notify = () => {}, complete = model.complete, probe = model.probe, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY }) {
+  constructor({ directory, vault, hosts, verify, notify = () => {}, complete = model.complete, probe = model.probe, listModels = model.listModels, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY }) {
     this.syncWaitSeconds = syncWaitSeconds;
     this.modelRetry = modelRetry;
     this.store = new TaskStore(directory, vault);
@@ -105,6 +105,7 @@ class AgentService {
     this.notify = notify;
     this.complete = complete;
     this.probe = probe;
+    this.listModels = listModels;
     this.remoteFactory = remoteFactory;
     this.web = web;
     this.runs = new Map();    // task id -> run: several conversations can run at once
@@ -174,6 +175,21 @@ class AgentService {
       throw new Error(tr('地址、密钥和模型都正常，但接口不接受助手使用的请求（流式输出、工具调用）：{0}', error.message));
     }
     return { ok: true, toolCalling: !!result.message.tool_calls?.some(call => call.function.name === 'connection_check') };
+  }
+
+  // Model names the API offers, as suggestions while a channel is filled in; nothing when it can't
+  // say (the name is typed by hand then). A saved key goes only to the address it was saved for.
+  async models({ baseUrl, apiKey, id } = {}) {
+    const base = String(baseUrl || '').trim().replace(/\/+$/, '');
+    let url;
+    try { url = new URL(base); } catch { return []; }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return [];
+    let key = typeof apiKey === 'string' ? apiKey.trim() : '';
+    if (!key && id) {
+      const channel = this.store.config.channels.find(c => c.id === id);
+      if (channel?.baseUrl === base) { try { key = this.store.key(channel.id); } catch { key = ''; } }
+    }
+    try { return await this.listModels({ baseUrl: base, apiKey: key, signal: AbortSignal.timeout(10000) }); } catch { return []; }
   }
 
   // context: extra material for the model only (e.g. the terminal screen); redacted at launch,

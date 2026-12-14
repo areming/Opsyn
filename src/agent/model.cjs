@@ -225,4 +225,42 @@ function probe({ baseUrl, model, apiKey, signal }) {
   });
 }
 
-module.exports = { complete, probe, ModelError, sseParser, accumulator, finalize };
+// The models the API offers (GET …/models), as suggestions for the model name. Only id is relied on;
+// supported_parameters (OpenRouter and others) says, where present, whether tools work: the
+// assistant needs them. Anything unexpected is no list, and the name is typed by hand.
+function listModels({ baseUrl, apiKey, signal }) {
+  const url = new URL(endpoint(baseUrl).replace(/\/chat\/completions$/, '') + '/models');
+  return new Promise((resolve, reject) => {
+    const req = (url.protocol === 'https:' ? https : http).request(url, {
+      method: 'GET',
+      headers: { Accept: 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) },
+      signal,
+    }, response => {
+      const status = response.statusCode;
+      if (status < 200 || status >= 300) { response.resume(); return reject(new ModelError(tr('模型接口返回 HTTP {0}{1}', status, ''), { status })); }
+      let text = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => { if ((text += chunk).length > 16 * 1024 * 1024) req.destroy(new ModelError(tr('模型响应过大'))); });
+      response.on('end', () => {
+        let json;
+        try { json = JSON.parse(text); } catch { return reject(new ModelError(tr('模型接口未返回有效数据'))); }
+        const list = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : null;
+        if (!list) return reject(new ModelError(tr('模型接口未返回有效数据')));
+        const seen = new Set(), models = [];
+        for (const item of list) {
+          const id = typeof item === 'string' ? item : item?.id;
+          if (typeof id !== 'string' || !id.trim() || id.length > 200 || seen.has(id)) continue;
+          seen.add(id);
+          const params = item?.supported_parameters;
+          models.push({ id, ...(Array.isArray(params) ? { tools: params.includes('tools') } : {}) });
+          if (models.length >= 5000) break;
+        }
+        resolve(models);
+      });
+    });
+    req.on('error', error => reject(error instanceof ModelError ? error : networkError(error, url)));
+    req.end();
+  });
+}
+
+module.exports = { complete, probe, listModels, ModelError, sseParser, accumulator, finalize };

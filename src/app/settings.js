@@ -142,7 +142,7 @@ export function createSettingsPage(element, app) {
         </div>
         <div class="field">
           <label class="field-label" for="m-model">${tr('模型名称')}</label>
-          <input class="input mono" id="m-model" name="model" value="${channel?.model || ''}" placeholder="${tr('例如 deepseek-chat…')}" required spellcheck="false">
+          <input class="input mono" id="m-model" name="model" value="${channel?.model || ''}" placeholder="${tr('例如 deepseek-chat…')}" required spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="m-model-list" aria-expanded="false">
         </div>
         <div class="field">
           <label class="field-label" for="m-key" data-tip="${tr('用系统加密保存在本机；更换接口地址后需要重新填写')}">${tr('API 密钥')}<span class="optional">${channel?.keyBroken ? '' : channel?.hasKey ? tr('已保存，留空则不变') : tr('本机接口可以不填')}</span></label>
@@ -349,7 +349,105 @@ export function createSettingsPage(element, app) {
     } catch (error) { fail(error); }
     draw();
   });
-  on(element, 'click', '[data-preset]', (_e, button) => { $('#m-base', element).value = button.dataset.preset; showPlain(); $('#m-model', element).focus(); });
+  on(element, 'click', '[data-preset]', (_e, button) => { $('#m-base', element).value = button.dataset.preset; showPlain(); loadModels(); $('#m-model', element).focus(); });
+
+  // ---- model names offered by the API (agent.models: GET …/models) ---------------------------------
+  // Suggestions under the name field, filtered as it is typed: every word typed must appear in the
+  // name (so "free" finds OpenRouter's :free ones). Ones known not to call tools come last, marked.
+  // Only one offered (a self-hosted model, usually) and nothing typed yet: it is filled in. No list
+  // (the API doesn't offer one, or a wrong key): the name is typed by hand, nothing is said.
+  const modelLists = new Map();   // address -> the names it offered (only lists that came back)
+  const SHOWN = 60;
+  let suggest = null, suggestActive = -1, suggestShown = [];
+  const baseOf = () => ($('#m-base', element)?.value || '').trim().replace(/\/+$/, '');
+  function loadModels() {
+    const base = baseOf();
+    if (!/^https?:\/\/./i.test(base)) return Promise.resolve([]);
+    if (modelLists.has(base)) return Promise.resolve(modelLists.get(base));
+    const apiKey = ($('#m-key', element)?.value || '').trim();
+    return api.agentModels({ baseUrl: base, apiKey, id: editing && editing !== 'new' ? editing : undefined }).catch(() => []).then(list => {
+      if (list.length) modelLists.set(base, list);
+      const box = $('#m-model', element);
+      if (list.length === 1 && box && !box.value.trim() && baseOf() === base) box.value = list[0].id;
+      return list;
+    });
+  }
+  function closeSuggest() {
+    suggest?.remove(); suggest = null; suggestActive = -1; suggestShown = [];
+    const box = $('#m-model', element);
+    box?.setAttribute('aria-expanded', 'false'); box?.removeAttribute('aria-activedescendant');
+  }
+  async function showSuggest() {
+    const box = $('#m-model', element);
+    if (!box) return closeSuggest();
+    const list = await loadModels();
+    if (document.activeElement !== box) return;
+    const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const matched = list.filter(m => words.every(w => m.id.toLowerCase().includes(w)));
+    const ordered = [...matched.filter(m => m.tools !== false), ...matched.filter(m => m.tools === false)];
+    if (!ordered.length || (ordered.length === 1 && ordered[0].id === box.value.trim())) return closeSuggest();
+    suggestShown = ordered.slice(0, SHOWN);
+    if (!suggest) {
+      suggest = document.createElement('ul');
+      suggest.className = 'menu model-suggest';
+      suggest.id = 'm-model-list';
+      suggest.setAttribute('role', 'listbox');
+      suggest.setAttribute('aria-label', tr('接口提供的模型'));
+      suggest.popover = 'manual';
+      suggest.addEventListener('pointerdown', event => event.preventDefault());   // the field keeps focus
+      suggest.addEventListener('click', event => { const item = event.target.closest('[data-pick]'); if (item) pickModel(Number(item.dataset.pick)); });
+      document.body.append(suggest);
+      suggest.showPopover?.();
+    }
+    suggestActive = -1;
+    render(suggest, html`${suggestShown.map((m, i) => html`<li class="menu-item" role="option" id="m-model-${i}" data-pick="${i}" aria-selected="false"><span class="menu-text">${m.tools === false ? html`<span class="truncate mono" translate="no">${m.id}</span><span class="menu-meta">${tr('不支持工具调用')}</span>` : html`<span class="truncate mono" translate="no">${m.id}</span>`}</span></li>`)}
+      ${ordered.length > SHOWN ? html`<li class="menu-label" role="presentation">${tr('还有 {0} 个，继续输入以筛选', ordered.length - SHOWN)}</li>` : ''}`);
+    placeSuggest();
+    box.setAttribute('aria-expanded', 'true');
+    box.removeAttribute('aria-activedescendant');
+  }
+  // Under the field, or above it when there is no room; follows it when the page scrolls.
+  function placeSuggest() {
+    const box = $('#m-model', element);
+    if (!suggest || !box) return;
+    const rect = box.getBoundingClientRect();
+    suggest.style.width = rect.width + 'px';
+    suggest.style.left = rect.left + 'px';
+    suggest.style.maxHeight = '320px';
+    const below = innerHeight - rect.bottom - 8, height = Math.min(suggest.scrollHeight, 320);
+    suggest.style.top = (below >= height || rect.top < height ? rect.bottom + 4 : rect.top - height - 4) + 'px';
+  }
+  function markSuggest(index) {
+    const box = $('#m-model', element);
+    if (!suggest || !box) return;
+    suggestActive = (index + suggestShown.length) % suggestShown.length;
+    for (const item of suggest.querySelectorAll('[data-pick]')) item.setAttribute('aria-selected', String(Number(item.dataset.pick) === suggestActive));
+    const item = suggest.querySelector(`#m-model-${suggestActive}`);
+    item?.scrollIntoView({ block: 'nearest' });
+    box.setAttribute('aria-activedescendant', item.id);
+  }
+  function pickModel(index) {
+    const box = $('#m-model', element), model = suggestShown[index];
+    if (!box || !model) return;
+    box.value = model.id;
+    closeSuggest();
+    box.focus();
+  }
+  element.addEventListener('change', event => { if (event.target.id === 'm-base' || event.target.id === 'm-key') { if (event.target.id === 'm-key') modelLists.delete(baseOf()); loadModels(); } });
+  element.addEventListener('focusin', event => { if (event.target.id === 'm-model') showSuggest(); });
+  element.addEventListener('input', event => { if (event.target.id === 'm-model') showSuggest(); });
+  element.addEventListener('focusout', event => { if (event.target.id === 'm-model') closeSuggest(); });
+  element.addEventListener('keydown', event => {
+    if (event.target.id !== 'm-model') return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      if (!suggest) { showSuggest(); return event.preventDefault(); }
+      event.preventDefault();
+      markSuggest(suggestActive < 0 && event.key === 'ArrowUp' ? -1 : suggestActive + (event.key === 'ArrowDown' ? 1 : -1));
+    } else if (event.key === 'Enter' && suggest && suggestActive >= 0) { event.preventDefault(); pickModel(suggestActive); }
+    else if (event.key === 'Escape' && suggest) { event.preventDefault(); event.stopPropagation(); closeSuggest(); }
+  });
+  document.addEventListener('scroll', event => { if (suggest && event.target !== suggest) placeSuggest(); }, true);
+  addEventListener('resize', () => placeSuggest());
   // A self-hosted model may be plain http://IP:port; said once under the address when it leaves this computer.
   const showPlain = () => { const box = $('#m-base', element), note = $('#m-base-plain', element); if (box && note) note.hidden = !plainHttp(box.value); };
   element.addEventListener('input', event => { if (event.target.id === 'm-base') showPlain(); });

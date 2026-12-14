@@ -757,6 +757,7 @@ function installHandlers() {
   handle('agentTask', id => agent.task(id));
   handle('agentConfigure', input => agent.configure(input));
   handle('agentTest', input => agent.test(input || {}));
+  handle('agentModels', input => agent.models(input || {}));
   handle('agentStart', input => ({ id: agent.start(input).id }));
   handle('agentFollowup', input => agent.followup(input));
   handle('agentResume', input => ({ id: agent.resume(input).id }));

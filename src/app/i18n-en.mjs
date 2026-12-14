@@ -898,4 +898,7 @@ export default {
   "无法打开小窗": "Could not open the small window",
   "这个对话已钉到小窗，在小窗里继续": "This conversation is pinned to a small window: continue it there",
   "HTTP 不加密，API 密钥和对话内容会以明文传输，仅建议在内网使用": "HTTP is not encrypted: the API key and the conversation are sent in plain text. Use it only on a private network",
+  "接口提供的模型": "Models the API offers",
+  "不支持工具调用": "No tool calling",
+  "还有 {0} 个，继续输入以筛选": "{0} more: keep typing to narrow down",
 };

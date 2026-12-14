@@ -1412,3 +1412,10 @@ html:has(> body.pin-page) { background: transparent; }
 
 /* A field's note that needs attention (settings: a model API over plain HTTP). */
 .field-help[data-tone="warning"] { color: var(--warning); }
+
+/* Model names the API offers, under the name field (settings.js): the field keeps focus, the arrow
+   keys move the mark. */
+.model-suggest { margin: 0; list-style: none; overflow: auto; }
+.model-suggest .menu-item { cursor: pointer; }
+.model-suggest .menu-item[aria-selected="true"] { background: var(--hover); box-shadow: inset 0 0 0 var(--stroke-bold) var(--accent); }
+.model-suggest .menu-label { padding: var(--sp-1) var(--sp-2); }
