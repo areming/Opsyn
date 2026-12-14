@@ -1161,6 +1161,7 @@ a:hover {
 .dialog-footer {
   display: flex;
   justify-content: flex-end;
+  flex-wrap: wrap;   /* buttons that do not fit go to a second row, never out past the left edge */
   gap: var(--sp-2);
   padding: var(--sp-4) var(--sp-5);
   border-top: var(--border) solid var(--line);

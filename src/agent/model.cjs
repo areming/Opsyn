@@ -16,17 +16,28 @@ class ModelError extends Error {
   }
 }
 
-function endpoint(baseUrl) {
-  const base = baseUrl.replace(/\/+$/, '');
-  return base.endsWith('/chat/completions') ? base : base + '/chat/completions';
+// The address may be given as the API's root (…/v1) or as one of its endpoints, as copied from a
+// provider's page: …/chat/completions, …/messages (Anthropic's form), …/responses, …/models. The
+// root is that address without the endpoint; chat and the model list are built from it.
+const ENDPOINT_PATH = /\/(chat\/completions|completions|messages|responses|models|embeddings)$/i;
+function apiRoot(baseUrl) {
+  return String(baseUrl || '').trim().replace(/\/+$/, '').replace(ENDPOINT_PATH, '');
 }
+function endpoint(baseUrl) {
+  return apiRoot(baseUrl) + '/chat/completions';
+}
+// Where a request went, for a message: the address without its key-free query or fragment.
+const shown = url => url.origin + url.pathname;
 
 // What an HTTP error from the model API means, said so the person knows what to fix.
-function httpError(status, detail) {
+function httpError(status, detail, url) {
   const more = detail ? tr('：') + String(detail).slice(0, 200) : '';
+  // An address given as …/messages is Anthropic's own protocol; the assistant speaks the OpenAI one
+  // on the same root, and a service with only the former has nothing at …/chat/completions.
+  if (status === 404 && url && /\/messages\/?$/i.test(url.given || '')) return new ModelError(tr('{0} 不存在（HTTP 404）：填写的是 Anthropic 格式的地址（/messages），助手使用 OpenAI 兼容格式；这个服务需要同时提供 /chat/completions', shown(url)), { status });
   if (status === 401 || status === 403) return new ModelError(tr('接口拒绝了 API 密钥（HTTP {0}）{1}', status, more), { status });
   if (status === 404 && /model/i.test(detail)) return new ModelError(tr('接口找不到这个模型（HTTP 404）{0}', more), { status });
-  if (status === 404) return new ModelError(tr('接口地址不存在（HTTP 404）：请确认填写的是 OpenAI 兼容接口的地址，通常以 /v1 结尾{0}', more), { status });
+  if (status === 404) return new ModelError(url ? tr('{0} 不存在（HTTP 404）：请确认地址指向 OpenAI 兼容接口，通常以 /v1 结尾{1}', shown(url), more) : tr('接口地址不存在（HTTP 404）：请确认填写的是 OpenAI 兼容接口的地址，通常以 /v1 结尾{0}', more), { status });
   if (status === 405) return new ModelError(tr('该地址不接受 POST 请求（HTTP 405）：请确认填写的是模型 API 地址（通常以 /v1 结尾），且反向代理放行了 POST'), { status });
   return new ModelError(tr('模型接口返回 HTTP {0}{1}', status, more), { status, retryable: status === 429 || status >= 500 });
 }
@@ -129,6 +140,7 @@ async function complete(options) {
 
 function request({ baseUrl, model, apiKey, messages, tools, signal, onText = () => {}, onReasoning = () => {} }, streamOptions) {
   const url = new URL(endpoint(baseUrl));
+  url.given = baseUrl;
   const body = JSON.stringify({
     model,
     messages,
@@ -156,7 +168,7 @@ function request({ baseUrl, model, apiKey, messages, tools, signal, onText = () 
         response.on('end', () => {
           let detail = '';
           try { detail = JSON.parse(text).error?.message || ''; } catch { detail = text.slice(0, 200); }
-          fail(httpError(status, detail));
+          fail(httpError(status, detail, url));
         });
         return;
       }
@@ -196,6 +208,7 @@ function request({ baseUrl, model, apiKey, messages, tools, signal, onText = () 
 // wrong or only the way the assistant asks.
 function probe({ baseUrl, model, apiKey, signal }) {
   const url = new URL(endpoint(baseUrl));
+  url.given = baseUrl;
   const body = JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8, stream: false });
   return new Promise((resolve, reject) => {
     const req = (url.protocol === 'https:' ? https : http).request(url, {
@@ -212,7 +225,7 @@ function probe({ baseUrl, model, apiKey, signal }) {
         if (status < 200 || status >= 300) {
           let detail = '';
           try { detail = JSON.parse(text).error?.message || ''; } catch { detail = text.slice(0, 200); }
-          return reject(httpError(status, detail));
+          return reject(httpError(status, detail, url));
         }
         let json;
         try { json = JSON.parse(text); } catch { return reject(new ModelError(tr('接口有响应，但返回的不是模型数据：请确认地址指向 OpenAI 兼容接口，通常以 /v1 结尾'))); }
@@ -229,7 +242,7 @@ function probe({ baseUrl, model, apiKey, signal }) {
 // supported_parameters (OpenRouter and others) says, where present, whether tools work: the
 // assistant needs them. Anything unexpected is no list, and the name is typed by hand.
 function listModels({ baseUrl, apiKey, signal }) {
-  const url = new URL(endpoint(baseUrl).replace(/\/chat\/completions$/, '') + '/models');
+  const url = new URL(apiRoot(baseUrl) + '/models');
   return new Promise((resolve, reject) => {
     const req = (url.protocol === 'https:' ? https : http).request(url, {
       method: 'GET',
@@ -237,7 +250,13 @@ function listModels({ baseUrl, apiKey, signal }) {
       signal,
     }, response => {
       const status = response.statusCode;
-      if (status < 200 || status >= 300) { response.resume(); return reject(new ModelError(tr('模型接口返回 HTTP {0}{1}', status, ''), { status })); }
+      if (status < 200 || status >= 300) {
+        response.resume();
+        const reason = status === 401 || status === 403 ? tr('需要有效的 API 密钥（HTTP {0}）', status)
+          : status === 404 ? tr('{0} 不存在（HTTP 404），这个服务可能不提供模型列表', shown(url))
+          : tr('模型列表请求返回 HTTP {0}', status);
+        return reject(new ModelError(reason, { status }));
+      }
       let text = '';
       response.setEncoding('utf8');
       response.on('data', chunk => { if ((text += chunk).length > 16 * 1024 * 1024) req.destroy(new ModelError(tr('模型响应过大'))); });
@@ -245,7 +264,7 @@ function listModels({ baseUrl, apiKey, signal }) {
         let json;
         try { json = JSON.parse(text); } catch { return reject(new ModelError(tr('模型接口未返回有效数据'))); }
         const list = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : null;
-        if (!list) return reject(new ModelError(tr('模型接口未返回有效数据')));
+        if (!list) return reject(new ModelError(tr('{0} 返回的不是模型列表', shown(url))));
         const seen = new Set(), models = [];
         for (const item of list) {
           const id = typeof item === 'string' ? item : item?.id;
@@ -258,9 +277,9 @@ function listModels({ baseUrl, apiKey, signal }) {
         resolve(models);
       });
     });
-    req.on('error', error => reject(error instanceof ModelError ? error : networkError(error, url)));
+    req.on('error', error => reject(error instanceof ModelError || error?.name === 'AbortError' ? error : networkError(error, url)));
     req.end();
   });
 }
 
-module.exports = { complete, probe, listModels, ModelError, sseParser, accumulator, finalize };
+module.exports = { complete, probe, listModels, apiRoot, endpoint, ModelError, sseParser, accumulator, finalize };

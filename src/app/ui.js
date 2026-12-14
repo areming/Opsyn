@@ -182,7 +182,8 @@ export const fail = error => toast(message(error), { tone: 'danger' });
 export function dialog({ title, icon = '', tone = 'accent', body = '', actions = [{ label: '确定', value: 'ok', tone: 'primary' }], wide = false, onOpen }) {
   return new Promise(resolve => {
     const element = document.createElement('dialog');
-    element.className = 'dialog' + (wide ? ' dialog-wide' : '');
+    // Three choices or more get the wide dialog: in English their labels do not fit one row of the narrow one.
+    element.className = 'dialog' + (wide || actions.length >= 3 ? ' dialog-wide' : '');
     const id = 'd' + Math.random().toString(36).slice(2);
     element.setAttribute('aria-labelledby', id);
     render(element, html`
@@ -210,6 +211,17 @@ export function dialog({ title, icon = '', tone = 'accent', body = '', actions =
       resolve({ value: element.returnValue || 'cancel', data, form });
     });
     element.showModal();
+    // The buttons stay on one row: a dialog too narrow for them (longer labels in English) widens by
+    // what is missing, up to its max-width; only past that do they wrap. Measured by layout (the
+    // opening animation scales the box, so its drawn size is not the real one).
+    const footer = element.querySelector('.dialog-footer');
+    if (footer) {
+      footer.style.flexWrap = 'nowrap'; footer.style.justifyContent = 'flex-start';
+      const first = footer.firstElementChild, last = footer.lastElementChild, style = getComputedStyle(footer);
+      const missing = last.offsetLeft + last.offsetWidth - first.offsetLeft + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) - footer.clientWidth;
+      footer.style.flexWrap = footer.style.justifyContent = '';
+      if (missing > 0) element.style.width = element.offsetWidth + missing + 2 + 'px';   // 2: rounding
+    }
     onOpen?.(element);
   });
 }

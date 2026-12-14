@@ -141,13 +141,14 @@ export function createSettingsPage(element, app) {
           </div>
         </div>
         <div class="field">
-          <label class="field-label" for="m-model">${tr('模型名称')}</label>
-          <input class="input mono" id="m-model" name="model" value="${channel?.model || ''}" placeholder="${tr('例如 deepseek-chat…')}" required spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="m-model-list" aria-expanded="false">
-        </div>
-        <div class="field">
           <label class="field-label" for="m-key" data-tip="${tr('用系统加密保存在本机；更换接口地址后需要重新填写')}">${tr('API 密钥')}<span class="optional">${channel?.keyBroken ? '' : channel?.hasKey ? tr('已保存，留空则不变') : tr('本机接口可以不填')}</span></label>
           <input class="input mono" id="m-key" name="apiKey" type="password" placeholder="${channel?.hasKey ? '••••••••' : 'sk-…'}" autocomplete="off">
           ${channel?.keyBroken ? html`<p class="field-error">${ico('status-warning', 'sm')}${tr('已保存的密钥无法在这台电脑上解密，请重新填写。')}</p>` : ''}
+        </div>
+        <div class="field">
+          <label class="field-label" for="m-model">${tr('模型名称')}</label>
+          <input class="input mono" id="m-model" name="model" value="${channel?.model || ''}" placeholder="${tr('例如 deepseek-chat…')}" required spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="m-model-list" aria-expanded="false" aria-describedby="m-model-note">
+          <p class="field-help" id="m-model-note" aria-live="polite" hidden></p>
         </div>
         <div class="btn-group settings-actions">
           ${first ? '' : html`<button class="btn" type="button" data-action="cancel-channel">${tr('取消')}</button>`}
@@ -355,37 +356,58 @@ export function createSettingsPage(element, app) {
   // Suggestions under the name field, filtered as it is typed: every word typed must appear in the
   // name (so "free" finds OpenRouter's :free ones). Ones known not to call tools come last, marked.
   // Only one offered (a self-hosted model, usually) and nothing typed yet: it is filled in. No list
-  // (the API doesn't offer one, or a wrong key): the name is typed by hand, nothing is said.
+  // (the API doesn't offer one, or a wrong key): a line under the field says why, and the name is typed by hand.
   const modelLists = new Map();   // address -> the names it offered (only lists that came back)
   const SHOWN = 60;
   let suggest = null, suggestActive = -1, suggestShown = [];
   const baseOf = () => ($('#m-base', element)?.value || '').trim().replace(/\/+$/, '');
+  const loading = new Map();   // address -> the request on its way, so focus and change share one
+  function modelNote(list, error) {
+    const note = $('#m-model-note', element);
+    if (!note) return;
+    note.hidden = !list && !error;
+    if (error) { note.dataset.tone = 'warning'; note.textContent = tr('没有拿到模型列表：{0}。也可以直接填写模型名称', error); }
+    else if (list) { note.removeAttribute('data-tone'); note.textContent = list.length ? tr('接口提供 {0} 个模型，点输入框选择或输入筛选', list.length) : tr('正在获取模型列表…'); }
+  }
   function loadModels() {
     const base = baseOf();
-    if (!/^https?:\/\/./i.test(base)) return Promise.resolve([]);
-    if (modelLists.has(base)) return Promise.resolve(modelLists.get(base));
+    if (!/^https?:\/\/./i.test(base)) { modelNote(); return Promise.resolve([]); }
+    if (modelLists.has(base)) { modelNote(modelLists.get(base)); return Promise.resolve(modelLists.get(base)); }
+    if (loading.has(base)) return loading.get(base);
+    modelNote([]);
     const apiKey = ($('#m-key', element)?.value || '').trim();
-    return api.agentModels({ baseUrl: base, apiKey, id: editing && editing !== 'new' ? editing : undefined }).catch(() => []).then(list => {
-      if (list.length) modelLists.set(base, list);
-      const box = $('#m-model', element);
-      if (list.length === 1 && box && !box.value.trim() && baseOf() === base) box.value = list[0].id;
-      return list;
-    });
+    const request = api.agentModels({ baseUrl: base, apiKey, id: editing && editing !== 'new' ? editing : undefined })
+      .catch(error => ({ models: [], error: error?.message }))
+      .then(({ models: list = [], error } = {}) => {
+        loading.delete(base);
+        if (list.length) modelLists.set(base, list);
+        if (baseOf() !== base) return list;
+        modelNote(list.length ? list : null, list.length ? '' : error || tr('获取模型列表失败'));
+        const box = $('#m-model', element);
+        if (list.length === 1 && box && !box.value.trim()) box.value = list[0].id;
+        return list;
+      });
+    loading.set(base, request);
+    return request;
   }
   function closeSuggest() {
     suggest?.remove(); suggest = null; suggestActive = -1; suggestShown = [];
     const box = $('#m-model', element);
     box?.setAttribute('aria-expanded', 'false'); box?.removeAttribute('aria-activedescendant');
   }
-  async function showSuggest() {
+  // typed: filter by what is in the field. Otherwise (the field just entered, or opened with the
+  // arrow keys) everything is offered, the name already there first, so a saved channel can be changed.
+  async function showSuggest(typed = false) {
     const box = $('#m-model', element);
     if (!box) return closeSuggest();
     const list = await loadModels();
     if (document.activeElement !== box) return;
-    const words = box.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const current = box.value.trim();
+    const words = typed ? box.value.toLowerCase().split(/\s+/).filter(Boolean) : [];
     const matched = list.filter(m => words.every(w => m.id.toLowerCase().includes(w)));
     const ordered = [...matched.filter(m => m.tools !== false), ...matched.filter(m => m.tools === false)];
-    if (!ordered.length || (ordered.length === 1 && ordered[0].id === box.value.trim())) return closeSuggest();
+    if (!typed) { const at = ordered.findIndex(m => m.id === current); if (at > 0) ordered.unshift(...ordered.splice(at, 1)); }
+    if (!ordered.length || (typed && ordered.length === 1 && ordered[0].id === current)) return closeSuggest();
     suggestShown = ordered.slice(0, SHOWN);
     if (!suggest) {
       suggest = document.createElement('ul');
@@ -400,7 +422,7 @@ export function createSettingsPage(element, app) {
       suggest.showPopover?.();
     }
     suggestActive = -1;
-    render(suggest, html`${suggestShown.map((m, i) => html`<li class="menu-item" role="option" id="m-model-${i}" data-pick="${i}" aria-selected="false"><span class="menu-text">${m.tools === false ? html`<span class="truncate mono" translate="no">${m.id}</span><span class="menu-meta">${tr('不支持工具调用')}</span>` : html`<span class="truncate mono" translate="no">${m.id}</span>`}</span></li>`)}
+    render(suggest, html`${suggestShown.map((m, i) => html`<li class="menu-item" role="option" id="m-model-${i}" data-pick="${i}" aria-selected="false"><span class="menu-text">${m.tools === false ? html`<span class="truncate mono" translate="no">${m.id}</span><span class="menu-meta">${tr('不支持工具调用')}</span>` : html`<span class="truncate mono" translate="no">${m.id}</span>`}</span>${m.id === current ? html`<span class="menu-check">${ico('check', 'sm')}</span>` : ''}</li>`)}
       ${ordered.length > SHOWN ? html`<li class="menu-label" role="presentation">${tr('还有 {0} 个，继续输入以筛选', ordered.length - SHOWN)}</li>` : ''}`);
     placeSuggest();
     box.setAttribute('aria-expanded', 'true');
@@ -435,7 +457,7 @@ export function createSettingsPage(element, app) {
   }
   element.addEventListener('change', event => { if (event.target.id === 'm-base' || event.target.id === 'm-key') { if (event.target.id === 'm-key') modelLists.delete(baseOf()); loadModels(); } });
   element.addEventListener('focusin', event => { if (event.target.id === 'm-model') showSuggest(); });
-  element.addEventListener('input', event => { if (event.target.id === 'm-model') showSuggest(); });
+  element.addEventListener('input', event => { if (event.target.id === 'm-model') showSuggest(true); });
   element.addEventListener('focusout', event => { if (event.target.id === 'm-model') closeSuggest(); });
   element.addEventListener('keydown', event => {
     if (event.target.id !== 'm-model') return;
@@ -470,7 +492,7 @@ export function createSettingsPage(element, app) {
     testing = button.dataset.test; draw();
     try {
       const result = await api.agentTest({ id: testing });
-      toast(result.toolCalling ? tr('连接正常，模型支持工具调用') : tr('能连上，但模型没有调用工具，助手可能无法工作'), { tone: result.toolCalling ? 'success' : 'warning', timeout: 6000 });
+      toast(result.toolCalling ? tr('连接正常：地址、密钥和模型可用，流式输出和工具调用都正常') : tr('地址、密钥和模型可用，但模型没有按要求调用工具，助手可能无法正常工作'), { tone: result.toolCalling ? 'success' : 'warning', timeout: 6000 });
     } catch (error) { toast(tr('连接失败：') + message(error), { tone: 'danger' }); }
     testing = ''; draw();
   });

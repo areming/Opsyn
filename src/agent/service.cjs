@@ -179,17 +179,25 @@ class AgentService {
 
   // Model names the API offers, as suggestions while a channel is filled in; nothing when it can't
   // say (the name is typed by hand then). A saved key goes only to the address it was saved for.
+  // { models, error }: error says why there is no list, so the person knows whether to fix the
+  // address or the key, or just type the name.
   async models({ baseUrl, apiKey, id } = {}) {
     const base = String(baseUrl || '').trim().replace(/\/+$/, '');
+    const invalid = { models: [], error: tr('接口地址无效') };
     let url;
-    try { url = new URL(base); } catch { return []; }
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return [];
+    try { url = new URL(base); } catch { return invalid; }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return invalid;
     let key = typeof apiKey === 'string' ? apiKey.trim() : '';
     if (!key && id) {
       const channel = this.store.config.channels.find(c => c.id === id);
       if (channel?.baseUrl === base) { try { key = this.store.key(channel.id); } catch { key = ''; } }
     }
-    try { return await this.listModels({ baseUrl: base, apiKey: key, signal: AbortSignal.timeout(10000) }); } catch { return []; }
+    try {
+      const models = await this.listModels({ baseUrl: base, apiKey: key, signal: AbortSignal.timeout(10000) });
+      return models.length ? { models } : { models, error: tr('接口返回的模型列表是空的') };
+    } catch (error) {
+      return { models: [], error: error?.name === 'TimeoutError' || error?.name === 'AbortError' ? tr('获取模型列表超时（10 秒）') : error?.message || tr('获取模型列表失败') };
+    }
   }
 
   // context: extra material for the model only (e.g. the terminal screen); redacted at launch,
