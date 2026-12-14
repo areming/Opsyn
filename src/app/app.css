@@ -850,7 +850,9 @@ div.setting { cursor: default; }
 .sessions { display: flex; flex-direction: column; min-height: 0; border-right: var(--border) solid var(--line); background: var(--panel); }
 .sessions-head { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-3) var(--sp-2) var(--sp-4); }
 .sessions-title { flex: 1; font-weight: var(--fw-strong); }
-.sessions-list { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--sp-2) var(--sp-3); }
+/* Positioned: each row's hidden status label (absolute) scrolls with the list. Without it the label of
+   a row far down a long list belongs to .content and stretches the whole page below the window. */
+.sessions-list { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 0 var(--sp-2) var(--sp-3); }
 .sessions-group + .sessions-group { margin-top: var(--sp-3); }
 .sessions-group-title { display: flex; align-items: center; gap: var(--sp-1); margin: 0; padding: var(--sp-1) var(--sp-2); color: var(--muted); font-size: var(--fs-xs); }
 .sessions-group-title .icon { width: 12px; height: 12px; flex: none; }
