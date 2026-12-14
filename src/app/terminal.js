@@ -3,7 +3,7 @@ import { tr } from './i18n.mjs';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
-import { api, html, ico, render, $, $$, on, fail, menu, contextMenu, message, toast, uid, sectionItems, sectionRows } from './ui.js';
+import { api, html, ico, render, $, $$, on, fail, menu, contextMenu, message, toast, uid, sectionItems, hostLauncher } from './ui.js';
 import { groupHosts } from './host-order.mjs';
 import { SemanticHighlights } from './terminal-highlights.js';
 import { view } from './telemetry.js';
@@ -133,8 +133,7 @@ export function createTerminalPage(element, app) {
         <h2 class="empty-title">${tr('打开一个终端')}</h2>
         ${hosts.length ? html`
 
-          <ul class="list pick-list">${sectionRows(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => html`
-            <li class="row"><button class="row-button" type="button" data-open="${h.id}">${ico('host', 'sm')}<span class="row-main"><span class="row-title">${h.name}</span><span class="row-meta mono">${h.username}@${h.address}</span></span>${ico('arrow-right', 'sm')}</button></li>`)}</ul>`
+          ${hostLauncher(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), { attr: 'open', online: id => app.telemetry.online(id) })}`
         : html`<button class="btn btn-primary" type="button" data-add>${ico('plus')}${tr('添加主机')}</button>`}
       </div>`);
   }

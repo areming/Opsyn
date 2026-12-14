@@ -144,7 +144,6 @@ class TaskStore {
     let url;
     try { url = new URL(baseUrl); } catch { fail(tr('API 地址格式无效')); }
     if (url.username || url.password || url.search || url.hash || !['https:', 'http:'].includes(url.protocol)) fail(tr('API 地址格式无效'));
-    if (url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) fail(tr('远程模型接口请使用 HTTPS，本机接口可使用 HTTP'));
     const model = String(input.model || '').trim();
     if (!model || model.length > 200) fail(tr('请填写模型名称'));
     const name = String(input.name || '').trim().slice(0, 40) || defaultName(url, model);

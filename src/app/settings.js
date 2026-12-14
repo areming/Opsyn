@@ -14,6 +14,11 @@ const PRESETS = [
   { label: tr('本机 Ollama'), baseUrl: 'http://127.0.0.1:11434/v1' },
 ];
 
+// http:// to anything but this computer: the key and the conversation cross the network unencrypted.
+function plainHttp(value) {
+  try { const url = new URL(String(value || '').trim()); return url.protocol === 'http:' && !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname); } catch { return false; }
+}
+
 // Interface language: follow the system (default), Chinese or English. "中文" and "English" are written in
 // their own language so either can be found whatever the current one. The window keeps its language until
 // a restart, offered here when the choice differs from what is showing.
@@ -126,7 +131,8 @@ export function createSettingsPage(element, app) {
         <div class="field-row channel-fields">
           <div class="field">
             <label class="field-label" for="m-base">${tr('接口地址')}</label>
-            <input class="input mono" id="m-base" name="baseUrl" value="${channel?.baseUrl || ''}" placeholder="https://…/v1" required spellcheck="false">
+            <input class="input mono" id="m-base" name="baseUrl" value="${channel?.baseUrl || ''}" placeholder="https://…/v1" required spellcheck="false" aria-describedby="m-base-plain">
+            <p class="field-help" id="m-base-plain" data-tone="warning" ${plainHttp(channel?.baseUrl) ? '' : raw('hidden')}>${tr('HTTP 不加密，API 密钥和对话内容会以明文传输，仅建议在内网使用')}</p>
             <div class="preset-row">${PRESETS.map(p => html`<button class="btn btn-sm btn-ghost" type="button" data-preset="${p.baseUrl}">${p.label}</button>`)}</div>
           </div>
           <div class="field field-name">
@@ -343,7 +349,10 @@ export function createSettingsPage(element, app) {
     } catch (error) { fail(error); }
     draw();
   });
-  on(element, 'click', '[data-preset]', (_e, button) => { $('#m-base', element).value = button.dataset.preset; $('#m-model', element).focus(); });
+  on(element, 'click', '[data-preset]', (_e, button) => { $('#m-base', element).value = button.dataset.preset; showPlain(); $('#m-model', element).focus(); });
+  // A self-hosted model may be plain http://IP:port; said once under the address when it leaves this computer.
+  const showPlain = () => { const box = $('#m-base', element), note = $('#m-base-plain', element); if (box && note) note.hidden = !plainHttp(box.value); };
+  element.addEventListener('input', event => { if (event.target.id === 'm-base') showPlain(); });
   on(element, 'click', '[data-use]', (_e, button) => {
     if (button.dataset.use === settings.activeId) return;
     const name = settings.channels.find(c => c.id === button.dataset.use)?.name;

@@ -95,7 +95,7 @@ function meter(task, { result, model, ms, kind = 'round', failed = false }) {
 }
 
 class AgentService {
-  constructor({ directory, vault, hosts, verify, notify = () => {}, complete = model.complete, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY }) {
+  constructor({ directory, vault, hosts, verify, notify = () => {}, complete = model.complete, probe = model.probe, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY }) {
     this.syncWaitSeconds = syncWaitSeconds;
     this.modelRetry = modelRetry;
     this.store = new TaskStore(directory, vault);
@@ -104,6 +104,7 @@ class AgentService {
     this.verify = verify;
     this.notify = notify;
     this.complete = complete;
+    this.probe = probe;
     this.remoteFactory = remoteFactory;
     this.web = web;
     this.runs = new Map();    // task id -> run: several conversations can run at once
@@ -158,12 +159,20 @@ class AgentService {
   async test({ id } = {}) {
     const channel = this.store.config.channels.find(c => c.id === (id || this.store.config.activeId));
     if (!channel) throw new Error(tr('请先保存模型设置'));
+    const target = { baseUrl: channel.baseUrl, model: channel.model, apiKey: this.store.key(channel.id) };
+    // First the plainest request (address, key, model), then the assistant's own kind (streamed, with a
+    // tool): a failure says which of the two, not only that something failed.
+    await this.probe({ ...target, signal: AbortSignal.timeout(30000) });
     const tool = define('connection_check', tr('测试工具调用'), {});
-    const result = await this.complete({
-      baseUrl: channel.baseUrl, model: channel.model, apiKey: this.store.key(channel.id),
-      messages: [{ role: 'user', content: 'Call connection_check once with no arguments.' }],
-      tools: [tool], signal: AbortSignal.timeout(60000),
-    });
+    let result;
+    try {
+      result = await this.complete({
+        ...target, messages: [{ role: 'user', content: 'Call connection_check once with no arguments.' }],
+        tools: [tool], signal: AbortSignal.timeout(60000),
+      });
+    } catch (error) {
+      throw new Error(tr('地址、密钥和模型都正常，但接口不接受助手使用的请求（流式输出、工具调用）：{0}', error.message));
+    }
     return { ok: true, toolCalling: !!result.message.tool_calls?.some(call => call.function.name === 'connection_check') };
   }
 

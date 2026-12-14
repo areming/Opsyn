@@ -354,6 +354,29 @@ document.addEventListener('click', event => {
   api.savePreferences({ collapsedGroups: [...collapsedGroups] }).catch(() => {});
 });
 
+// The host picker on an empty page (终端, 文件): the hosts page's list in small — a heading per group
+// outside the panel, then lines with the system's initial (lit and breathing while online), the name,
+// where it goes and the system. The page scrolls, not the list. attr: the data- attribute the page
+// listens for (it holds the host id); online(id): an open connection.
+export function hostLauncher(sections, { attr, online = () => false }) {
+  const line = h => {
+    const os = h.operatingSystem?.name || '';
+    const port = h.port && h.port !== 22 ? ':' + h.port : '';
+    return html`
+      <li><button class="launch-line" type="button" ${raw(`data-${attr}="${escape(h.id)}"`)} data-online="${online(h.id)}">
+        <span class="host-glyph" aria-hidden="true">${os ? os.trim()[0].toUpperCase() : ico('host', 'sm')}</span>
+        <span class="launch-main"><span class="launch-name truncate">${h.name}</span><span class="launch-target mono truncate" translate="no">${h.username}@${h.address}${port}</span></span>
+        ${os ? html`<span class="launch-os truncate">${os.replace(/ LTS$/, '')}</span>` : ''}
+        <span class="launch-go" aria-hidden="true">${ico('arrow-right', 'sm')}</span>
+      </button></li>`;
+  };
+  return html`<div class="launcher">${sections.map(s => html`
+    <section class="launch-section">
+      ${s.name ? html`<h3 class="launch-title"><span class="truncate">${sectionName(s.name)}</span><span class="count">${s.hosts.length}</span></h3>` : ''}
+      <ul class="launch-lines">${s.hosts.map(line)}</ul>
+    </section>`)}</div>`;
+}
+
 // Right-click menu at the pointer. focus: the element that gets focus back afterwards.
 export function contextMenu(event, items, focus = event.target.closest('button, a, [tabindex]')) {
   event.preventDefault();

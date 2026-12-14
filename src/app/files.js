@@ -3,7 +3,7 @@
 // while an operation is on its way (slow networks) the list is marked busy and takes no clicks,
 // so nothing is done twice. Server rows can be dragged onto a server folder to move them there.
 import { tr } from './i18n.mjs';
-import { api, html, raw, ico, render, $, $$, on, dialog, confirm, toast, fail, menu, contextMenu, message, bytes, when, uid, sectionItems, sectionRows } from './ui.js';
+import { api, html, raw, ico, render, $, $$, on, dialog, confirm, toast, fail, menu, contextMenu, message, bytes, when, uid, sectionItems, hostLauncher } from './ui.js';
 import { keyLabel, mod } from './keys.mjs';
 import { groupHosts } from './host-order.mjs';
 
@@ -166,8 +166,7 @@ export function createFilesPage(element, app) {
           <h2 class="empty-title">${tr('浏览服务器文件')}</h2>
           ${hosts.length ? html`
 
-            <ul class="list pick-list">${sectionRows(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => html`
-              <li class="row"><button class="row-button" type="button" data-host="${h.id}">${ico('host', 'sm')}<span class="row-main"><span class="row-title">${h.name}</span><span class="row-meta mono">${h.username}@${h.address}</span></span>${ico('arrow-right', 'sm')}</button></li>`)}</ul>`
+            ${hostLauncher(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), { attr: 'host', online: id => app.telemetry.online(id) })}`
           : html`<button class="btn btn-primary" type="button" data-add>${ico('plus')}${tr('添加主机')}</button>`}
         </div>
       </div>`);

@@ -21,6 +21,29 @@ function endpoint(baseUrl) {
   return base.endsWith('/chat/completions') ? base : base + '/chat/completions';
 }
 
+// What an HTTP error from the model API means, said so the person knows what to fix.
+function httpError(status, detail) {
+  const more = detail ? tr('：') + String(detail).slice(0, 200) : '';
+  if (status === 401 || status === 403) return new ModelError(tr('接口拒绝了 API 密钥（HTTP {0}）{1}', status, more), { status });
+  if (status === 404 && /model/i.test(detail)) return new ModelError(tr('接口找不到这个模型（HTTP 404）{0}', more), { status });
+  if (status === 404) return new ModelError(tr('接口地址不存在（HTTP 404）：请确认填写的是 OpenAI 兼容接口的地址，通常以 /v1 结尾{0}', more), { status });
+  if (status === 405) return new ModelError(tr('该地址不接受 POST 请求（HTTP 405）：请确认填写的是模型 API 地址（通常以 /v1 结尾），且反向代理放行了 POST'), { status });
+  return new ModelError(tr('模型接口返回 HTTP {0}{1}', status, more), { status, retryable: status === 429 || status >= 500 });
+}
+
+// A request that never reached an answer: refused, no such name, timed out, or TLS spoken to a plain port.
+function networkError(error, url) {
+  const where = url.host;
+  const code = error.code || '';
+  if (code === 'ECONNREFUSED') return new ModelError(tr('无法连接 {0}：连接被拒绝，请确认服务在运行、端口正确且防火墙放行', where), { retryable: true });
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return new ModelError(tr('无法解析 {0}：请检查地址', url.hostname), { retryable: true });
+  if (code === 'ETIMEDOUT' || (code === 'ECONNRESET' && /timeout/i.test(error.message))) return new ModelError(tr('连接 {0} 超时', where), { retryable: true });
+  if (url.protocol === 'https:' && (/^ERR_SSL|^ERR_TLS|EPROTO/.test(code) || /wrong version number|ssl|tls/i.test(error.message))) {
+    return new ModelError(tr('与 {0} 的 HTTPS 握手失败：如果服务没有配置证书，请改用 http:// 地址（{1}）', where, error.message), { retryable: false });
+  }
+  return new ModelError(tr('无法连接模型接口：') + error.message, { retryable: true });
+}
+
 // Parses an SSE byte stream into JSON payloads. Returns a feed(chunk) function.
 function sseParser(onData) {
   let buffer = '';
@@ -92,13 +115,25 @@ function finalize(state) {
   };
 }
 
-function complete({ baseUrl, model, apiKey, messages, tools, signal, onText = () => {}, onReasoning = () => {} }) {
+// Endpoints that refused stream_options (some self-hosted servers check every field): asked without it.
+const noStreamOptions = new Set();
+async function complete(options) {
+  const key = endpoint(options.baseUrl);
+  if (noStreamOptions.has(key)) return request(options, false);
+  try { return await request(options, true); } catch (error) {
+    if (!(error.status === 400 || error.status === 422) || !/stream_options/i.test(error.message)) throw error;
+    noStreamOptions.add(key);
+    return request(options, false);
+  }
+}
+
+function request({ baseUrl, model, apiKey, messages, tools, signal, onText = () => {}, onReasoning = () => {} }, streamOptions) {
   const url = new URL(endpoint(baseUrl));
   const body = JSON.stringify({
     model,
     messages,
     stream: true,
-    stream_options: { include_usage: true },
+    ...(streamOptions ? { stream_options: { include_usage: true } } : {}),
     ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
   });
   const { state, add } = accumulator(onText, onReasoning);
@@ -121,7 +156,7 @@ function complete({ baseUrl, model, apiKey, messages, tools, signal, onText = ()
         response.on('end', () => {
           let detail = '';
           try { detail = JSON.parse(text).error?.message || ''; } catch { detail = text.slice(0, 200); }
-          fail(new ModelError(tr('模型接口返回 HTTP {0}{1}', status, detail ? tr('：') + String(detail).slice(0, 200) : ''), { status, retryable: status === 429 || status >= 500 }));
+          fail(httpError(status, detail));
         });
         return;
       }
@@ -151,9 +186,43 @@ function complete({ baseUrl, model, apiKey, messages, tools, signal, onText = ()
 
     if (signal?.aborted) return fail(new ModelError(tr('已取消')));
     signal?.addEventListener('abort', abort, { once: true });
-    req.on('error', error => fail(error instanceof ModelError ? error : new ModelError(tr('无法连接模型接口：') + error.message, { retryable: true })));
+    req.on('error', error => fail(error instanceof ModelError ? error : networkError(error, url)));
     req.end(body);
   });
 }
 
-module.exports = { complete, ModelError, sseParser, accumulator, finalize };
+// The plainest request the API must answer: one short message, no streaming, no tools. Run before
+// the assistant's own kind of request, so a failure says whether the address, key and model are
+// wrong or only the way the assistant asks.
+function probe({ baseUrl, model, apiKey, signal }) {
+  const url = new URL(endpoint(baseUrl));
+  const body = JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8, stream: false });
+  return new Promise((resolve, reject) => {
+    const req = (url.protocol === 'https:' ? https : http).request(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) },
+      signal,
+    }, response => {
+      const status = response.statusCode;
+      let text = '';
+      response.setEncoding('utf8');
+      response.on('data', chunk => { if (text.length < 64 * 1024) text += chunk; });
+      response.on('end', () => {
+        if (status >= 300 && status < 400) return reject(new ModelError(tr('模型接口发生重定向，请填写最终 API 地址'), { status }));
+        if (status < 200 || status >= 300) {
+          let detail = '';
+          try { detail = JSON.parse(text).error?.message || ''; } catch { detail = text.slice(0, 200); }
+          return reject(httpError(status, detail));
+        }
+        let json;
+        try { json = JSON.parse(text); } catch { return reject(new ModelError(tr('接口有响应，但返回的不是模型数据：请确认地址指向 OpenAI 兼容接口，通常以 /v1 结尾'))); }
+        if (!Array.isArray(json.choices)) return reject(new ModelError(tr('接口有响应，但返回的不是模型数据：请确认地址指向 OpenAI 兼容接口，通常以 /v1 结尾')));
+        resolve();
+      });
+    });
+    req.on('error', error => reject(error.name === 'AbortError' || error.name === 'TimeoutError' ? new ModelError(tr('连接 {0} 超时', url.host)) : networkError(error, url)));
+    req.end(body);
+  });
+}
+
+module.exports = { complete, probe, ModelError, sseParser, accumulator, finalize };

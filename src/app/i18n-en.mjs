@@ -897,4 +897,5 @@ export default {
   "放回这里": "Put back here",
   "无法打开小窗": "Could not open the small window",
   "这个对话已钉到小窗，在小窗里继续": "This conversation is pinned to a small window: continue it there",
+  "HTTP 不加密，API 密钥和对话内容会以明文传输，仅建议在内网使用": "HTTP is not encrypted: the API key and the conversation are sent in plain text. Use it only on a private network",
 };
