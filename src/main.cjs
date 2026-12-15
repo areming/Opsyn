@@ -449,8 +449,8 @@ function installHandlers() {
       }
     }
     if (parts.channels) {
-      const { channels, activeId, fallbackId, maxRounds } = settingsHere();
-      data.channels = { list: channels, activeId, fallbackId, maxRounds };
+      const { channels, activeId, fallbackId } = settingsHere();
+      data.channels = { list: channels, activeId, fallbackId };
       if (exportPassword) for (const channel of channels) {
         if (!channel.encryptedKey) continue;
         try { secrets.channels.set(channel.id, agent.store.key(channel.id)); } catch { unreadable++; }
@@ -530,19 +530,19 @@ function installHandlers() {
         const apiKey = secrets.channels.get(channel.id);
         try {
           const before = new Set(settingsHere().channels.map(c => c.id));
-          agent.configure({ op: 'save', channel: { name: channel.name, baseUrl: channel.baseUrl, model: channel.model, ...(apiKey ? { apiKey } : {}) } });
+          agent.configure({ op: 'save', channel: { name: channel.name, baseUrl: channel.baseUrl, model: channel.model, ...(channel.maxOutput ? { maxOutput: channel.maxOutput } : {}), ...(apiKey ? { apiKey } : {}) } });
           mapping.set(channel.id, settingsHere().channels.find(c => !before.has(c.id)).id);
           report.channels++;
           if (apiKey) report.keys++;
         } catch (error) { report.failed.push(tr('通道 {0}：{1}', channel.name || channel.model, error.message)); }
       }
-      // A computer that had no channels takes over which one is in use, the fallback and the round limit.
+      // A computer that had no channels takes over which one is in use and the fallback.
       if (!hadChannels) {
         const active = mapping.get(opened.channels.activeId);
         const fallback = mapping.get(opened.channels.fallbackId);
         try {
           if (active) agent.configure({ op: 'use', id: active });
-          agent.configure({ op: 'options', ...(fallback && fallback !== active ? { fallbackId: fallback } : {}), ...(Number.isInteger(opened.channels.maxRounds) ? { maxRounds: opened.channels.maxRounds } : {}) });
+          if (fallback && fallback !== active) agent.configure({ op: 'options', fallbackId: fallback });
         } catch (error) { report.failed.push(tr('通道设置：{0}', error.message)); }
       }
     }

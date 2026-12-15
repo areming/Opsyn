@@ -3,20 +3,20 @@
 // Safety invariants (enforced here in code, never left to the model):
 //   1. Only the hosts selected for the task can be reached (routes contain nothing else).
 //   2. Plan mode has no tool that can change a server.
-//   3. write_file needs a read of the same path in this run with a matching sha256.
+//   3. write_file and edit_file need a read of the same path in this run with a matching sha256.
 //   4. A host with an operation of unknown outcome (timeout, interruption, crash, resumed task)
 //      accepts no further change until a read-only observation (inspect / read_file) succeeds.
 //      Other conversations on the same host are not gates (as with several SSH sessions): each is
 //      told what the others changed there, and a file changed by another since it was read is
-//      never overwritten (write_file compares sha256 on the server).
+//      never overwritten (file writes compare sha256 on the server).
 //   5. User input that arrives mid-run invalidates any in-flight model response; nothing it
-//      planned is executed.
+//      planned is executed. Nor is any tool call of a reply cut off by the output limit.
 //   6. "completed" needs a successful on-server result after the last change.
 //   7. Redaction applies to what leaves the trust boundary, never to what is executed.
-const { tr } = require('../i18n.cjs');
+const { tr, N_ } = require('../i18n.cjs');
 const { randomUUID, createHash } = require('node:crypto');
 const { TaskStore, now } = require('./store.cjs');
-const { TOOLS, MUTATING, toolsFor, validate, define } = require('./tools.cjs');
+const { TOOLS, MUTATING, FILE_WRITES, filePage, applyEdits, editsText, toolsFor, validate, define } = require('./tools.cjs');
 const prompt = require('./prompt.cjs');
 const memory = require('./memory.cjs');
 const footprint = require('./footprint.cjs');
@@ -34,6 +34,11 @@ const { identityKey } = require('../host-os.cjs');
 
 const SYNC_WAIT_SECONDS = 60;
 const OUTPUT_LIMIT = 8000;
+// What one round of tool calls may bring into the conversation. Reads and output past it come in
+// smaller pages (never less than PAGE_MIN), so reading many files at once cannot fill the context.
+const READ_PAGE = 16000;
+const ROUND_BUDGET = 48000;
+const PAGE_MIN = 2000;
 const MAX_EVENTS = 3000;
 // Conversations executing at the same time. A fuse, not a product limit: dozens of runs opening
 // connections to one host at once would trip sshd's MaxStartups (10 by default) and fail at random.
@@ -41,17 +46,43 @@ const MAX_RUNS = 16;
 const RUNNING_STATES = new Set(['running']);
 
 const INSPECT = {
-  overview: "printf '=== SYSTEM ===\\n'; uname -srm; grep PRETTY_NAME /etc/os-release 2>/dev/null; uptime; printf '\\n=== RESOURCES ===\\n'; nproc 2>/dev/null; free -m 2>/dev/null; df -hP -x tmpfs -x devtmpfs -x overlay 2>/dev/null; printf '\\n=== NETWORK ===\\n'; ip -brief address 2>/dev/null; ss -lntup 2>/dev/null | head -40; printf '\\n=== SERVICES ===\\n'; systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -60; systemctl --failed --no-pager --no-legend 2>/dev/null",
+  overview: "printf '=== SYSTEM ===\\n'; uname -srm; grep PRETTY_NAME /etc/os-release 2>/dev/null; uptime; printf '\\n=== LOGIN ===\\n'; id 2>/dev/null; printf 'shell: %s\\n' \"$SHELL\"; printf 'available:'; for c in sudo systemctl rc-service apt-get dnf yum apk pacman zypper brew pkg docker podman nginx caddy apache2 httpd ufw firewall-cmd nft iptables bt 1pctl pm2 supervisorctl python3 node java php; do command -v $c >/dev/null 2>&1 && printf ' %s' $c; done; printf '\\n'; printf '\\n=== RESOURCES ===\\n'; nproc 2>/dev/null; free -m 2>/dev/null; df -hP -x tmpfs -x devtmpfs -x overlay 2>/dev/null; printf '\\n=== NETWORK ===\\n'; ip -brief address 2>/dev/null; ss -lntup 2>/dev/null | head -40; printf '\\n=== SERVICES ===\\n'; systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -60; systemctl --failed --no-pager --no-legend 2>/dev/null",
   docker: "docker ps -a --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}' 2>&1 | head -80; printf '\\n=== IMAGES ===\\n'; docker images --format 'table {{.Repository}}:{{.Tag}}\\t{{.Size}}' 2>&1 | head -60",
   service: target => `systemctl status --no-pager --lines=0 -- ${quote(target)} 2>&1 | head -20; printf '\\n=== LOG ===\\n'; journalctl -u ${quote(target)} -n 60 --no-pager 2>&1 | tail -60`,
   process: target => `ps -eo pid,ppid,user,stat,etime,pcpu,pmem,args | grep -F -- ${quote(target)} | grep -v 'grep -F' | head -40`,
 };
+
+// Failures that come from working over SSH rather than from the command itself, said with what to do:
+// otherwise a model tries the same thing again in other words.
+const SSH_FAILURES = [
+  [/sudo: (?:a password is required|a terminal is required|no tty present)/i, N_('登录用户不能免密 sudo。换不需要 root 的做法；确实需要时用 ask 说明要 root 权限做什么，不要索要密码')],
+  [/(?:the input device is not a TTY|not a tty|must be run from a terminal|Inappropriate ioctl for device)/i, N_('这里没有终端：去掉 -t / -it，或改用命令的非交互参数')],
+  [/(?:Could not get lock|Unable to acquire the dpkg|Another app is currently holding the yum lock|waiting for .*lock.*(?:apt|dpkg|rpm))/i, N_('包管理器正被别的进程占用（常见于系统自动更新）：看清是谁在用，等它结束再试，不要删除锁文件')],
+  [/No space left on device/i, N_('磁盘或 inode 已满：先用 df -h 和 df -i 看清是哪个分区')],
+  [/Read-only file system/i, N_('这个位置是只读的：先查挂载方式和内核日志，不要直接重新挂载')],
+];
+function sshHint(exitCode, output) {
+  if (!exitCode) return '';
+  const known = SSH_FAILURES.find(([pattern]) => pattern.test(output));
+  if (known) return tr(known[1]);
+  return exitCode === 127 ? tr('找不到命令：可能没有安装，也可能不在非登录 shell 的 PATH 里；用 command -v 或绝对路径确认') : '';
+}
 
 function clip(text, limit) {
   if (!text || text.length <= limit) return text || '';
   const head = Math.floor(limit * 0.25);
   return text.slice(0, head) + tr('\n…（省略 {0} 字符）…\n', text.length - limit) + text.slice(-(limit - head));
 }
+
+// What the model is told after its reply was cut off (model-facing, so Chinese like the prompts).
+function cutOffNote({ tools, content, thought }) {
+  const head = '[系统提醒，非用户消息] 你上一次的回复达到单次输出上限，被截断了。';
+  if (tools.length) return head + `其中的工具调用（${[...new Set(tools)].join('、')}）不完整，没有执行，服务器没有因此改动。不要原样重发，把它拆小：改已有文件用 edit_file，一次只改几处；很长的新文件先写骨架，再用 edit_file 分次补全；很长的脚本拆成几步。`;
+  if (content) return head + '从断开的地方直接接着写，不要重复已经写出的内容，也不要道歉或说明。其余部分尽量简短。';
+  return head + (thought ? '额度都用在了思考上，还没有给出任何内容。' : '还没有给出任何内容。') + '少想一些，直接给出下一步：一个简短的工具调用或简短的回答。';
+}
+// Redaction leaves these in what the model reads; written to a file they would replace the real secret.
+const REDACTED = /\[已隐藏(?:凭据|私钥|令牌)?\]/;
 
 // JSON with sorted keys: the same call written with its arguments in another order is the same call.
 function stable(value) {
@@ -67,14 +98,23 @@ function stable(value) {
 // again, longer each time (seconds; the last repeats), for up to `patience` seconds in all. The run
 // stays where it is meanwhile; past that it pauses (not fails) and carries on when told to continue.
 const MODEL_RETRY = { delays: [2, 5, 10, 20, 30, 60], patience: 600 };
+// A reply cut off by the output limit is gone on with, this many times in a row at most. When the
+// channel sets no limit, going on asks for a larger one than the service's default.
+const CUT_OFF_TRIES = 4;
+const RAISED_OUTPUT = 32768;
+// Work goes on as long as it gets somewhere: there is no setting for how long. Every REVIEW_EVERY calls
+// without a word from the user the model looks back at whether it does; MAX_ROUNDS is only the fuse
+// for one that never notices (the repeat brakes below stop the ordinary ways of going in circles).
+const MAX_ROUNDS = 300;
+const REVIEW_EVERY = 40;
 const REPEAT_FAILURES = 3;      // the same failing call (or the same refusal) this many times: stop
 const REPEAT_DISCONNECTS = 2;   // the same command dropped the connection this many times: stop
 const ATTEMPTS_KEPT = 200;
 function streakOf(task) {
-  return (task.streak ||= { rounds: 0, attempts: {}, reviewed: false });
+  return (task.streak ||= { rounds: 0, attempts: {}, reviewedAt: 0 });
 }
 function resetStreak(task) {
-  task.streak = { rounds: 0, attempts: {}, reviewed: false };
+  task.streak = { rounds: 0, attempts: {}, reviewedAt: 0 };
 }
 
 // Model usage per conversation, for the meter on the assistant page: every call the conversation
@@ -95,7 +135,8 @@ function meter(task, { result, model, ms, kind = 'round', failed = false }) {
 }
 
 class AgentService {
-  constructor({ directory, vault, hosts, verify, notify = () => {}, complete = model.complete, probe = model.probe, listModels = model.listModels, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY }) {
+  constructor({ directory, vault, hosts, verify, notify = () => {}, complete = model.complete, probe = model.probe, listModels = model.listModels, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY, maxRounds = MAX_ROUNDS }) {
+    this.maxRounds = maxRounds;
     this.syncWaitSeconds = syncWaitSeconds;
     this.modelRetry = modelRetry;
     this.store = new TaskStore(directory, vault);
@@ -160,7 +201,7 @@ class AgentService {
   async test({ id } = {}) {
     const channel = this.store.config.channels.find(c => c.id === (id || this.store.config.activeId));
     if (!channel) throw new Error(tr('请先保存模型设置'));
-    const target = { baseUrl: channel.baseUrl, model: channel.model, apiKey: this.store.key(channel.id) };
+    const target = { baseUrl: channel.baseUrl, model: channel.model, apiKey: this.store.key(channel.id), maxOutput: channel.maxOutput || 0 };
     // First the plainest request (address, key, model), then the assistant's own kind (streamed, with a
     // tool): a failure says which of the two, not only that something failed.
     await this.probe({ ...target, signal: AbortSignal.timeout(30000) });
@@ -491,6 +532,7 @@ class AgentService {
       ...(args.purpose ? { purpose: run.redact.text(args.purpose) } : {}),
       ...(name === 'run' ? { command: run.redact.text(args.command) } : name === 'upload' ? { path: tr('{0}（上传附件）', args.directory) }
         : name === 'scope' ? { scope: run.redact.deep({ summary: args.summary, change: args.change, keep: args.keep }), command: run.redact.text(scopeText(args)) } : { path: args.path }),
+      ...(name === 'edit_file' ? { changes: clip(run.redact.text(editsText(args.edits)), 6000) } : {}),
       ...(outside.length ? { outside } : {}),
     };
     this.held.set(task.id, { key, name, args: structuredClone(args) });
@@ -506,7 +548,7 @@ class AgentService {
     const { task } = run;
     if (!delegated(task) || !task.scope || !args.hostId) return [];
     const where = { change: task.scope.change, created: task.created || [], scratch: [footprint.workDirectory(task.id)] };
-    if (name === 'write_file') return args.sha256 === 'missing' ? [] : scope.outside([args.path], where);
+    if (FILE_WRITES.has(name)) return name === 'write_file' && args.sha256 === 'missing' ? [] : scope.outside([args.path], where);
     if (name === 'run') return scope.outside(scope.writeTargets(args.command), where);
     return [];
   }
@@ -722,6 +764,7 @@ class AgentService {
     const controller = new AbortController();
     const resources = this.hosts.list().filter(h => task.hostIds.includes(h.id)).map(h => ({
       id: h.id, name: h.name, address: h.address, os: h.operatingSystem?.name || '',
+      login: h.id === LOCAL || !h.username ? '' : tr('以 {0} 登录，SSH 端口 {1}{2}', h.username, h.port || 22, h.jumpHostId ? tr('，经跳板机 {0} 连接', this.hosts.list().find(j => j.id === h.jumpHostId)?.name || '') : ''),
       ...(() => { const { level, rules } = this.hostLevel(h.id); return level === 'standard' ? {} : { level: LEVELS[level], confirms: rules.map(r => EXTRA_RULES[r].label) }; })(),
     }));
 
@@ -739,6 +782,7 @@ class AgentService {
       observed: new Map(),      // hostId -> sequence of last successful read-only observation
       mustObserve: changedBefore,
       reads: new Map(),         // hostId\0path -> sha256 read in this run
+      read: new Map(),          // hostId\0path -> { sha256, upTo }: the lines seen from the first on (Infinity: all)
       lastMutationAt: 0,
       lastSuccessAt: 0,
       based: new Set(),         // hosts whose footprint baseline was ensured in this run
@@ -767,6 +811,8 @@ class AgentService {
     task.status = 'running';
     task.notice = '';
     task.model = settings.model;
+    delete task.stopped;
+    if (task.contextFit && task.contextFit.model !== settings.model) delete task.contextFit;
     task.recovery = null;
     this.store.save(task, true);
     this.notify({ type: 'agent', taskId: task.id });
@@ -780,6 +826,10 @@ class AgentService {
         } else if (error.unavailable) {
           task.status = 'paused';
           task.notice = tr('模型接口一直不可用（{0}），等了 {1} 分钟，先停下来。进度已保存，模型恢复后点“继续”接着做。', redact.text(error.message), Math.max(1, Math.round(error.unavailable / 60000)));
+        } else if (error.cutOff) {
+          task.status = 'paused';
+          task.stopped = 'model';   // going on as it is would stop at the same place (delegate.cjs says so)
+          task.notice = error.message;
         } else {
           task.status = 'failed';
           task.notice = redact.text(error.message);
@@ -813,16 +863,16 @@ class AgentService {
       controller.signal.throwIfAborted();
       this.deliverFollowups(task);
       const revision = task.inputRevision || 0;
-      const streak = streakOf(task), max = run.settings.maxRounds;
+      const streak = streakOf(task), max = this.maxRounds;
       if (streak.rounds >= max) {
         task.status = 'paused';
         task.notice = tr('连续 {0} 次模型调用还没有完成，先停下来。进度已保存，看一下情况后可以继续。', max);
         this.event(task, 'notice', task.notice);
         break;
       }
-      // Halfway with no word from the user: look back before spending the rest.
-      if (!streak.reviewed && streak.rounds >= Math.max(8, Math.floor(max / 2))) {
-        streak.reviewed = true;
+      // A long stretch with no word from the user: look back before going on.
+      if (streak.rounds - (streak.reviewedAt || 0) >= Math.min(REVIEW_EVERY, Math.max(8, Math.floor(max / 2)))) {
+        streak.reviewedAt = streak.rounds;
         task.messages.push({ role: 'user', content: tr('[系统提醒，非用户消息] 用户上次发言后你已经用了 {0} 次模型调用。回顾最近的尝试：如果同一个问题反复修改、重启后仍不生效，或者在几种做法之间来回，说明当前思路没有进展——不要再试，调用 finish（outcome 用 needs_input），写清已确认的事实、试过的办法和建议的下一步。确有进展就继续。', streak.rounds) });
       }
       run.rounds++;
@@ -856,6 +906,7 @@ class AgentService {
         continue;
       }
       nudges = 0;
+      run.taken = 0;
 
       for (const call of calls) {
         if (task.status !== 'running') {
@@ -879,17 +930,42 @@ class AgentService {
     }
   }
 
+  // Room left for one tool result in this round, up to `most` characters.
+  room(run, most) {
+    const scale = memory.scaleOf(run.task);
+    return Math.floor(Math.max(PAGE_MIN, Math.min(most * scale, ROUND_BUDGET * scale - (run.taken || 0))));
+  }
+
+  // The model refused the conversation as longer than its context window: halve what is sent of it
+  // (memory.cjs), from now on in this conversation, and summarise what no longer fits. False when
+  // it is already as short as it gets.
+  async shrink(run, tools) {
+    const { task, settings } = run;
+    const scale = memory.scaleOf(task) / 2;
+    if (scale < memory.limits.SCALE_MIN) return false;
+    task.contextFit = { model: settings.model, scale };
+    await this.manageContext(run, tools);
+    this.store.save(task);
+    return true;
+  }
+
   async callModel(run, tools) {
     const { task, settings, controller } = run;
-    const messages = this.context(run);
+    let base = this.context(run);
+    const revision = task.inputRevision || 0;
+    let messages = base;
     let outage = null;   // { since, tries, event }: the endpoint has been failing since
+    // A reply cut off by the output limit: the text so far (the rest is joined to it, so the
+    // conversation keeps one whole reply), its place in the conversation, and how often in a row.
+    const cut = { text: '', event: null, tries: 0 };
     for (;;) {
-      let event = null;
+      let event = cut.event;
       let thinking = '', thinkingSent = 0;
       const started = Date.now();
       try {
         const result = await this.complete({
           baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, messages, tools,
+          maxOutput: settings.maxOutput || run.raisedOutput || 0,
           signal: controller.signal,
           // Live thinking preview: a redacted rolling window, last line only, at most ~4 updates a second.
           onReasoning: text => {
@@ -907,6 +983,7 @@ class AgentService {
             this.notify({ type: 'agent-delta', taskId: task.id, eventId: event.id, text: safe });
           },
         });
+        if (cut.text) result.message.content = cut.text + (result.message.content || '');
         const content = result.message.content;
         if (content) {
           event ||= this.event(task, 'assistant', '');
@@ -917,14 +994,74 @@ class AgentService {
         meter(task, { result, model: settings.model, ms: Date.now() - started });
         return { ...result, event };
       } catch (error) {
+        if (error.truncated && !controller.signal.aborted) {
+          const part = error.truncated;
+          meter(task, { result: part, model: settings.model, ms: Date.now() - started });
+          task.tokens += part.tokens;
+          outage = null;
+          // Text alone is kept and gone on with; the words before a cut-off tool call are said again with it.
+          if (part.content && !part.tools.length) cut.text += part.content;
+          if (cut.text) {
+            cut.event = event || this.event(task, 'assistant', '', { streaming: true });
+            cut.event.content = run.redact.text(cut.text);
+          } else if (event) task.events = task.events.filter(e => e !== event);
+          this.store.save(task);
+          this.notify({ type: 'agent', taskId: task.id });
+          const partial = { message: { role: 'assistant', content: cut.text || null }, tokens: 0, usage: part.usage, event: cut.event };
+          if (revision !== (task.inputRevision || 0)) {   // the user has spoken meanwhile: the loop drops this reply
+            if (cut.event) cut.event.streaming = false;
+            return partial;
+          }
+          if (++cut.tries >= CUT_OFF_TRIES) {
+            if (cut.event) { cut.event.streaming = false; task.messages.push(run.redact.deep(partial.message)); }
+            const cap = settings.maxOutput || run.raisedOutput;
+            throw Object.assign(new Error(tr('模型的回复连续 {0} 次达到输出上限{1}，先停下来，进度已保存。可以在设置 → 模型里调高这个通道的单次输出上限，或换用输出上限更大的模型，再继续。', cut.tries, cap ? tr('（{0} tokens）', cap) : '')), { cutOff: true });
+          }
+          if (!settings.maxOutput && run.raisedOutput === undefined) run.raisedOutput = RAISED_OUTPUT;
+          task.rounds++;
+          streakOf(task).rounds++;
+          messages = [...base, ...(cut.text ? [{ role: 'assistant', content: run.redact.text(cut.text) }] : []), { role: 'user', content: cutOffNote(part) }];
+          continue;
+        }
+        // The service refuses the larger limit asked for here, not one the person set (too large for the model,
+        // or for the credit left: some reserve it up front): back to its default.
+        if (run.raisedOutput && !settings.maxOutput && [400, 402, 422].includes(error.status) && !controller.signal.aborted) {
+          run.raisedOutput = 0;
+          // Refused because reply and conversation together do not fit: the window was what cut it off.
+          if (error.overflow && await this.shrink(run, tools)) {
+            const note = messages.slice(base.length);
+            base = this.context(run);
+            messages = [...base, ...note];
+          }
+          continue;
+        }
+        if (error.overflow && !controller.signal.aborted) {
+          meter(task, { model: settings.model, ms: Date.now() - started, failed: true });
+          if (!await this.shrink(run, tools)) {
+            throw Object.assign(new Error(tr('对话已经整理到最短，仍然超出模型的上下文窗口，先停下来，进度已保存。请换用上下文更大的模型，或调大自建模型的上下文长度，再继续。')), { cutOff: true });
+          }
+          const note = messages.slice(base.length);
+          base = this.context(run);
+          messages = [...base, ...note];
+          continue;
+        }
+        // Nothing more to say after a cut: the text so far was the whole reply.
+        if (cut.text && error.empty && !controller.signal.aborted) {
+          cut.event.streaming = false;
+          this.store.save(task);
+          return { message: { role: 'assistant', content: cut.text }, tokens: 0, usage: {}, event: cut.event };
+        }
         if (!controller.signal.aborted) meter(task, { model: settings.model, ms: Date.now() - started, failed: true });
-        if (event) task.events = task.events.filter(e => e !== event);
+        if (cut.event) cut.event.content = run.redact.text(cut.text);   // the next attempt goes on from here
+        else if (event) task.events = task.events.filter(e => e !== event);
         // Rate-limited or out of quota: switch this run to the fallback channel, once.
         const fallback = settings.fallback;
         if (!controller.signal.aborted && [402, 429].includes(error.status) && fallback) {
           const note = tr('{0} 限流或额度用完，改用备用通道的 {1}。', settings.model, fallback.model);
           if (!task.events.some(e => e.type === 'notice' && e.content === note)) this.event(task, 'notice', note);   // once per conversation
-          Object.assign(settings, { baseUrl: fallback.baseUrl, model: fallback.model });
+          Object.assign(settings, { baseUrl: fallback.baseUrl, model: fallback.model, maxOutput: fallback.maxOutput });
+          delete run.raisedOutput;
+          delete task.contextFit;   // measured on the other model
           run.key = fallback.key;
           delete settings.fallback;
           task.model = settings.model;
@@ -953,7 +1090,7 @@ class AgentService {
     const { task } = run;
     const name = id => run.resources.find(h => h.id === id)?.name || id;
     const tail = last ?? prompt.tail({
-      task, roundsLeft: run.settings.maxRounds - streakOf(task).rounds,
+      task, roundsLeft: this.maxRounds - streakOf(task).rounds,
       unverified: this.unverified(run).map(name),
       approvedPlan: task.approvedPlan,
       footprints: Object.entries(task.footprint || {})
@@ -982,8 +1119,11 @@ class AgentService {
     const started = Date.now();
     try {
       const result = await this.complete({
-        baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, tools,
+        baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, tools, maxOutput: settings.maxOutput || run.raisedOutput || 0,
         messages: this.context(run, memory.SUMMARY_REQUEST), signal: controller.signal,
+      }).catch(error => {   // a summary cut off near its end is still better than none
+        if (!error.truncated?.content) throw error;
+        return { message: { content: error.truncated.content }, tokens: error.truncated.tokens, usage: error.truncated.usage };
       });
       task.tokens += result.tokens;
       meter(task, { result, model: settings.model, ms: Date.now() - started, kind: 'summary' });
@@ -1085,7 +1225,7 @@ class AgentService {
         return out;
       };
       // Only a file write (read, compare, replace) needs the host to itself; commands run side by side.
-      result = name === 'write_file' || name === 'upload' ? await this.withHostLock(args.hostId, execute) : await execute();
+      result = FILE_WRITES.has(name) || name === 'upload' ? await this.withHostLock(args.hostId, execute) : await execute();
       event.status = result.status === 'running' ? 'running'
         : result.status && result.status !== 'completed' ? result.status
         : result.error ? 'failed' : 'completed';
@@ -1109,6 +1249,7 @@ class AgentService {
     // The last overview of each host, as the model saw it (redacted), for lookOver.
     if (name === 'inspect' && event.args.topic === 'overview' && result.status === 'completed' && typeof result.output === 'string') (task.overviews ||= {})[event.args.hostId] = result.output;
     event.result = result;
+    run.taken = (run.taken || 0) + JSON.stringify(result ?? null).length;
     event.finishedAt = now();
     if (!controller.signal.aborted) this.countFailure(run, name, event.args, result, event.status);
     if (!controller.signal.aborted && ran && event.status === 'failed' && delegated(task)) streakOf(task).failures = (streakOf(task).failures || 0) + 1;
@@ -1128,17 +1269,24 @@ class AgentService {
       const made = scope.inventedEmails(args.command, said);
       if (made.length) throw new Error(tr('没有人给过邮箱 {0}：会留在外部服务上的邮箱、域名、联系人不要自己编，用 ask 问协作者', made.join(tr('、'))));
     }
-    if (delegated(task) && !task.scope && (name === 'write_file' || (name === 'run' && scope.outside(scope.writeTargets(args.command), { scratch: [footprint.workDirectory(task.id)] }).length))) {
+    if (delegated(task) && !task.scope && (FILE_WRITES.has(name) || (name === 'run' && scope.outside(scope.writeTargets(args.command), { scratch: [footprint.workDirectory(task.id)] }).length))) {
       throw Object.assign(new Error(tr('这是改动类工作：先用 scope 说明要改动哪些路径、哪些已有的东西不碰，协作者认可后再改（/tmp 和工作目录里的东西不受限制）')), { refusal: 'scope' });
     }
     if (MUTATING.has(name) && this.unverified(run).includes(args.hostId)) {
       throw new Error(tr('这台主机有结果未知的操作（或任务刚恢复），先用 inspect 或 read_file 核实现场，再做变更'));   // invariant 4
     }
-    if ((name === 'write_file' && args.content.includes(memory.OMITTED)) || (name === 'run' && args.command.includes(memory.OMITTED))) {
+    const written = name === 'write_file' ? [args.content] : name === 'edit_file' ? args.edits.flatMap(e => [e.old, e.new]) : [];
+    if (written.some(s => s.includes(memory.OMITTED)) || (name === 'run' && args.command.includes(memory.OMITTED))) {
       throw new Error(tr('参数里有对话记录中的省略标记，不是真实内容。需要原文时先 read_file 查看，再写完整内容'));
     }
-    if (name === 'write_file' && args.sha256 !== 'missing' && run.reads.get(args.hostId + '\0' + args.path) !== args.sha256) {
+    if (written.some(s => REDACTED.test(s))) {
+      throw new Error(tr('内容里有“已隐藏”的凭据标记，写进文件会覆盖真实的凭据。用 edit_file 只改其他部分，修改片段里不要包含凭据所在的内容'));
+    }
+    if (FILE_WRITES.has(name) && (name === 'edit_file' || args.sha256 !== 'missing') && run.reads.get(args.hostId + '\0' + args.path) !== args.sha256) {
       throw new Error(tr('写入前先用 read_file 读取这个文件，并传入它返回的 sha256'));   // invariant 3
+    }
+    if (name === 'write_file' && args.sha256 !== 'missing' && run.read.get(args.hostId + '\0' + args.path)?.upTo !== Infinity) {
+      throw new Error(tr('这个文件只读了一部分，整份重写会丢掉没读到的内容。用 edit_file 改需要改的片段，或先把其余部分读完'));
     }
     if (name === 'finish' || name === 'ask' || name === 'plan') {
       if ([...run.remote.jobs.values()].some(job => RUNNING_STATES.has(job.status))) throw new Error(tr('还有命令在运行，先 wait 等它结束或 cancel'));
@@ -1196,17 +1344,36 @@ class AgentService {
       }
       case 'read_file': {
         const file = await remote.readFile(args.hostId, args.path);
-        run.reads.set(args.hostId + '\0' + args.path, file.sha256);
+        const key = args.hostId + '\0' + args.path;
+        const page = filePage(file.content, { startLine: args.startLine, lines: args.lines, limit: this.room(run, READ_PAGE), redact: run.redact.text });
+        // How far the model has read it, without gaps from the first line: a whole-file write needs all of it.
+        const before = run.read.get(key);
+        const upTo = before?.sha256 === file.sha256 ? before.upTo : 0;
+        run.read.set(key, { sha256: file.sha256, upTo: before?.sha256 === file.sha256 && before.upTo === Infinity ? Infinity
+          : page.clipped || page.startLine > upTo + 1 ? upTo
+          : page.endLine >= page.total && !file.truncated ? Infinity : Math.max(upTo, page.endLine) });
+        run.reads.set(key, file.sha256);
         if (!file.truncated) (run.endings ||= new Map()).set(args.hostId + '\0' + args.path, file.content.endsWith('\n'));
         this.observe(run, args.hostId);
-        return { path: file.path, size: file.size, modifiedAt: file.modifiedAt, sha256: file.sha256, truncated: file.truncated, content: file.content };
+        return { path: file.path, size: file.size, modifiedAt: file.modifiedAt, sha256: file.sha256, truncated: file.truncated,
+          ...(page.whole ? {} : { shown: tr('第 {0}–{1} 行，共 {2} 行', page.startLine, page.endLine, page.total) + (page.clipped ? tr('（这一行太长，只显示开头）') : ''),
+            ...(file.truncated ? { notice: tr('文件超过 1 MB，只能读到前 1 MB，也不能用 edit_file 修改；请用 run 配合 grep、sed 查看和修改。') } : {}) }),
+          content: page.text };
+      }
+      // Becomes a whole-file write of the same path (compared, backed up and undone like any other),
+      // worked out from the file as it is on the server now, not from what the model remembers.
+      case 'edit_file': {
+        const file = await remote.readFile(args.hostId, args.path);
+        if (file.sha256 !== args.sha256) throw new Error(tr('文件内容已变化或过大，请重新读取，不能按旧内容覆盖'));
+        if (createHash('sha256').update(file.content).digest('hex') !== file.sha256) throw new Error(tr('这个文件不是 UTF-8 文本，不能用 edit_file 修改'));
+        return this.dispatch(run, 'write_file', { hostId: args.hostId, path: args.path, content: applyEdits(file.content, args.edits), sha256: args.sha256, exact: true });
       }
       case 'write_file': {
         if (task.fileChanges.filter(r => r.state === 'applied').length >= 128) throw new Error(tr('本任务的可撤销文件改动已达 128 项'));
         const key = args.hostId + '\0' + args.path;
         // Keep the file's final newline. Some models cannot end tool arguments with one; asking them
         // to add it and write again made one write the same file ten times.
-        const keptEnding = !!run.endings?.get(key) && !args.content.endsWith('\n');
+        const keptEnding = !args.exact && !!run.endings?.get(key) && !args.content.endsWith('\n');
         const content = keptEnding ? args.content + '\n' : args.content;
         // Writing what is already there changes nothing: say so instead of writing (a repeat is braked).
         if (args.sha256 !== 'missing' && createHash('sha256').update(content).digest('hex') === args.sha256) {
@@ -1217,6 +1384,8 @@ class AgentService {
           const record = await remote.writeFile(args.hostId, args.path, content, args.sha256);
           this.settleOperation(task, op, 'done');
           run.reads.set(key, record.sha256);
+          // Written whole: the model knows all of it. After an edit it knows as much as before.
+          run.read.set(key, { sha256: record.sha256, upTo: !args.exact || run.read.get(key)?.upTo === Infinity ? Infinity : 0 });
           run.endings?.set(key, content.endsWith('\n'));
           const notice = keptEnding ? tr('原文件以换行结尾，新内容没有，已补上了末尾换行（其余内容原样写入）。') : undefined;
           return { path: args.path, sha256: record.sha256, bytes: record.bytes, backedUp: !!record.backup, ...(notice ? { notice } : {}) };
@@ -1336,9 +1505,12 @@ class AgentService {
     if (job.exitCode !== null && job.exitCode !== undefined) result.exitCode = job.exitCode;
     const stdout = job.stdout || '';
     const stderr = job.stderr || '';
-    result.output = clip(stdout, stderr ? OUTPUT_LIMIT * 0.7 : OUTPUT_LIMIT) + (stderr ? '\n[stderr]\n' + clip(stderr, OUTPUT_LIMIT * 0.3) : '');
+    const most = this.room(run, OUTPUT_LIMIT);
+    result.output = clip(stdout, stderr ? most * 0.7 : most) + (stderr ? '\n[stderr]\n' + clip(stderr, most * 0.3) : '');
     if (job.truncated) result.note = tr('输出很长，只保留了最后部分');
     if (job.error) result.error = job.error;
+    const hint = sshHint(job.exitCode, stderr + '\n' + stdout.slice(-2000));
+    if (hint) result.hint = hint;
     if (job.status === 'running') result.hint = tr('仍在运行，用 wait 并传入 id "{0}"', result.id);
     if (['timeout', 'interrupted'].includes(job.status)) result.warning = tr('结果未知。继续变更前先用 inspect 或 read_file 核实现场');
     return result;
@@ -1462,7 +1634,7 @@ class AgentService {
     for (const e of task.events || []) {
       if (e.type !== 'tool' || e.args?.hostId !== hostId || e.status === 'refused') continue;
       if (e.name === 'run' && typeof e.args.command === 'string') commands.push(e.args.command);
-      if (e.name === 'write_file' && typeof e.args.path === 'string') { paths.push(e.args.path); if (e.args.sha256 && e.args.sha256 !== 'missing') existed.push(e.args.path); }
+      if (FILE_WRITES.has(e.name) && typeof e.args.path === 'string') { paths.push(e.args.path); if (e.args.sha256 && e.args.sha256 !== 'missing') existed.push(e.args.path); }
       if (e.name === 'upload' && typeof e.args.directory === 'string') paths.push(e.args.directory);
     }
     const arrived = task.arrived?.[hostId] || [];

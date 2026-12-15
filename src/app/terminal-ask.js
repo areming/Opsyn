@@ -83,6 +83,7 @@ export function toolLabel(event) {
     case 'run': return a.purpose ? `${shorten(a.purpose, 60)}  ${shorten(a.command, 40)}` : tr('运行 {0}', shorten(a.command, 80));
     case 'inspect': return { overview: tr('检查系统概况'), docker: tr('查看 Docker 容器'), service: tr('检查服务 {0}', a.target || ''), process: tr('查找进程 {0}', a.target || '') }[a.topic] || tr('只读检查');
     case 'read_file': return tr('读取 {0}', a.path || '');
+    case 'edit_file':
     case 'write_file': return tr('{0}{1}（可撤销）', a.purpose ? shorten(a.purpose, 60) + '  ' : tr('修改 '), a.path || '');
     case 'upload': return tr('上传附件');
     case 'wait': return tr('等待后台命令');
@@ -509,7 +510,8 @@ class Session {
       }
       case 'approval-request': {
         const r = event.request;
-        return sgr('33', tr('⚠  需要确认：') + this.at(r.hostId) + (r.purpose ? `${r.purpose}（${r.reason}）` : r.reason)) + '\r\n' + (r.command ? sgr('36', '  $ ' + r.command.replace(/\n/g, '\r\n    ')) : sgr('36', tr('  写入 ') + r.path)) + '\r\n';
+        return sgr('33', tr('⚠  需要确认：') + this.at(r.hostId) + (r.purpose ? `${r.purpose}（${r.reason}）` : r.reason)) + '\r\n' + (r.command ? sgr('36', '  $ ' + r.command.replace(/\n/g, '\r\n    ')) : sgr('36', tr('  写入 ') + r.path)) + '\r\n'
+          + (r.changes ? r.changes.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').split('\n').map(line => (line.startsWith('- ') ? sgr('31', '    ' + line) : line.startsWith('+ ') ? sgr('32', '    ' + line) : dim('    ' + line)) + '\r\n').join('') : '');
       }
       case 'question': {   // the questions themselves are in the panel; a disagreement is said first, with what was seen
         const c = event.request?.concern;
@@ -550,7 +552,7 @@ class Session {
       else if (r.exitCode) shown.push(row(width, ['33', tr('    退出码 {0}', r.exitCode)]));
       return shown.join('\r\n') + '\r\n';
     }
-    if (event.name === 'write_file') return row(width, ['2', this.app.texts?.written || tr('  ⎿ 已写入，可在助手页撤销')]) + '\r\n';
+    if (event.name === 'write_file' || event.name === 'edit_file') return row(width, ['2', this.app.texts?.written || tr('  ⎿ 已写入，可在助手页撤销')]) + '\r\n';
     return '';
   }
 

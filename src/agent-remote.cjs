@@ -9,6 +9,9 @@ const { LocalSession, isLocalRoute } = require('./local-session.cjs');
 const quote = value => "'" + String(value).replace(/'/g, "'\\''") + "'";
 const hash = text => createHash('sha256').update(text).digest('hex');
 const call = (object, method, ...args) => new Promise((resolve,reject) => object[method](...args,(error,value) => error ? reject(error) : resolve(value)));
+// The largest text file the assistant reads or writes whole.
+const FILE_LIMIT = 1024 * 1024;
+
 class AgentRemote {
   constructor({ routes, credentials, verify, signal, recoveryId=null, onFileChange=()=>{}, onStagingChange=()=>{}, onOutput = ()=>{} }) { this.routes = routes; this.credentials = credentials; this.verify = verify; this.signal = signal; this.onOutput=onOutput; this.onFileChange=onFileChange;this.onStagingChange=onStagingChange;this.connections = new Map(); this.jobs = new Map(); this.connecting = new Map();this.recoveryId=/^[a-f0-9-]{36}$/.test(recoveryId||'')?recoveryId:null; }
   async connection(hostId) {
@@ -45,7 +48,7 @@ class AgentRemote {
     const cancel = () => { try { job.stream?.signal('TERM'); } catch {} job.stream?.close(); done('interrupted', tr('已请求停止；远端子进程状态需重新核对，不能假定已撤销')); };
     const disconnected = () => done('interrupted', tr('SSH 连接中断，操作结果未知，重连后请检查实际状态'));
     job.cancel = cancel; this.signal.addEventListener('abort', cancel, { once: true }); ssh.client.once('close', disconnected);
-    job.timer = setTimeout(() => { try { job.stream?.signal('TERM'); } catch {} job.stream?.close(); done('timeout', tr('命令达到时间上限，远端状态需检查')); }, Math.max(1, Math.min(1800, Number(timeoutSeconds) || 300)) * 1000);
+    job.timer = setTimeout(() => { try { job.stream?.signal('TERM'); } catch {} job.stream?.close(); done('timeout', tr('命令达到时间上限，远端状态需检查')); }, Math.max(1, Math.min(3600, Number(timeoutSeconds) || 300)) * 1000);
     try {
       ssh.client.exec(command, (error,stream) => {
         if (error) { done('failed', error.message); return; }
@@ -109,13 +112,13 @@ class AgentRemote {
       const { sftp } = await this.file(hostId,filename), stat = await call(sftp,'stat',filename);
       if (!stat.isFile()) throw new Error(tr('只能读取普通文件'));
       const chunks = []; let bytes = 0;
-      await new Promise((resolve,reject) => { const stream = sftp.createReadStream(filename,{ start:0, end:65535 }); stream.on('data',chunk => { chunks.push(chunk); bytes += chunk.length; if (bytes > 65536) stream.destroy(new Error(tr('文件读取超限'))); }); stream.on('end',resolve); stream.on('error',reject); });
+      await new Promise((resolve,reject) => { const stream = sftp.createReadStream(filename,{ start:0, end:FILE_LIMIT-1 }); stream.on('data',chunk => { chunks.push(chunk); bytes += chunk.length; if (bytes > FILE_LIMIT) stream.destroy(new Error(tr('文件读取超限'))); }); stream.on('end',resolve); stream.on('error',reject); });
       const data = Buffer.concat(chunks); if (data.includes(0)) throw new Error(tr('文件似乎是二进制，请通过终端工具选择合适的检查方式'));
       return { hostId, path: filename, size: stat.size, modifiedAt: new Date(stat.mtime*1000).toISOString(), content: data.toString('utf8'), truncated: stat.size > data.length, sha256: stat.size > data.length ? null : hash(data) };
     });
   }
   async writeFile(hostId, filename, content, expectedSha256) {
-    if (typeof content !== 'string' || Buffer.byteLength(content) > 65536) throw new Error(tr('文件内容上限 64 KB'));
+    if (typeof content !== 'string' || Buffer.byteLength(content) > FILE_LIMIT) throw new Error(tr('文件内容上限 1 MB'));
     if (typeof expectedSha256 !== 'string' || !/^(missing|[a-f0-9]{64})$/.test(expectedSha256)) throw new Error(tr('需先读取文件并提供 sha256；新文件填写 missing'));
     return this.bounded(hostId, async () => {
       const { sftp } = await this.file(hostId,filename); let previous, mode = 0o600;

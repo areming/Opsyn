@@ -9,10 +9,13 @@ const TOTAL_TIMEOUT_MS = 600000;
 const MAX_TOOL_CALLS = 16;
 
 class ModelError extends Error {
-  constructor(message, { status, retryable = false } = {}) {
+  constructor(message, { status, retryable = false, truncated, empty = false, overflow = false } = {}) {
     super(message);
     this.status = status;
     this.retryable = retryable;
+    if (truncated) this.truncated = truncated;   // cut off by the output limit: what had arrived (see finalize)
+    if (empty) this.empty = true;
+    if (overflow) this.overflow = true;   // the conversation is longer than the model's context window
   }
 }
 
@@ -29,6 +32,9 @@ function endpoint(baseUrl) {
 // Where a request went, for a message: the address without its key-free query or fragment.
 const shown = url => url.origin + url.pathname;
 
+// How services say that the request is longer than the model's context window (there is no common code).
+const OVERFLOW = /context[_ ](?:length|window|size|limit)|maximum context|(?:prompt|input|request)[^.]{0,40}too long|exceeds?[^.]{0,60}\bcontext\b|上下文.{0,12}(?:超|过长|限制)|输入.{0,12}(?:过长|超长|超出)/i;
+
 // What an HTTP error from the model API means, said so the person knows what to fix.
 function httpError(status, detail, url) {
   const more = detail ? tr('：') + String(detail).slice(0, 200) : '';
@@ -38,6 +44,7 @@ function httpError(status, detail, url) {
   if (status === 401 || status === 403) return new ModelError(tr('接口拒绝了 API 密钥（HTTP {0}）{1}', status, more), { status });
   if (status === 404 && /model/i.test(detail)) return new ModelError(tr('接口找不到这个模型（HTTP 404）{0}', more), { status });
   if (status === 404) return new ModelError(url ? tr('{0} 不存在（HTTP 404）：请确认地址指向 OpenAI 兼容接口，通常以 /v1 结尾{1}', shown(url), more) : tr('接口地址不存在（HTTP 404）：请确认填写的是 OpenAI 兼容接口的地址，通常以 /v1 结尾{0}', more), { status });
+  if ([400, 413, 422, 500].includes(status) && (status === 413 || OVERFLOW.test(detail))) return new ModelError(tr('对话内容超出了模型的上下文窗口（HTTP {0}）{1}', status, more), { status, overflow: true });
   if (status === 405) return new ModelError(tr('该地址不接受 POST 请求（HTTP 405）：请确认填写的是模型 API 地址（通常以 /v1 结尾），且反向代理放行了 POST'), { status });
   return new ModelError(tr('模型接口返回 HTTP {0}{1}', status, more), { status, retryable: status === 429 || status >= 500 });
 }
@@ -98,25 +105,9 @@ function accumulator(onText, onReasoning = () => {}) {
   };
 }
 
-function finalize(state) {
-  if (state.error) throw new ModelError(tr('模型接口返回错误：') + String(state.error).slice(0, 300), { retryable: true });
-  if (state.finish === 'length') throw new ModelError(tr('模型回复被长度限制截断，请换用输出上限更大的模型或简化任务'));
-  const calls = state.calls.filter(Boolean);
-  if (calls.length > MAX_TOOL_CALLS) throw new ModelError(tr('模型一次返回的工具调用过多'));
-  const seen = new Set();
-  calls.forEach((call, i) => {
-    if (!call.id) call.id = `call_${Date.now().toString(36)}_${i}`;
-    if (seen.has(call.id) || !call.function.name || call.function.arguments.length > 300000) throw new ModelError(tr('模型返回了不完整或重复的工具调用'), { retryable: true });
-    seen.add(call.id);
-    if (!call.function.arguments.trim()) call.function.arguments = '{}';
-  });
-  if (!state.content && !calls.length) throw new ModelError(tr('模型返回了空回复'), { retryable: true });
-  const message = { role: 'assistant', content: state.content || null };
-  if (calls.length) message.tool_calls = calls;
-  if (state.reasoning) message.reasoning_content = state.reasoning.slice(0, 60000);
+function usageOf(state) {
   const usage = state.usage || {};
   return {
-    message,
     tokens: Number(usage.total_tokens) || 0,
     usage: {
       prompt: Number(usage.prompt_tokens) || 0,
@@ -126,25 +117,60 @@ function finalize(state) {
   };
 }
 
+function finalize(state) {
+  if (state.error) {
+    const overflow = OVERFLOW.test(String(state.error));
+    throw new ModelError(tr('模型接口返回错误：') + String(state.error).slice(0, 300), { retryable: !overflow, overflow });
+  }
+  // Cut off by the output limit. Its tool calls are never handed on as calls, only named: even one that
+  // parses may be missing its end. The caller decides how to go on (service.cjs callModel).
+  if (state.finish === 'length') {
+    throw new ModelError(tr('模型回复被长度限制截断，请换用输出上限更大的模型或简化任务'), { truncated: {
+      content: state.content, thought: !!state.reasoning, tools: state.calls.filter(Boolean).map(call => call.function.name).filter(Boolean), ...usageOf(state),
+    } });
+  }
+  const calls = state.calls.filter(Boolean);
+  if (calls.length > MAX_TOOL_CALLS) throw new ModelError(tr('模型一次返回的工具调用过多'));
+  const seen = new Set();
+  calls.forEach((call, i) => {
+    if (!call.id) call.id = `call_${Date.now().toString(36)}_${i}`;
+    if (seen.has(call.id) || !call.function.name || call.function.arguments.length > 300000) throw new ModelError(tr('模型返回了不完整或重复的工具调用'), { retryable: true });
+    seen.add(call.id);
+    if (!call.function.arguments.trim()) call.function.arguments = '{}';
+  });
+  if (!state.content && !calls.length) throw new ModelError(tr('模型返回了空回复'), { retryable: true, empty: true });
+  const message = { role: 'assistant', content: state.content || null };
+  if (calls.length) message.tool_calls = calls;
+  if (state.reasoning) message.reasoning_content = state.reasoning.slice(0, 60000);
+  return { message, ...usageOf(state) };
+}
+
 // Endpoints that refused stream_options (some self-hosted servers check every field): asked without it.
 const noStreamOptions = new Set();
+// Models that take the output limit only under its newer name (max_completion_tokens).
+const newLimitName = new Set();
 async function complete(options) {
-  const key = endpoint(options.baseUrl);
-  if (noStreamOptions.has(key)) return request(options, false);
-  try { return await request(options, true); } catch (error) {
-    if (!(error.status === 400 || error.status === 422) || !/stream_options/i.test(error.message)) throw error;
-    noStreamOptions.add(key);
-    return request(options, false);
+  const key = endpoint(options.baseUrl), modelKey = key + '\0' + options.model;
+  for (;;) {
+    const streamOptions = !noStreamOptions.has(key), limitName = newLimitName.has(modelKey) ? 'max_completion_tokens' : 'max_tokens';
+    try { return await request(options, { streamOptions, limitName }); } catch (error) {
+      if (error.status !== 400 && error.status !== 422) throw error;
+      if (streamOptions && /stream_options/i.test(error.message)) noStreamOptions.add(key);
+      else if (options.maxOutput && limitName === 'max_tokens' && /max_completion_tokens/i.test(error.message)) newLimitName.add(modelKey);
+      else throw error;
+    }
   }
 }
 
-function request({ baseUrl, model, apiKey, messages, tools, signal, onText = () => {}, onReasoning = () => {} }, streamOptions) {
+// maxOutput: the most tokens one reply may take; without it the service's own default applies.
+function request({ baseUrl, model, apiKey, messages, tools, maxOutput, signal, onText = () => {}, onReasoning = () => {} }, { streamOptions, limitName }) {
   const url = new URL(endpoint(baseUrl));
   url.given = baseUrl;
   const body = JSON.stringify({
     model,
     messages,
     stream: true,
+    ...(maxOutput ? { [limitName]: maxOutput } : {}),
     ...(streamOptions ? { stream_options: { include_usage: true } } : {}),
     ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
   });

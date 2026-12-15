@@ -102,6 +102,7 @@ function toolLabel(event) {
     case 'run': return a.purpose ? shorten(a.purpose, 48) : tr('运行 {0}', shorten(a.command, 48));
     case 'inspect': return { overview: tr('检查系统概况'), docker: tr('查看 Docker 容器'), service: tr('检查服务 {0}', a.target || ''), process: tr('查找进程 {0}', a.target || '') }[a.topic] || tr('只读检查');
     case 'read_file': return tr('读取 {0}', basename(a.path));
+    case 'edit_file':
     case 'write_file': return tr('{0}（可撤销）', a.purpose ? shorten(a.purpose, 40) : tr('修改 ') + basename(a.path));
     case 'upload': return tr('上传附件');
     case 'wait': return tr('等待后台命令 {0}', a.id || '');
@@ -110,6 +111,10 @@ function toolLabel(event) {
     default: return null;   // ask / plan / finish show up as cards instead
   }
 }
+
+// What an edit_file step replaced, as removed and added lines.
+const editLines = edits => (edits || []).map(e => [['-', e.old], ['+', e.new]]
+  .flatMap(([mark, text]) => (text ? String(text).replace(/\r?\n$/, '').split(/\r?\n/).map(line => mark + ' ' + line) : [])).join('\n')).join('\n\n');
 
 const CONSOLE_STATE = { completed: 'success', failed: 'failed', timeout: 'failed', interrupted: 'failed', running: 'running', awaiting_approval: 'waiting', refused: 'skipped' };
 
@@ -216,14 +221,11 @@ export function createAssistantPage(element, app) {
     const calls = u?.calls ?? t.rounds ?? 0;
     const tokens = u?.tokens || t.tokens || 0;
     if (!calls && !tokens) return '';
-    const max = state.settings?.maxRounds || 0;
     const streak = t.streak?.rounds || 0;
-    const live = ['running', 'paused'].includes(t.status) && streak > 0 && max;
-    const tight = live && streak >= max * 0.75;
     const share = (part, whole) => whole ? ` · ${Math.round(part / whole * 100)}%` : '';
     const rows = [
       [tr('模型调用'), tr('{0} 次{1}', count.format(calls), u?.failed ? tr('（另有 {0} 次失败重试）', u.failed) : '')],
-      ...(max && streak ? [[tr('你上次发言后'), tr('{0} / {1} 次{2}', streak, max, tight ? tr('，快到上限，到了会停下等你') : '')]] : []),
+      ...(streak ? [[tr('你上次发言后'), tr('{0} 次{1}', count.format(streak), '')]] : []),
       [tr('tokens 合计'), count.format(tokens)],
       ...(u?.prompt || u?.completion ? [
         [tr('输入'), `${count.format(u.prompt)}${u.cached ? tr('，缓存命中 {0}{1}', count.format(u.cached), share(u.cached, u.prompt)) : ''}`],
@@ -236,8 +238,8 @@ export function createAssistantPage(element, app) {
       ] : []),
     ];
     return html`
-      <details class="usage-meter" data-key="usage" data-tone="${tight ? 'warning' : ''}">
-        <summary data-tip="${tr('这个对话的模型用量')}">${ico('activity', 'sm')}<span class="num">${live ? `${streak}/${max} · ` : ''}${tr('{0} 次 · {1}', count.format(calls), compact.format(tokens))}</span></summary>
+      <details class="usage-meter" data-key="usage">
+        <summary data-tip="${tr('这个对话的模型用量')}">${ico('activity', 'sm')}<span class="num">${tr('{0} 次 · {1}', count.format(calls), compact.format(tokens))}</span></summary>
         <dl class="usage-panel">${rows.map(([k, v]) => html`<dt>${k}</dt><dd translate="no">${v}</dd>`)}</dl>
       </details>`;
   }
@@ -469,9 +471,9 @@ export function createAssistantPage(element, app) {
     const r = event.result || {};
     const elapsed = event.finishedAt ? duration(new Date(event.finishedAt) - new Date(event.at)) : '';
     const command = event.name === 'run' ? event.args?.command
-      : event.name === 'read_file' || event.name === 'write_file' ? event.args?.path
+      : event.name === 'read_file' || event.name === 'write_file' || event.name === 'edit_file' ? event.args?.path
       : event.name === 'web' ? (event.args?.query || event.args?.url) : event.name === 'inspect' ? `inspect ${event.args?.topic || ''} ${event.args?.target || ''}` : '';
-    const output = state === 'waiting' ? '' : r.error ? r.error : state === 'skipped' ? '' : r.output ?? (r.content ? r.content.slice(0, 4000) : r.sha256 ? `sha256 ${r.sha256}` : JSON.stringify(r, null, 2).slice(0, 2000));
+    const output = state === 'waiting' ? '' : r.error ? r.error : state === 'skipped' ? '' : event.name === 'edit_file' && event.args?.edits ? editLines(event.args.edits).slice(0, 4000) : r.output ?? (r.content ? r.content.slice(0, 4000) : r.sha256 ? `sha256 ${r.sha256}` : JSON.stringify(r, null, 2).slice(0, 2000));
     return html`
       <li>
         <details class="console-row" data-state="${state}">
@@ -563,6 +565,7 @@ export function createAssistantPage(element, app) {
         <div class="decision-body">
           <p class="approval-target">${ico('host', 'sm')}${app.hostLabel(r.hostId)}${r.purpose ? html`<span class="badge badge-warning" data-tip="${tr('由命令内容判定')}">${r.reason}</span>` : ''}<span class="text-muted">${r.command ? tr('将执行') : tr('将改写')}</span></p>
           ${fold ? html`<details class="disclosure approval-command"><summary>${tr('查看命令（{0} 行）', lines)}</summary>${code}</details>` : code}
+          ${r.changes ? html`<pre class="code" translate="no" aria-label="${tr('改动内容')}"><code>${r.changes}</code></pre>` : ''}
         </div>
         <footer class="decision-footer">
           <span class="hint">${tr('只允许这一次')}</span>

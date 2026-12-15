@@ -17,13 +17,18 @@ const SLIM_KEEP = 12000;      // characters kept in full form after it moves
 const COMPACT_HIGH = 60000;   // characters of (slim) history before compacting
 const COMPACT_KEEP = 20000;   // characters of recent history kept after compacting
 const SAID_LIMIT = 24000;     // characters of the user's own words carried in the memory message
+// A request the model refused as too long halves all of these for the conversation (service.cjs
+// shrink; task.contextFit.scale), down to this; then even fresh results are sent clipped.
+const SCALE_MIN = 1 / 8;
+const FRESH_LIMIT = 16000;    // characters of one fresh tool result, times the scale, once it has shrunk
 const EDGE = 300;             // characters kept at each end of a slimmed text
 
-// Marks text the kernel left out. write_file and run refuse arguments containing it, so a model
+// Marks text the kernel left out. write_file, edit_file and run refuse arguments containing it, so a model
 // copying the short form from its history can never write the placeholder to a server.
 const OMITTED = '［Opsyn 已省略';
 
 const size = message => JSON.stringify(message).length;
+const scaleOf = task => task.contextFit?.scale || 1;
 
 // Messages the kernel adds with role "user" (reminders, observations, replays) start like this.
 const KERNEL_PREFIXES = ['[', '继续完成任务', '已按用户允许执行', '执行前核实现场'];
@@ -36,13 +41,13 @@ function clipMiddle(text, edge = EDGE) {
   return text.slice(0, edge) + `\n…${OMITTED} ${text.length - edge * 2} 字符，需要时重新查看］…\n` + text.slice(-edge);
 }
 
-function slimToolContent(content) {
-  if (content.length <= EDGE * 3) return content;
+function slimToolContent(content, edge = EDGE) {
+  if (content.length <= edge * 3) return content;
   let data;
-  try { data = JSON.parse(content); } catch { return clipMiddle(content); }
-  if (!data || typeof data !== 'object') return clipMiddle(content);
+  try { data = JSON.parse(content); } catch { return clipMiddle(content, edge); }
+  if (!data || typeof data !== 'object') return clipMiddle(content, edge);
   const out = {};
-  for (const [key, value] of Object.entries(data)) out[key] = typeof value === 'string' ? clipMiddle(value) : value;
+  for (const [key, value] of Object.entries(data)) out[key] = typeof value === 'string' ? clipMiddle(value, edge) : value;
   return JSON.stringify(out);
 }
 
@@ -54,6 +59,11 @@ function slimCall(call) {
     args.content = `${OMITTED}写入的 ${args.content.length} 字符内容；要看文件现状用 read_file］`;
     changed = true;
   }
+  if (Array.isArray(args.edits) && JSON.stringify(args.edits).length > 600) {
+    const brief = s => (typeof s === 'string' && s.length > 120 ? s.slice(0, 80) + `…${OMITTED}其余 ${s.length - 80} 字符］` : s);
+    args.edits = args.edits.map(e => ({ ...e, old: brief(e?.old), new: brief(e?.new) }));
+    changed = true;
+  }
   if (typeof args.command === 'string' && args.command.length > 900) {
     args.command = args.command.slice(0, 400) + `\n…${OMITTED}命令其余 ${args.command.length - 400} 字符］`;
     changed = true;
@@ -61,8 +71,11 @@ function slimCall(call) {
   return changed ? { ...call, function: { ...call.function, arguments: JSON.stringify(args) } } : call;
 }
 
-function slimMessage(message, { slim, dropReasoning }) {
-  if (message.role === 'tool') return slim ? { ...message, content: slimToolContent(message.content) } : message;
+function slimMessage(message, { slim, dropReasoning, scale = 1 }) {
+  if (message.role === 'tool') {
+    if (slim) return { ...message, content: slimToolContent(message.content) };
+    return scale < 1 ? { ...message, content: slimToolContent(message.content, Math.floor(FRESH_LIMIT * scale / 3)) } : message;
+  }
   if (message.role === 'assistant') {
     let out = message;
     if (message.reasoning_content && (dropReasoning || slim)) {
@@ -92,6 +105,7 @@ function history(task) {
   return task.messages.slice(start).map((message, i) => slimMessage(message, {
     slim: start + i < slimUntil,
     dropReasoning: start + i < lastSaid,
+    scale: scaleOf(task),
   }));
 }
 
@@ -106,9 +120,9 @@ function advanceSlim(task) {
   const limit = unread(task);
   let total = 0;
   for (let i = from; i < task.messages.length; i++) total += size(task.messages[i]);
-  if (total <= SLIM_HIGH) return false;
+  if (total <= SLIM_HIGH * scaleOf(task)) return false;
   let cut = task.messages.length, kept = 0;
-  while (cut > from && kept + size(task.messages[cut - 1]) <= SLIM_KEEP) kept += size(task.messages[--cut]);
+  while (cut > from && kept + size(task.messages[cut - 1]) <= SLIM_KEEP * scaleOf(task)) kept += size(task.messages[--cut]);
   cut = Math.min(cut, limit);
   if (cut <= from) return false;
   task.slimUntil = cut;
@@ -121,9 +135,9 @@ function advanceSlim(task) {
 function compactionPoint(task) {
   const start = task.contextStart || 1;
   const sent = history(task).map(size);
-  if (sent.slice(0, unread(task) - start).reduce((sum, n) => sum + n, 0) <= COMPACT_HIGH) return 0;
+  if (sent.slice(0, unread(task) - start).reduce((sum, n) => sum + n, 0) <= COMPACT_HIGH * scaleOf(task)) return 0;
   let cut = task.messages.length, kept = 0;
-  while (cut > start && kept + sent[cut - 1 - start] <= COMPACT_KEEP) kept += sent[--cut - start];
+  while (cut > start && kept + sent[cut - 1 - start] <= COMPACT_KEEP * scaleOf(task)) kept += sent[--cut - start];
   cut = Math.min(cut, unread(task));
   while (cut > start && task.messages[cut]?.role === 'tool') cut--;
   return cut > start ? cut : 0;
@@ -133,7 +147,7 @@ function compactionPoint(task) {
 function said(task, cut) {
   const words = task.messages.slice(1, cut).filter(isUserAuthored).map(m => m.content.length > 4000 ? clipMiddle(m.content, 1800) : m.content);
   let total = 0, from = words.length;
-  while (from > 0 && total + words[from - 1].length <= SAID_LIMIT) total += words[--from].length;
+  while (from > 0 && total + words[from - 1].length <= SAID_LIMIT * Math.max(scaleOf(task), 0.25)) total += words[--from].length;
   return { words: words.slice(from), dropped: from };
 }
 
@@ -155,7 +169,7 @@ function memoryMessage(task, hostName = id => id) {
   }
   const files = new Map();
   for (const record of task.fileChanges || []) files.set(record.hostId + '\0' + record.path, `${hostName(record.hostId)}:${record.path}${record.state === 'restored' ? '（已撤销）' : ''}`);
-  if (files.size) parts.push('## 本对话用 write_file 改过的文件\n' + [...files.values()].map(f => '- ' + f).join('\n'));
+  if (files.size) parts.push('## 本对话用 write_file / edit_file 改过的文件\n' + [...files.values()].map(f => '- ' + f).join('\n'));
   parts.push('## 进度摘要（你之前为自己写的）\n' + (task.memory?.summary || '（没有生成摘要。需要的事实以服务器现状为准，但不要重复已经做过的探索。）'));
   return { role: 'user', content: parts.join('\n\n') };
 }
@@ -178,10 +192,11 @@ const SUMMARY_REQUEST =`[系统请求，非用户消息] 这段对话较早的�
 2. 已确认的事实：关键路径、配置位置、版本、端口、架构结论（例如哪些目录是挂载的、哪些文件是符号链接、什么工具不可用）。
 3. 已做的改动和当前状态。
 4. 失败过的做法和原因：之后不要再试。
-5. 当前进度和下一步。
+5. 当前进度：哪些步骤已完成，剩下的步骤按顺序逐条列出，接着要做的第一步写具体（哪台主机、哪个文件、改什么）。
+6. 还要用到的文件：路径和关键内容所在的行或段落，便于只重读需要的部分。
 只写工具结果里确认过的事，不要猜测，不要写凭据。上一份记录里仍然有效的内容要保留。`;
 
 module.exports = {
-  OMITTED, SUMMARY_REQUEST, isUserAuthored, history, advanceSlim, compactionPoint, memoryMessage, overviewChanges,
-  limits: { SLIM_HIGH, SLIM_KEEP, COMPACT_HIGH, COMPACT_KEEP },
+  OMITTED, SUMMARY_REQUEST, isUserAuthored, history, advanceSlim, compactionPoint, memoryMessage, overviewChanges, scaleOf,
+  limits: { SCALE_MIN, SLIM_HIGH, SLIM_KEEP, COMPACT_HIGH, COMPACT_KEEP },
 };

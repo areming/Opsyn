@@ -115,25 +115,27 @@ function riskOf(name, args, extra = null) {
     const tmpCleanup = TMP_CLEANUP.test(command) && !/\/\.\.(?:\/|\s|$)/.test(command);
     if (!tmpCleanup) for (const [pattern, reason] of COMMAND_RULES) if (pattern.test(command)) return tr(reason);
   }
-  if (name === 'write_file') {
+  const writes = name === 'write_file' || name === 'edit_file';
+  if (writes) {
     const path = String(args.path || '');
     for (const [pattern, reason] of SENSITIVE_FILES) if (pattern.test(path)) return tr(reason);
   }
-  if (!extra?.rules?.length || !['run', 'write_file', 'upload'].includes(name)) return null;
+  if (!extra?.rules?.length || !['run', 'write_file', 'edit_file', 'upload'].includes(name)) return null;
   const level = LEVELS[extra.level] || '';
   for (const rule of extra.rules.map(r => EXTRA_RULES[r]).filter(Boolean)) {
     const hit = rule.all
       || (name === 'run' && rule.run?.some(p => p.test(String(args.command || ''))))
-      || (name === 'write_file' && rule.file?.some(p => p.test(String(args.path || ''))));
+      || (writes && rule.file?.some(p => p.test(String(args.path || ''))));
     if (hit) return tr('{0}（{1}主机）', tr(rule.label), tr(level));
   }
   return null;
 }
 
-// What exactly is being approved: the same tool, host and command (or path and content, or attachment and folder).
+// What exactly is being approved: the same tool, host and command (or path and content, path and edits, or attachment and folder).
 function approvalKey(name, args) {
   const what = name === 'run' ? args.command
     : name === 'upload' ? args.attachmentId + '\n' + args.directory
+    : name === 'edit_file' ? JSON.stringify([args.path, args.sha256, args.edits.map(e => [e.old, e.new, !!e.all])])
     : name === 'scope' ? JSON.stringify([args.summary, args.change, args.keep])
     : args.path + '\n' + createHash('sha256').update(String(args.content ?? '')).digest('hex');
   return JSON.stringify([name, args.hostId || '', what]);

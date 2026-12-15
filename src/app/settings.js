@@ -116,10 +116,6 @@ export function createSettingsPage(element, app) {
               ${others.map(c => html`<button class="chip" type="button" role="radio" data-fallback="${c.id}" aria-checked="${c.id === settings.fallbackId}" data-tip="${c.name}"><span class="truncate">${c.name}</span></button>`)}
             </div>
           </div>
-          <div class="setting">
-            <label class="setting-text" for="m-rounds"><span>${tr('连续最多调用')}</span><span class="text-xs text-muted">${tr('从你上次发言算起，助手最多连续调用模型的次数；用到一半会先回顾进展')}</span></label>
-            <input class="input mono num rounds-input" id="m-rounds" name="maxRounds" inputmode="numeric" autocomplete="off" value="${settings.maxRounds || 60}" pattern="[0-9]{1,3}">
-          </div>
         </div>` : ''}`;
   }
 
@@ -149,6 +145,11 @@ export function createSettingsPage(element, app) {
           <label class="field-label" for="m-model">${tr('模型名称')}</label>
           <input class="input mono" id="m-model" name="model" value="${channel?.model || ''}" placeholder="${tr('例如 deepseek-chat…')}" required spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="m-model-list" aria-expanded="false" aria-describedby="m-model-note">
           <p class="field-help" id="m-model-note" aria-live="polite" hidden></p>
+        </div>
+        <div class="field">
+          <label class="field-label" for="m-output">${tr('单次输出上限')}<span class="optional">${tr('可选')}</span></label>
+          <input class="input mono num" id="m-output" name="maxOutput" inputmode="numeric" autocomplete="off" value="${channel?.maxOutput || ''}" placeholder="${tr('自动')}" pattern="[0-9]*" aria-describedby="m-output-help">
+          <p class="field-help" id="m-output-help">${tr('单位 tokens。留空由服务决定，回复被截断时自动调高并接着做；填写后每次都按这个值')}</p>
         </div>
         <div class="btn-group settings-actions">
           ${first ? '' : html`<button class="btn" type="button" data-action="cancel-channel">${tr('取消')}</button>`}
@@ -341,7 +342,7 @@ export function createSettingsPage(element, app) {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
     const id = editing && editing !== 'new' ? editing : undefined;
-    const channel = { id, name: data.name.trim(), baseUrl: data.baseUrl.trim(), model: data.model.trim(), ...(data.apiKey ? { apiKey: data.apiKey } : {}) };
+    const channel = { id, name: data.name.trim(), baseUrl: data.baseUrl.trim(), model: data.model.trim(), maxOutput: data.maxOutput.trim(), ...(data.apiKey ? { apiKey: data.apiKey } : {}) };
     try {
       settings = await api.agentConfigure({ op: 'save', channel });
       toast(id ? tr('已保存通道') : (settings.channels.length === 1 ? tr('已保存，助手可以用了') : tr('已添加通道，点一下就能切换过去')), { tone: 'success' });
@@ -505,7 +506,6 @@ export function createSettingsPage(element, app) {
       try { delegate = await api.delegateEnable(event.target.checked); } catch (error) { fail(error); }
       return draw();
     }
-    if (event.target.id === 'm-rounds') configure({ op: 'options', maxRounds: Number(event.target.value) }, tr('已保存'));
     if (event.target.matches('[data-level-rule]')) {
       const levels = { careful: [], strict: [] };
       for (const box of element.querySelectorAll('[data-level-rule]:checked')) levels[box.dataset.level].push(box.dataset.levelRule);

@@ -47,13 +47,13 @@ class TaskStore {
   // ---- settings: saved model channels, one in use ------------------------------
   // What a new run uses: the active channel, and the fallback channel if one is set.
   get settings() {
-    const { channels, activeId, fallbackId, maxRounds, securityLevels } = this.config;
+    const { channels, activeId, fallbackId, securityLevels } = this.config;
     const active = channels.find(c => c.id === activeId);
     const fallback = fallbackId !== activeId && channels.find(c => c.id === fallbackId);
     return {
-      maxRounds, securityLevels: securityLevels || DEFAULT_LEVELS,
-      channelId: active?.id || '', baseUrl: active?.baseUrl || '', model: active?.model || '',
-      ...(fallback ? { fallback: { channelId: fallback.id, baseUrl: fallback.baseUrl, model: fallback.model } } : {}),
+      securityLevels: securityLevels || DEFAULT_LEVELS,
+      channelId: active?.id || '', baseUrl: active?.baseUrl || '', model: active?.model || '', maxOutput: active?.maxOutput || 0,
+      ...(fallback ? { fallback: { channelId: fallback.id, baseUrl: fallback.baseUrl, model: fallback.model, maxOutput: fallback.maxOutput || 0 } } : {}),
     };
   }
 
@@ -65,7 +65,7 @@ class TaskStore {
     });
     const active = channels.find(c => c.id === this.config.activeId);
     return {
-      maxRounds: this.config.maxRounds, securityLevels: this.config.securityLevels || DEFAULT_LEVELS,
+      securityLevels: this.config.securityLevels || DEFAULT_LEVELS,
       securityRules: Object.entries(EXTRA_RULES).map(([id, rule]) => ({ id, label: rule.label })), activeId: active?.id || '', fallbackId: this.config.fallbackId || '', channels,
       // The channel in use, for pages that only need to know whether the assistant can work.
       baseUrl: active?.baseUrl || '', model: active?.model || '', hasKey: !!active?.hasKey, keyBroken: !!active?.keyBroken,
@@ -80,8 +80,8 @@ class TaskStore {
     catch { throw new Error(tr('通道「{0}」保存的 API 密钥无法在这台电脑上解密，请在设置里重新填写', channel.name)); }
   }
 
-  // op: save (add or edit a channel; a new one is put in use) · use · remove · options (rounds, fallback).
-  // Without op: the 2.x form { baseUrl, model, apiKey, fallbackModel, maxRounds } edits the channel in use.
+  // op: save (add or edit a channel; a new one is put in use) · use · remove · options (fallback).
+  // Without op: the 2.x form { baseUrl, model, apiKey, fallbackModel } edits the channel in use.
   configure(input = {}) {
     const config = structuredClone(this.config);
     const find = id => config.channels.find(c => c.id === id) || fail(tr('通道不存在'));
@@ -100,7 +100,6 @@ class TaskStore {
         break;
       }
       case 'options': {
-        if ('maxRounds' in input) config.maxRounds = rounds(input.maxRounds);
         if ('fallbackId' in input) config.fallbackId = input.fallbackId ? find(input.fallbackId).id : '';
         break;
       }
@@ -119,7 +118,6 @@ class TaskStore {
         const active = config.channels.find(c => c.id === config.activeId);
         const channel = this.channel(config, { ...input, id: active?.id, name: active?.name });
         config.activeId = channel.id;
-        if ('maxRounds' in input) config.maxRounds = rounds(input.maxRounds);
         const fallbackModel = String(input.fallbackModel || '').trim();
         if (fallbackModel === channel.model) fail(tr('备用模型不能和主模型相同'));
         if ('fallbackModel' in input && !fallbackModel) config.fallbackId = '';
@@ -147,6 +145,7 @@ class TaskStore {
     const model = String(input.model || '').trim();
     if (!model || model.length > 200) fail(tr('请填写模型名称'));
     const name = String(input.name || '').trim().slice(0, 40) || defaultName(url, model);
+    const maxOutput = 'maxOutput' in input ? outputLimit(input.maxOutput) : undefined;
     let channel = input.id ? config.channels.find(c => c.id === input.id) : null;
     if (input.id && !channel) fail(tr('通道不存在'));
     if (!channel) {
@@ -156,6 +155,8 @@ class TaskStore {
     }
     const keep = channel.baseUrl === baseUrl && !input.clearKey ? channel.encryptedKey : undefined;
     Object.assign(channel, { name, baseUrl, model });
+    if (maxOutput) channel.maxOutput = maxOutput;
+    else if (maxOutput === 0) delete channel.maxOutput;
     delete channel.encryptedKey;
     if (keep) channel.encryptedKey = keep;
     if (typeof input.apiKey === 'string' && input.apiKey.trim()) {
@@ -219,9 +220,12 @@ class TaskStore {
 
 function fail(message) { throw new Error(message); }
 
-function rounds(value) {
+// The most tokens one reply may take; empty (0) leaves it to the service.
+function outputLimit(value) {
+  if (value === undefined || value === null || String(value).trim() === '') return 0;
   const n = Number(value);
-  if (!Number.isInteger(n) || n < 5 || n > 300) fail(tr('连续模型调用上限应为 5–300'));
+  if (n === 0) return 0;
+  if (!Number.isInteger(n) || n < 1024 || n > 1000000) fail(tr('单次输出上限应为 1024–1000000，或留空'));
   return n;
 }
 
@@ -238,8 +242,9 @@ function defaultName(url, model) {
 // Settings saved before 3.1 held one endpoint (and a fallback model on the same endpoint and key):
 // they become one channel, plus a second one for the fallback model.
 function channelsFrom(saved) {
-  if (Array.isArray(saved.channels)) return { maxRounds: 60, activeId: '', fallbackId: '', ...saved };
-  const config = { maxRounds: Number(saved.maxRounds) || 60, activeId: '', fallbackId: '', channels: [] };
+  // maxRounds: a setting until 3.7.5 (the fuse is fixed in service.cjs now).
+  if (Array.isArray(saved.channels)) { const { maxRounds, ...rest } = saved; return { activeId: '', fallbackId: '', ...rest }; }
+  const config = { activeId: '', fallbackId: '', channels: [] };
   if (!saved.baseUrl || !saved.model) return config;
   let url;
   try { url = new URL(saved.baseUrl); } catch { return config; }

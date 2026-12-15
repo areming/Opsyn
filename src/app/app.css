@@ -178,7 +178,6 @@
 /* Fallback chips: a long channel name stays on one line; the full name is in the tooltip. */
 .setting .chips { flex: 0 1 auto; justify-content: flex-end; min-width: 0; }
 .setting .chip { max-width: calc(var(--sp-8) * 6); }
-.rounds-input { width: calc(var(--sp-8) * 2); text-align: right; }
 
 /* ---- assistant: drop target and task manager ------------------------------------------ */
 .composer[data-drop="true"] { outline: var(--stroke-bold) dashed var(--accent); outline-offset: var(--focus-offset); }
