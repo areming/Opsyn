@@ -530,7 +530,7 @@ function installHandlers() {
         const apiKey = secrets.channels.get(channel.id);
         try {
           const before = new Set(settingsHere().channels.map(c => c.id));
-          agent.configure({ op: 'save', channel: { name: channel.name, baseUrl: channel.baseUrl, model: channel.model, ...(channel.maxOutput ? { maxOutput: channel.maxOutput } : {}), ...(apiKey ? { apiKey } : {}) } });
+          agent.configure({ op: 'save', channel: { name: channel.name, baseUrl: channel.baseUrl, model: channel.model, ...(channel.maxOutput ? { maxOutput: channel.maxOutput } : {}), ...(channel.tags ? { tags: channel.tags } : {}), ...(apiKey ? { apiKey } : {}) } });
           mapping.set(channel.id, settingsHere().channels.find(c => !before.has(c.id)).id);
           report.channels++;
           if (apiKey) report.keys++;
@@ -775,6 +775,7 @@ function installHandlers() {
   });
   handle('agentRecover', input => agent.recover(input));
   handle('agentArchive', input => agent.archive(input || {}));
+  handle('agentSetChannel', input => agent.setChannel({ id: input?.id, channelId: input?.channelId || '' }));
   handle('agentAddHosts', input => agent.addHosts(input || {}));
   handle('agentAddAttachments', paths => {
     const files = Array.isArray(paths) ? paths.filter(p => typeof p === 'string' && path.isAbsolute(p)) : [];

@@ -89,7 +89,7 @@ function planImport(hosts, ids, existing) {
 /**
  * Builds the file text from the parts given (each optional):
  *   hosts: raw stored hosts (jump hosts already included)
- *   channels: { list: [{ id, name, baseUrl, model, maxOutput? }], activeId, fallbackId }
+ *   channels: { list: [{ id, name, baseUrl, model, maxOutput?, tags? }], activeId, fallbackId }
  *   quickTasks: [...], security: { careful: [...], strict: [...] }, settings: { theme, … }
  * secrets: { hosts: Map id -> password, channels: Map id -> apiKey }, written only with exportPassword.
  */
@@ -101,7 +101,7 @@ function buildExport(parts, { secrets, exportPassword, now = new Date() } = {}) 
   }
   if (parts.channels?.list?.length) {
     const { list, activeId, fallbackId } = parts.channels;
-    payload.channels = { list: list.slice(0, MAX_CHANNELS).map(({ id, name, baseUrl, model, maxOutput }) => ({ id, name, baseUrl, model, ...(maxOutput ? { maxOutput } : {}) })), activeId: activeId || '', fallbackId: fallbackId || '' };
+    payload.channels = { list: list.slice(0, MAX_CHANNELS).map(({ id, name, baseUrl, model, maxOutput, tags }) => ({ id, name, baseUrl, model, ...(maxOutput ? { maxOutput } : {}), ...(tags ? { tags } : {}) })), activeId: activeId || '', fallbackId: fallbackId || '' };
   }
   if (Array.isArray(parts.quickTasks)) payload.quickTasks = parts.quickTasks;
   if (parts.security) payload.security = parts.security;
@@ -142,7 +142,7 @@ function readExport(text) {
   const hosts = list(payload.hosts).filter(h => h && typeof h === 'object' && typeof h.id === 'string').map(h => ({ id: h.id.slice(0, 100), ...pick(h, HOST_FIELDS) }));
   const ch = payload.channels;
   const channels = ch && Array.isArray(ch.list) ? {
-    list: ch.list.slice(0, MAX_CHANNELS).filter(c => c && typeof c.id === 'string').map(c => ({ id: c.id.slice(0, 100), name: String(c.name || ''), baseUrl: String(c.baseUrl || ''), model: String(c.model || ''), ...(Number.isInteger(c.maxOutput) ? { maxOutput: c.maxOutput } : {}) })),
+    list: ch.list.slice(0, MAX_CHANNELS).filter(c => c && typeof c.id === 'string').map(c => ({ id: c.id.slice(0, 100), name: String(c.name || ''), baseUrl: String(c.baseUrl || ''), model: String(c.model || ''), ...(Number.isInteger(c.maxOutput) ? { maxOutput: c.maxOutput } : {}), ...(typeof c.tags === 'string' && c.tags ? { tags: c.tags } : {}) })),
     activeId: typeof ch.activeId === 'string' ? ch.activeId : '', fallbackId: typeof ch.fallbackId === 'string' ? ch.fallbackId : '',
   } : null;
   const box = payload.secrets;

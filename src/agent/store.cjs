@@ -46,10 +46,15 @@ class TaskStore {
 
   // ---- settings: saved model channels, one in use ------------------------------
   // What a new run uses: the active channel, and the fallback channel if one is set.
-  get settings() {
+  get settings() { return this.settingsFor(''); }
+
+  hasChannel(id) { return this.config.channels.some(c => c.id === id); }
+
+  // The same for a conversation with a channel of its own ('' or a removed one: the active channel).
+  settingsFor(channelId) {
     const { channels, activeId, fallbackId, securityLevels } = this.config;
-    const active = channels.find(c => c.id === activeId);
-    const fallback = fallbackId !== activeId && channels.find(c => c.id === fallbackId);
+    const active = channels.find(c => c.id === channelId) || channels.find(c => c.id === activeId);
+    const fallback = fallbackId !== active?.id && channels.find(c => c.id === fallbackId);
     return {
       securityLevels: securityLevels || DEFAULT_LEVELS,
       channelId: active?.id || '', baseUrl: active?.baseUrl || '', model: active?.model || '', maxOutput: active?.maxOutput || 0,
@@ -145,6 +150,7 @@ class TaskStore {
     const model = String(input.model || '').trim();
     if (!model || model.length > 200) fail(tr('请填写模型名称'));
     const name = String(input.name || '').trim().slice(0, 40) || defaultName(url, model);
+    const tags = 'tags' in input ? String(input.tags || '').replace(/\s+/g, ' ').trim().slice(0, 60) : undefined;
     const maxOutput = 'maxOutput' in input ? outputLimit(input.maxOutput) : undefined;
     let channel = input.id ? config.channels.find(c => c.id === input.id) : null;
     if (input.id && !channel) fail(tr('通道不存在'));
@@ -157,6 +163,9 @@ class TaskStore {
     Object.assign(channel, { name, baseUrl, model });
     if (maxOutput) channel.maxOutput = maxOutput;
     else if (maxOutput === 0) delete channel.maxOutput;
+    // The person's own words on what the model is good for: a hint for an agent choosing one (delegate.cjs).
+    if (tags) channel.tags = tags;
+    else if (tags === '') delete channel.tags;
     delete channel.encryptedKey;
     if (keep) channel.encryptedKey = keep;
     if (typeof input.apiKey === 'string' && input.apiKey.trim()) {

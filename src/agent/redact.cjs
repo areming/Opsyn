@@ -14,8 +14,8 @@ const PATTERNS = [
 ];
 
 function createRedactor(secrets = []) {
-  const literal = [...new Set(secrets.filter(s => typeof s === 'string' && s.length >= MIN_LITERAL_LENGTH))]
-    .sort((a, b) => b.length - a.length);
+  const usable = list => [...new Set(list.filter(s => typeof s === 'string' && s.length >= MIN_LITERAL_LENGTH))].sort((a, b) => b.length - a.length);
+  let literal = usable(secrets);
   const weak = secrets.some(s => typeof s === 'string' && s.length > 0 && s.length < MIN_LITERAL_LENGTH);
 
   function text(value) {
@@ -33,8 +33,9 @@ function createRedactor(secrets = []) {
     return value;
   }
 
+  // add: one more secret to hide from now on (a run that changes to another model channel).
   // weak: at least one credential is too short to be hidden reliably in free-form output.
-  return { text, deep, weak };
+  return { text, deep, weak, add: more => { literal = usable([...literal, ...more]); } };
 }
 
 module.exports = { createRedactor, MIN_LITERAL_LENGTH };

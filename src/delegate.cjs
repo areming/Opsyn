@@ -28,6 +28,10 @@ const DEFAULT_PORT = 47321;
 const MAX_WAIT_SECONDS = 45;
 // A background watch (curl from the requester's shell) may wait this long; it can simply be run again.
 const WATCH_SECONDS = 1800, MAX_WATCH_SECONDS = 3600;
+// A check of the models has to fit in one request too.
+const CHECK_SECONDS = 40;
+// The model has failed this many times in a row (about 17 s): the requester hears of it.
+const TROUBLE_TRIES = 3;
 const MAX_TICKETS = 500;
 const MAX_SESSIONS = 16;
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -55,7 +59,10 @@ const NEXT = {
   failed: N_('见 error / last_message；可以 send_message 补充后继续。'),
   needs_input: N_('有验收项未通过或未验证，见 conversation_report；send_message 补充后继续。'),
   paused: N_('send_message 就会继续。'),
-  paused_model: N_('模型的输出上限或上下文不够用，原样继续多半会停在同一处：把 notice 告诉你的用户，请他在 Opsyn 的设置 → 模型里调整，再 send_message；或者用 send_message 把剩下的工作改成更小的一步。'),
+  paused_model: N_('模型的输出上限或上下文不够用，原样继续多半会停在同一处：把 notice 告诉你的用户，请他在 Opsyn 的设置 → 模型里调整，再 send_message；或者用 send_message 带上 model 换一个上限更大的模型，或把剩下的工作改成更小的一步。'),
+  model_down: N_('模型用不了（原因见 notice），进度都在。用 check_models 看哪些模型现在能用，再用 send_message 带上 model 换一个接着做，不用另开对话；都不能用就告诉你的用户。'),
+  model_trouble: N_('Opsyn 的模型连不上，它在自动重试（见 model_trouble）。不想等就用 check_models 看哪些模型能用，再用 send_message 带上 model 换一个，立即接着做，不用先暂停；没有别的模型可用就等它恢复，或告诉你的用户。'),
+  stuck: N_('同一件事反复没有做成（见 notice 和 last_message）。先看原因：缺信息就用 send_message 补充；像是模型能力不够，就同时带上 model 换一个更强的接着做。'),
 };
 const CLEAN_REQUEST = N_('清理这个对话在服务器上留下的临时东西，保留我要的结果。');
 
@@ -87,6 +94,7 @@ class Delegation {
     this.config = this.readConfig();
     this.tickets = readJson(this.ticketFile, []).filter(t => t && typeof t.id === 'string');
     this.waiters = new Set();
+    this.told = {};              // ticket id -> the outage its requester has heard of (news())
     this.sessions = new Map();   // MCP session id -> { transport, server, client, at }
     this.server = null;
     this.port = 0;
@@ -260,15 +268,15 @@ class Delegation {
   }
   dropDrafts(ids) { for (const id of ids || []) { try { this.agent.attachments.drop(id); } catch {} } }
 
-  async startTaskWithFiles({ goal, hosts, files }, origin) {
+  async startTaskWithFiles({ goal, hosts, files, model }, origin) {
     const attachmentIds = await this.importFiles(files);
-    try { return this.startTask({ goal, hosts, attachmentIds }, origin); }
+    try { return this.startTask({ goal, hosts, attachmentIds, model }, origin); }
     catch (error) { this.dropDrafts(attachmentIds); throw error; }
   }
-  async replyWithFiles({ taskId, text, files }) {
+  async replyWithFiles({ taskId, text, files, model }, origin) {
     this.ticket(taskId);
     const attachmentIds = await this.importFiles(files);
-    try { return this.reply({ taskId, text, attachmentIds }); }
+    try { return this.reply({ taskId, text, attachmentIds, model }, origin); }
     catch (error) { this.dropDrafts(attachmentIds); throw error; }
   }
 
@@ -280,6 +288,50 @@ class Delegation {
     const result = await this.files.undo(record);
     this.pump();
     return result;
+  }
+
+  // ---- models ----------------------------------------------------------------------------------
+  // The channels the person set up, for the requester to choose from: names only, never an address or
+  // a key. It can pick one for a conversation, not add one or change which is the default.
+  channels() { return this.agent.store.publicSettings?.() || { channels: [], activeId: '' }; }
+  listModels() {
+    const { channels, activeId } = this.channels();
+    return channels.map(c => ({
+      model: c.model, name: c.name, ...(c.tags ? { tags: c.tags } : {}), ...(c.id === activeId ? { default: true } : {}),
+      ...(c.keyBroken ? { problem: tr('API 密钥无法读取，请用户在 Opsyn 的设置 → 模型里重新填写') } : {}),
+    }));
+  }
+  // A model by channel name or model name (either case); 'default': the one in use, whichever that is.
+  findChannel(ref) {
+    const want = String(ref).trim().toLowerCase();
+    if (want === 'default') return '';
+    const { channels } = this.channels();
+    const is = value => String(value).toLowerCase() === want;
+    let found = channels.filter(c => c.id === ref || is(c.name));
+    if (!found.length) found = channels.filter(c => is(c.model));
+    if (found.length === 1) return found[0].id;
+    if (found.length) throw new Error(tr('有 {0} 个通道都匹配“{1}”，请用通道名称：{2}', found.length, ref, found.map(c => c.name).join(tr('、'))));
+    throw new Error(tr('没有“{0}”这个模型。可选：{1}', ref, channels.map(c => `${c.name}（${c.model}）`).join(tr('、')) || tr('（还没有配置模型）')));
+  }
+
+  // Whether models answer right now and can call tools (the same check as in settings): all of them, or those named.
+  async checkModels({ models } = {}) {
+    const { channels, activeId } = this.channels();
+    const ids = models?.length ? new Set(models.map(ref => this.findChannel(ref) || activeId)) : null;
+    const chosen = channels.filter(c => !ids || ids.has(c.id));
+    if (!chosen.length) throw new Error(tr('还没有配置模型，请用户在 Opsyn 的设置 → 模型里添加'));
+    const results = await Promise.all(chosen.map(async c => {
+      const head = { model: c.model, name: c.name, ...(c.tags ? { tags: c.tags } : {}), ...(c.id === activeId ? { default: true } : {}) };
+      const started = Date.now();
+      try {
+        const { toolCalling } = await this.agent.test({ id: c.id, timeout: CHECK_SECONDS * 1000 });
+        return toolCalling ? { ...head, ok: true, ms: Date.now() - started } : { ...head, ok: false, error: tr('能连上，但没有按要求调用工具，Opsyn 用不了') };
+      } catch (error) {
+        const late = error?.name === 'TimeoutError' || error?.name === 'AbortError' || Date.now() - started >= CHECK_SECONDS * 1000;
+        return { ...head, ok: false, error: late ? tr('{0} 秒内没有回应', CHECK_SECONDS) : clip(error.message, 300) };
+      }
+    }));
+    return { models: results, next: tr(results.some(r => r.ok) ? N_('从 ok 为 true 的里面选合适的，用 send_message 带上 model 换过去，对话接着做。') : N_('现在没有能用的模型：把每个的 error 告诉你的用户，请他在 Opsyn 的设置 → 模型里处理。')) };
   }
 
   // ---- hosts -----------------------------------------------------------------------------------
@@ -441,7 +493,7 @@ class Delegation {
   }
 
   // ---- tasks -----------------------------------------------------------------------------------
-  startTask({ goal, hosts, attachmentIds = [] }, origin) {
+  startTask({ goal, hosts, attachmentIds = [], model }, origin) {
     if (typeof goal !== 'string' || !goal.trim() || goal.length > 12000) throw new Error(tr('message 应为 1–12000 字：这段工作要做成什么'));
     const ids = this.resolve(hosts);
     const list = this.hosts.list();
@@ -449,8 +501,9 @@ class Delegation {
       const why = this.blocked(list.find(h => h.id === id));
       if (why) throw new Error(why);
     }
+    const channelId = model ? this.findChannel(model) : '';
     if (this.tickets.filter(t => t.state === 'queued').length >= 50) throw new Error(tr('排队的对话过多，等前面的完成'));
-    const ticket = { id: 'd-' + crypto.randomUUID(), state: 'queued', goal: goal.trim(), hostIds: ids, origin: clientLabel(origin), ...(attachmentIds.length ? { attachmentIds } : {}), createdAt: new Date().toISOString() };
+    const ticket = { id: 'd-' + crypto.randomUUID(), state: 'queued', goal: goal.trim(), hostIds: ids, origin: clientLabel(origin), ...(channelId ? { channelId } : {}), ...(attachmentIds.length ? { attachmentIds } : {}), createdAt: new Date().toISOString() };
     this.tickets.push(ticket);
     this.trim();
     this.save();
@@ -498,7 +551,7 @@ class Delegation {
       if (ticket.state !== 'queued') continue;
       ticket.state = 'starting';   // never started twice, whatever happens inside start()
       try {
-        const task = this.agent.start({ prompt: ticket.goal, hostIds: ticket.hostIds, attachmentIds: ticket.attachmentIds || [], origin: { kind: 'agent', name: ticket.origin } });
+        const task = this.agent.start({ prompt: ticket.goal, hostIds: ticket.hostIds, attachmentIds: ticket.attachmentIds || [], origin: { kind: 'agent', name: ticket.origin }, ...(ticket.channelId ? { channelId: ticket.channelId } : {}) });
         ticket.state = 'started';
         ticket.taskId = task.id;
         ticket.startedAt = new Date().toISOString();
@@ -532,13 +585,20 @@ class Delegation {
     const status = (this.agent.runs.has(task.id) && task.status !== 'running') || this.agent.scanning(task.id) ? 'running' : task.status;
     const pending = status === 'running' ? null : this.pending(task);
     const concern = pending?.kind === 'concern', scoping = pending?.kind === 'scope', cleanup = pending?.kind === 'cleanup';
+    // The model has been failing for a while and the run waits for it: the requester may choose another.
+    const trouble = status === 'running' && task.outage?.tries >= TROUBLE_TRIES ? task.outage : null;
+    const next = concern ? NEXT.awaiting_concern : scoping ? NEXT.awaiting_scope : cleanup ? NEXT.cleanup : trouble ? NEXT.model_trouble
+      : status === 'paused' && task.stopped === 'model' ? NEXT.paused_model
+      : ['paused', 'failed'].includes(status) && task.stopped === 'outage' ? NEXT.model_down
+      : ['paused', 'needs_input'].includes(status) && task.stopped === 'stuck' ? NEXT.stuck : NEXT[status];
     return {
-      conversation_id: ticket.id, status, status_text: concern ? tr('Opsyn 有不同意见，等你回应') : scoping ? tr('要动手了，范围等你认可') : cleanup ? tr('做完了；要不要清理留下的临时东西，等你决定') : STATUS_TEXT[status] ? tr(STATUS_TEXT[status]) : status, title: task.title, hosts: this.names(task.hostIds),
+      conversation_id: ticket.id, status, status_text: trouble ? tr('模型连不上，在自动重试') : concern ? tr('Opsyn 有不同意见，等你回应') : scoping ? tr('要动手了，范围等你认可') : cleanup ? tr('做完了；要不要清理留下的临时东西，等你决定') : STATUS_TEXT[status] ? tr(STATUS_TEXT[status]) : status, title: task.title, hosts: this.names(task.hostIds), ...(task.model ? { model: task.model } : {}),
+      ...(trouble ? { model_trouble: { model: trouble.model, error: trouble.error, since: trouble.since } } : {}),
       ...(pending ? { pending } : {}),
       ...(task.notice ? { notice: task.notice } : {}),
       recent_steps: this.steps(task, 8),
       ...(status !== 'running' ? { last_message: clip(lastAssistant(task), 3000) } : {}),
-      next: tr((concern ? NEXT.awaiting_concern : scoping ? NEXT.awaiting_scope : cleanup ? NEXT.cleanup : status === 'paused' && task.stopped === 'model' ? NEXT.paused_model : NEXT[status]) || ''),
+      next: tr(next || ''),
     };
   }
 
@@ -609,18 +669,29 @@ class Delegation {
     return ids.map(id => list.find(h => h.id === id)?.name || id);
   }
 
+  // Trouble with the model the requester has not heard of yet. Said once per outage: whoever chooses
+  // to wait it out can go on waiting.
+  news(ticket, d) {
+    const since = d.model_trouble?.since;
+    if (!since || ticket.id in this.told && this.told[ticket.id] === since) return false;
+    this.told[ticket.id] = since;
+    return true;
+  }
+
   // Waits (up to wait seconds) until the task's status or pending request changes.
   async status({ taskId, waitSeconds = 0 }) {
     const ticket = this.ticket(taskId);
     const wait = Math.max(0, Math.min(MAX_WAIT_SECONDS, Number(waitSeconds) || 0));
     const first = this.describe(ticket);
-    if (!wait || !['queued', 'running'].includes(first.status)) return first;
+    if (this.news(ticket, first) || !wait || !['queued', 'running'].includes(first.status)) return first;
     const key = mark(first);
     await new Promise(resolve => {
       const waiter = { ticket, key, resolve, timer: setTimeout(() => { this.waiters.delete(waiter); resolve(); }, wait * 1000) };
       this.waiters.add(waiter);
     });
-    return this.describe(ticket);
+    const now = this.describe(ticket);
+    this.news(ticket, now);
+    return now;
   }
   settleWaiters() {
     for (const waiter of [...this.waiters]) {
@@ -638,16 +709,20 @@ class Delegation {
     const read = () => transfer ? this.files.describe(this.files.get(id)) : this.describe(this.ticket(id));
     const deadline = Date.now() + Math.max(1, Math.min(MAX_WATCH_SECONDS, Number(seconds) || WATCH_SECONDS)) * 1000;
     let d = read();
-    while (['queued', 'running'].includes(d.status) && Date.now() < deadline && !gone() && !this.closing) {
+    const ticket = transfer ? null : this.ticket(id);
+    let trouble = !transfer && this.news(ticket, d);
+    while (!trouble && ['queued', 'running'].includes(d.status) && Date.now() < deadline && !gone() && !this.closing) {
       const wait = Math.min(MAX_WAIT_SECONDS, Math.ceil((deadline - Date.now()) / 1000));
+      const heard = this.told[id];
       d = transfer ? await this.transferStatus({ transferId: id, waitSeconds: wait }) : await this.status({ taskId: id, waitSeconds: wait });
+      trouble = !!d.model_trouble && d.model_trouble.since !== heard;
     }
     const still = ['queued', 'running'].includes(d.status);
     if (transfer) return { transfer_id: id, status: d.status, status_text: d.status_text, ...(d.error ? { error: d.error } : {}), next: still ? tr('还在传：再运行一次这条命令接着等') : tr('用 transfer_status 看详情') };
     return {
       conversation_id: id, status: d.status, status_text: d.status_text, ...(d.title ? { title: d.title } : {}),
-      ...(d.pending ? { needs: d.pending.kind } : {}), ...(d.last_message ? { last_message: clip(d.last_message, 400) } : {}),
-      next: still ? tr('还在执行：再运行一次这条命令接着等') : tr('用 conversation_status 看详情并回应'),
+      ...(trouble ? { needs: 'model', model_trouble: d.model_trouble } : d.pending ? { needs: d.pending.kind } : {}), ...(d.last_message ? { last_message: clip(d.last_message, 400) } : {}),
+      next: trouble ? d.next : still ? tr('还在执行：再运行一次这条命令接着等') : tr('用 conversation_status 看详情并回应'),
     };
   }
 
@@ -679,9 +754,18 @@ class Delegation {
     return this.describe(ticket);
   }
 
-  reply({ taskId, text, attachmentIds = [] }) {
+  // model: go on with another one, from now on in this conversation. It may come without words: work
+  // that stopped is then taken up again, and whatever waits for an answer keeps waiting for it.
+  reply({ taskId, text = '', attachmentIds = [], model }, origin) {
     const ticket = this.ticket(taskId);
-    if (typeof text !== 'string' || !text.trim() || text.length > 12000) throw new Error(tr('message 应为 1–12000 字'));
+    const only = !!model && typeof text === 'string' && !text.trim() && !attachmentIds.length;
+    if (!only && (typeof text !== 'string' || !text.trim() || text.length > 12000)) throw new Error(tr('message 应为 1–12000 字'));
+    const channelId = model ? this.findChannel(model) : undefined;
+    if (ticket.state === 'queued' && channelId !== undefined) {
+      if (channelId) ticket.channelId = channelId; else delete ticket.channelId;
+      this.save();
+      if (only) return this.describe(ticket);
+    }
     if (ticket.state === 'queued') {   // not started yet: the words join the task
       if ((ticket.attachmentIds || []).length + attachmentIds.length > 10) throw new Error(tr('每个对话最多 10 个附件；更多的用 upload_files 并带上 conversation_id'));
       ticket.goal = tr('{0}\n\n补充：{1}', ticket.goal, text.trim()).slice(0, 12000);
@@ -691,7 +775,13 @@ class Delegation {
     }
     const task = this.task(ticket);
     if (!task) throw new Error(tr('对话还没开始或已删除'));
-    if (this.agent.runs.has(task.id) && task.status === 'running') { this.agent.followup({ id: task.id, message: text, attachmentIds }); return this.describe(ticket); }
+    const working = this.agent.runs.has(task.id);
+    if (channelId !== undefined) {
+      this.agent.setChannel({ id: task.id, channelId, by: clientLabel(origin) });
+      if (only && (working || !['paused', 'failed', 'needs_input'].includes(task.status))) return this.describe(ticket);
+      if (only) text = tr('模型已更换，继续完成原目标。');
+    }
+    if (working && task.status === 'running') { this.agent.followup({ id: task.id, message: text, attachmentIds }); return this.describe(ticket); }
     // Files that arrived while the task was idle ride along with this message.
     const notes = ticket.notes || [];
     this.agent.resume({ id: task.id, message: text, attachmentIds, ...(notes.length ? { context: notes.join('\n') } : {}) });
@@ -729,7 +819,7 @@ class Delegation {
       ...(task.report ? { report: { outcome: task.report.outcome, headline: task.report.headline, summary: task.report.summary, checks: task.report.checks.map(c => ({ ...c, ...(c.hostId ? { hostId: undefined, host: this.names([c.hostId])[0] } : {}) })), artifacts: task.report.artifacts } } : {}),
       ...(left.length ? { left_on_servers: left } : {}),
       ...(() => { const files = this.producedFiles(task); return files.length ? { files, files_next: tr('要取回就用 download_files（host 和 remote 用这里的 host、path）') } : {}; })(),
-      usage: task.usage ? { model_calls: task.usage.calls, tokens: task.usage.tokens } : undefined,
+      usage: task.usage ? { model_calls: task.usage.calls, tokens: task.usage.tokens, by_model: Object.entries(task.usage.models || {}).map(([model, calls]) => ({ model, calls, ...(task.usage.modelTokens?.[model] ? { tokens: task.usage.modelTokens[model] } : {}) })) } : undefined,
     };
   }
 
@@ -882,6 +972,7 @@ class Delegation {
         tr('它会质疑：现场和你的说法对不上、要求有风险或有更好的做法时，它会先说出来（conversation_status 里 pending.kind 为 concern）。像对同事那样回应——说明理由坚持，或采纳它的建议；不要无视，也不要换个说法重复同一个要求。'),
         tr('放手但在掌控之内：改动类工作 Opsyn 先看现场，再把要改动什么、不碰什么交给你认可（pending.kind 为 scope）；范围内它自己分块做完，长任务整件交代就行，不用替它拆成小步或逐个文件发；要改动范围外原本就有的东西、或者连续失败卡住时，才会再来找你。'),
         tr('风险由程序判定，需要批准的操作交给你（decide）：看清 pending 里的命令（改文件时看 changes：- 删去、+ 新增）、风险和能否撤销，拿不准就先问你的用户。批准不会让护栏失效。'),
+        tr('选模型：Opsyn 可能配置了几个模型（list_hosts 的 models），强弱和价格不同。按任务强度选能胜任、总成本最低的，用 start_conversation 的 model 指定：步骤明确的执行、查看类工作用经济的；原因不明的故障、方案设计、迁移和高风险变更用推理能力强的。弱模型反复试错不一定更省。不认识的模型不要猜，参考 tags 或不指定（用默认）；用户点名了模型就按用户的。做到一半发现难度不对、卡住，或者模型断连，用 check_models 看哪些能用，再用 send_message 的 model 换一个接着做。不要为省钱在对话中途换便宜的：整段历史要重新发给新模型，往往更贵。依赖前文的小事留在原对话、不换模型；独立的小事另开对话用经济的，并写清背景。'),
         tr('不要干等：Opsyn 干活时你去做自己的事。返回里有 watch.command 时把它放到后台运行（例如 Claude Code 的 run_in_background），它会在需要你、或做完时结束并通知你，然后再用 conversation_status 看详情；没有后台命令时才用 wait_seconds 等。传文件不用找人：upload_files / download_files 直接传，需要你批准时会返回 needs_approval。'),
       ].join('\n'),
     });
@@ -889,6 +980,7 @@ class Delegation {
     const call = fn => async args => { try { return ok(this.watchable(await fn(args))); } catch (error) { return { isError: true, content: [{ type: 'text', text: error.message }] }; } };
     const id = z.string().describe(tr('start_conversation 返回的 conversation_id'));
     const hostRefs = z.array(z.string()).describe(tr('主机名称或 id（见 list_hosts）'));
+    const modelRef = z.string().optional();
     const hostFields = {
       name: z.string().optional().describe(tr('名称，项目里怎么称呼它就叫什么，如 web-prod-1')),
       address: z.string().optional().describe(tr('IP 或域名')),
@@ -902,14 +994,14 @@ class Delegation {
     };
     server.registerTool('list_hosts', {
       title: tr('主机'),
-      description: tr('Opsyn 里的全部主机：名称、地址、用户、分组、跳板机、系统、安全级别、是否就绪（ready）、是否正忙。不含密码。ready 为 false 时 blocked 说明缺什么（通常要用户在 Opsyn 里填密码并连接一次）。'),
+      description: tr('Opsyn 里的全部主机：名称、地址、用户、分组、跳板机、系统、安全级别、是否就绪（ready）、是否正忙。不含密码。ready 为 false 时 blocked 说明缺什么（通常要用户在 Opsyn 里填密码并连接一次）。models 是开始对话时可选的模型（default 为默认，tags 是用户写的说明）。'),
       inputSchema: {},
-    }, call(() => ({ hosts: this.listHosts() })));
+    }, call(() => ({ hosts: this.listHosts(), models: this.listModels() })));
     server.registerTool('describe_environment', {
       title: tr('环境全貌'),
       description: tr('一次看全：分组、每台主机的角色和配置、谁经过谁连接、最近在哪台上有过哪些对话、留下了什么。开始新工作前先看这个；要接着以前的工作，在 recent_conversations 里找到那段对话继续。'),
       inputSchema: {},
-    }, call(() => this.environment()));
+    }, call(() => ({ ...this.environment(), models: this.listModels() })));
     server.registerTool('add_host', {
       title: tr('添加主机'),
       description: tr('在 Opsyn 里添加一台主机（SSH 设置）。不收密码：添加后请用户在 Opsyn 里填写密码并连接一次（同时确认服务器指纹），之后就能在对话里用它。用私钥登录时给 key_path，同样需要连接一次。'),
@@ -931,13 +1023,23 @@ class Delegation {
       inputSchema: {
         message: z.string().describe(tr('这段工作要做成什么、有什么限制、你知道的背景')), hosts: hostRefs,
         files: z.array(z.string()).optional().describe(tr('交给 Opsyn 的本机文件（绝对路径，最多 10 个、单个 25 MB），例如要安装的包、要换上的配置；它会传到服务器再按需要处理。更大的或整个目录用 upload_files（带 conversation_id）')),
+        model: modelRef.describe(tr('这段对话用哪个模型（list_hosts 的 models 里的 name 或 model）。按任务强度选能胜任的最经济的：步骤明确的用经济的，排查疑难、方案设计、高风险变更用强的；拿不准或不填就用默认')),
       },
-    }, call(({ message, hosts, files }) => this.startTaskWithFiles({ goal: message, hosts, files }, client())));
+    }, call(({ message, hosts, files, model }) => this.startTaskWithFiles({ goal: message, hosts, files, model }, client())));
     server.registerTool('send_message', {
       title: tr('在对话里说话'),
       description: tr('在一段工作对话里对 Opsyn 说话：追加或修改要求、回答它的问题、回应它的不同意见、做完后接着做下一件相关的事。它正在执行时，你的话会作为补充立即生效。'),
-      inputSchema: { conversation_id: id, message: z.string(), files: z.array(z.string()).optional().describe(tr('同时交给 Opsyn 的本机文件（同 start_conversation 的 files）')) },
-    }, call(({ conversation_id, message, files }) => this.replyWithFiles({ taskId: conversation_id, text: message, files })));
+      inputSchema: {
+        conversation_id: id, message: z.string().optional().describe(tr('要说的话；只换模型时可以不填')),
+        files: z.array(z.string()).optional().describe(tr('同时交给 Opsyn 的本机文件（同 start_conversation 的 files）')),
+        model: modelRef.describe(tr('从现在起换用这个模型（list_hosts 的 models 里的 name 或 model；default 为回到默认），之后一直用它。卡住、模型断连或难度变了时用；对话内容和进度都保留，停下的工作会接着做')),
+      },
+    }, call(({ conversation_id, message, files, model }) => this.replyWithFiles({ taskId: conversation_id, text: message, files, model }, client())));
+    server.registerTool('check_models', {
+      title: tr('检查模型'),
+      description: tr('现在试一下模型能不能用（能否连上、能否调用工具），最多 {0} 秒。模型断连、额度用完或对话因此停下时，先用它找到能用的，再用 send_message 的 model 换过去。每个模型会产生两次很小的请求，平时选模型不用先检查。', CHECK_SECONDS),
+      inputSchema: { models: z.array(z.string()).max(20).optional().describe(tr('只检查这些（name 或 model）；不填就检查全部')) },
+    }, call(input => this.checkModels(input)));
     server.registerTool('add_hosts_to_conversation', {
       title: tr('把主机加进对话'),
       description: tr('工作做到一半需要别的机器时，把它们加进这个对话（例如上线时加入第二台线上机）。正在执行时下一轮生效，并告诉 Opsyn。'),
@@ -1054,7 +1156,7 @@ const LEVEL_KEY = { 标准: 'standard', 谨慎: 'careful', 严格: 'strict', sta
 const levelName = key => (getLanguage() === 'en' ? key : LEVEL_NAME[key]);
 const groupOut = group => (!group || group === '未分组' ? tr('未分组') : group);
 const groupIn = group => (group === '未分组' || group === tr('未分组') ? '' : group);
-const mark = d => `${d.status}|${d.pending?.request_id || ''}|${d.queue_position || ''}`;
+const mark = d => `${d.status}|${d.pending?.request_id || ''}|${d.queue_position || ''}|${d.model_trouble?.since || ''}`;
 // What Opsyn said since the requester last spoke: an answer from an earlier exchange is not news.
 function lastAssistant(task) {
   for (let i = task.events.length - 1; i >= 0; i--) {

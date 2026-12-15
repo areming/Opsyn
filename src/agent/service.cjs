@@ -131,7 +131,10 @@ function meter(task, { result, model, ms, kind = 'round', failed = false }) {
   u.cached += usage.cached || 0;
   u.tokens += result?.tokens || 0;
   if (kind === 'round' && usage.prompt) u.lastPrompt = usage.prompt;
-  if (model) u.models[model] = (u.models[model] || 0) + 1;
+  if (model) {
+    u.models[model] = (u.models[model] || 0) + 1;
+    (u.modelTokens ||= {})[model] = (u.modelTokens[model] || 0) + (result?.tokens || 0);
+  }
 }
 
 class AgentService {
@@ -198,21 +201,24 @@ class AgentService {
     return this.store.configure(input);
   }
 
-  async test({ id } = {}) {
+  // timeout: one deadline (ms) for the whole check, for a caller that can't wait as long as a person.
+  async test({ id, timeout } = {}) {
+    const deadline = timeout ? AbortSignal.timeout(timeout) : null;
     const channel = this.store.config.channels.find(c => c.id === (id || this.store.config.activeId));
     if (!channel) throw new Error(tr('请先保存模型设置'));
     const target = { baseUrl: channel.baseUrl, model: channel.model, apiKey: this.store.key(channel.id), maxOutput: channel.maxOutput || 0 };
     // First the plainest request (address, key, model), then the assistant's own kind (streamed, with a
     // tool): a failure says which of the two, not only that something failed.
-    await this.probe({ ...target, signal: AbortSignal.timeout(30000) });
+    await this.probe({ ...target, signal: deadline || AbortSignal.timeout(30000) });
     const tool = define('connection_check', tr('测试工具调用'), {});
     let result;
     try {
       result = await this.complete({
         ...target, messages: [{ role: 'user', content: 'Call connection_check once with no arguments.' }],
-        tools: [tool], signal: AbortSignal.timeout(60000),
+        tools: [tool], signal: deadline || AbortSignal.timeout(60000),
       });
     } catch (error) {
+      if (deadline?.aborted) throw error;
       throw new Error(tr('地址、密钥和模型都正常，但接口不接受助手使用的请求（流式输出、工具调用）：{0}', error.message));
     }
     return { ok: true, toolCalling: !!result.message.tool_calls?.some(call => call.function.name === 'connection_check') };
@@ -243,7 +249,8 @@ class AgentService {
 
   // context: extra material for the model only (e.g. the terminal screen); redacted at launch,
   // never shown as the user's message. origin 'terminal': answers are shown as plain text in a terminal.
-  start({ prompt: goal, hostIds = [], mode = 'auto', credentials = {}, attachmentIds = [], context = '', origin = '' }) {
+  // channelId: a model channel for this conversation only; without it, the one in use.
+  start({ prompt: goal, hostIds = [], mode = 'auto', credentials = {}, attachmentIds = [], context = '', origin = '', channelId = '' }) {
     if (typeof goal !== 'string' || !goal.trim() || goal.length > 12000) throw new Error(tr('请填写任务目标（最多 12000 字）'));
     if (!['auto', 'execute', 'plan'].includes(mode)) throw new Error(tr('任务模式无效'));
     if (!Array.isArray(hostIds) || hostIds.length > 20 || hostIds.some(id => typeof id !== 'string')) throw new Error(tr('最多选择 20 台主机'));
@@ -255,6 +262,7 @@ class AgentService {
     if (origin === 'terminal') task.origin = 'terminal';
     // Delegated by another agent (src/delegate.cjs): it is the requester and answers the risk gates.
     else if (origin?.kind === 'agent' && typeof origin.name === 'string') task.origin = { kind: 'agent', name: origin.name.slice(0, 40) || tr('智能体') };
+    if (channelId) task.channelId = channelId;
     if (context) task.pendingContext = context;
     const attachments = this.attachments.bind(attachmentIds, task);
     this.event(task, 'user', task.prompt, { attachments });
@@ -266,9 +274,9 @@ class AgentService {
   // A short title written by the model, like a chat app's. One small call with no tools, in
   // parallel with the run; on any failure the first words of the request stay the title.
   async nameTask(task) {
-    const settings = this.store.settings;
+    const settings = this.store.settingsFor(task.channelId);
     let key;
-    try { key = this.store.key(); } catch { return; }
+    try { key = this.store.key(settings.channelId); } catch { return; }
     const started = Date.now();
     try {
       const result = await this.complete({
@@ -318,6 +326,53 @@ class AgentService {
     }
     this.store.save(task, true);
     return { added: fresh, pending: this.runs.has(id) };
+  }
+
+  // Give a conversation a model channel of its own ('' : back to the one in use). What was said and
+  // done stays; a run in progress goes on with it from its next call — at once when it is waiting for
+  // a model that is down. by: who chose it, when it was not the person in this window.
+  setChannel({ id, channelId = '', by = '' }) {
+    const task = this.store.get(id);
+    if (typeof channelId !== 'string' || (channelId && !this.store.hasChannel(channelId))) throw new Error(tr('通道不存在'));
+    const run = this.runs.get(id);
+    const before = run ? (run.nextChannel || run.settings).channelId : this.store.settingsFor(task.channelId).channelId;
+    const next = this.channelFor(channelId);   // throws when its key can't be read: nothing has changed then
+    if (channelId) task.channelId = channelId; else delete task.channelId;
+    if (next.channelId !== before) {
+      const name = this.store.config.channels.find(c => c.id === next.channelId)?.name || '';
+      const who = String(by || '').slice(0, 40);
+      this.event(task, 'notice', who ? tr('{0} 把这个对话的模型换成 {1}（{2}）', who, name, next.model) : tr('这个对话的模型换成 {0}（{1}）', name, next.model));
+      if (run) {
+        run.nextChannel = next;
+        run.wake?.();
+        if (run.attempt && !run.attempt.heard) run.attempt.abort.abort();   // nothing has come back yet: don't wait for it
+      }
+    } else if (run && next.channelId === run.settings.channelId) delete run.nextChannel;
+    this.store.save(task, true);
+    this.notify({ type: 'agent', taskId: task.id });
+    return { channelId: task.channelId || '' };
+  }
+
+  // A channel as a run uses it: address, model and key, with the fallback's if that key can be read.
+  channelFor(channelId) {
+    const settings = structuredClone(this.store.settingsFor(channelId));
+    settings.key = this.store.key(settings.channelId);
+    if (settings.fallback) {
+      try { settings.fallback.key = this.store.key(settings.fallback.channelId); } catch { delete settings.fallback; }
+    }
+    return settings;
+  }
+
+  // Go on with another channel within a run.
+  useChannel(run, { key, fallback, ...channel }) {
+    run.redact.add([key, fallback?.key]);
+    Object.assign(run.settings, channel);
+    if (fallback) run.settings.fallback = fallback; else delete run.settings.fallback;
+    run.key = key;
+    delete run.raisedOutput;
+    delete run.task.contextFit;   // measured on the other model
+    delete run.task.outage;
+    run.task.model = run.settings.model;
   }
 
   followup({ id, message, attachmentIds = [] }) {
@@ -750,12 +805,11 @@ class AgentService {
     if (task.cleanupOffer?.status === 'pending') task.cleanupOffer.status = 'dropped';
     const cleaning = !!task.cleaning;
     delete task.cleaning;
-    const settings = structuredClone(this.store.settings);
-    const key = this.store.key();
-    // The fallback channel's key, if it can be read here; it is redacted like the main one.
-    if (settings.fallback) {
-      try { settings.fallback.key = this.store.key(settings.fallback.channelId); } catch { delete settings.fallback; }
+    if (task.channelId && !this.store.hasChannel(task.channelId)) {
+      delete task.channelId;
+      this.event(task, 'notice', tr('这个对话指定的模型通道已删除，改用正在使用的通道。'));
     }
+    const { key, ...settings } = this.channelFor(task.channelId);   // the fallback's key is redacted like the main one
     const routes = new Map();
     const auth = {};
     for (const hostId of task.hostIds) this.addRoute(hostId, routes, auth, credentials);
@@ -812,6 +866,7 @@ class AgentService {
     task.notice = '';
     task.model = settings.model;
     delete task.stopped;
+    delete task.outage;
     if (task.contextFit && task.contextFit.model !== settings.model) delete task.contextFit;
     task.recovery = null;
     this.store.save(task, true);
@@ -825,6 +880,7 @@ class AgentService {
           task.notice = tr('任务已暂停。继续时会先核实服务器现场。');
         } else if (error.unavailable) {
           task.status = 'paused';
+          task.stopped = 'outage';   // another model could go on with it (delegate.cjs says so)
           task.notice = tr('模型接口一直不可用（{0}），等了 {1} 分钟，先停下来。进度已保存，模型恢复后点“继续”接着做。', redact.text(error.message), Math.max(1, Math.round(error.unavailable / 60000)));
         } else if (error.cutOff) {
           task.status = 'paused';
@@ -832,6 +888,7 @@ class AgentService {
           task.notice = error.message;
         } else {
           task.status = 'failed';
+          if (error.modelRefused) task.stopped = 'outage';
           task.notice = redact.text(error.message);
         }
         this.event(task, 'notice', task.notice);
@@ -842,6 +899,7 @@ class AgentService {
         if (scan) { this.scans.add(run); run.scanning = scan.finally(() => { run.remote.close(); this.scans.delete(run); this.offerCleanup(run); this.notify({ type: 'agent', taskId: task.id }); }); }
         else run.remote.close();
         run.console.close();
+        delete task.outage;
         this.markUnknown(task);
         if (['failed', 'paused'].includes(task.status) && this.recoverable(task.id).length) {
           task.recovery = { count: this.recoverable(task.id).length, at: now() };
@@ -898,6 +956,7 @@ class AgentService {
         if (task.mode === 'auto' && this.mayPauseForReply(run)) { task.status = 'awaiting_reply'; break; }
         if (++nudges > 2) {
           task.status = 'needs_input';
+          task.stopped = 'stuck';
           task.notice = tr('模型多次没有调用工具，任务未完成。请补充说明后继续，或换用支持工具调用的模型。');
           this.event(task, 'notice', task.notice);
           break;
@@ -959,16 +1018,28 @@ class AgentService {
     // conversation keeps one whole reply), its place in the conversation, and how often in a row.
     const cut = { text: '', event: null, tries: 0 };
     for (;;) {
+      if (run.nextChannel) {   // changed meanwhile (setChannel)
+        const next = run.nextChannel;
+        delete run.nextChannel;
+        this.useChannel(run, next);
+        if (outage) this.editEvent(task, outage.event, tr('模型接口不可用，重试 {0} 次后换用 {1}。', outage.tries, settings.model));
+        outage = null;
+        const note = messages.slice(base.length);
+        base = this.context(run);
+        messages = [...base, ...note];
+      }
       let event = cut.event;
       let thinking = '', thinkingSent = 0;
       const started = Date.now();
+      const attempt = run.attempt = { abort: new AbortController(), heard: false };
       try {
         const result = await this.complete({
           baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, messages, tools,
           maxOutput: settings.maxOutput || run.raisedOutput || 0,
-          signal: controller.signal,
+          signal: AbortSignal.any([controller.signal, attempt.abort.signal]),
           // Live thinking preview: a redacted rolling window, last line only, at most ~4 updates a second.
           onReasoning: text => {
+            attempt.heard = true;
             thinking = (thinking + text).slice(-400);
             const now = Date.now();
             if (now - thinkingSent < 250 || (!thinkingSent && thinking.trim().length < 12)) return;
@@ -977,6 +1048,7 @@ class AgentService {
             this.notify({ type: 'agent-thinking', taskId: task.id, preview: line.slice(-120) });
           },
           onText: text => {
+            attempt.heard = true;
             if (!event) event = this.event(task, 'assistant', '', { streaming: true });
             const safe = run.redact.text(text);
             event.content += safe;
@@ -990,10 +1062,12 @@ class AgentService {
           event.content = run.redact.text(content);
         }
         if (event) { event.streaming = false; this.store.save(task); }
+        delete task.outage;
         if (outage) this.editEvent(task, outage.event, tr('模型接口一度不可用，重试 {0} 次后恢复。', outage.tries));
         meter(task, { result, model: settings.model, ms: Date.now() - started });
         return { ...result, event };
       } catch (error) {
+        if (attempt.abort.signal.aborted && !controller.signal.aborted) continue;   // given up for another channel
         if (error.truncated && !controller.signal.aborted) {
           const part = error.truncated;
           meter(task, { result: part, model: settings.model, ms: Date.now() - started });
@@ -1059,27 +1133,31 @@ class AgentService {
         if (!controller.signal.aborted && [402, 429].includes(error.status) && fallback) {
           const note = tr('{0} 限流或额度用完，改用备用通道的 {1}。', settings.model, fallback.model);
           if (!task.events.some(e => e.type === 'notice' && e.content === note)) this.event(task, 'notice', note);   // once per conversation
-          Object.assign(settings, { baseUrl: fallback.baseUrl, model: fallback.model, maxOutput: fallback.maxOutput });
-          delete run.raisedOutput;
-          delete task.contextFit;   // measured on the other model
-          run.key = fallback.key;
-          delete settings.fallback;
-          task.model = settings.model;
+          this.useChannel(run, fallback);
           outage = null;
           continue;
         }
-        if (controller.signal.aborted || !error.retryable) throw error;
+        if (controller.signal.aborted) throw error;
+        if (run.nextChannel) continue;
+        if (!error.retryable) {
+          if (error.status || error.retryable === false) error.modelRefused = true;   // key, quota, model name: another channel may work
+          throw error;
+        }
         outage ||= { since: Date.now(), tries: 0, event: null };
         const { delays, patience } = this.modelRetry;
         const delay = delays[Math.min(outage.tries, delays.length - 1)] * 1000;
         if (Date.now() - outage.since + delay > patience * 1000) throw Object.assign(error, { unavailable: Math.max(1, Date.now() - outage.since) });
         outage.tries++;
+        // For whoever handed the work over: they can check the models and choose another one meanwhile.
+        task.outage = { since: new Date(outage.since).toISOString(), tries: outage.tries, model: settings.model, error: run.redact.text(error.message).slice(0, 300) };
         const text = tr('模型接口暂时不可用（{0}），{1} 秒后第 {2} 次重试…', run.redact.text(error.message).slice(0, 160), Math.round(delay / 1000), outage.tries);
         if (outage.event) this.editEvent(task, outage.event, text); else outage.event = this.event(task, 'notice', text);
         await new Promise(resolve => {
           const timer = setTimeout(resolve, delay);
-          controller.signal.addEventListener('abort', () => { clearTimeout(timer); resolve(); }, { once: true });
+          run.wake = () => { clearTimeout(timer); resolve(); };
+          controller.signal.addEventListener('abort', run.wake, { once: true });
         });
+        delete run.wake;
         controller.signal.throwIfAborted();
       }
     }
@@ -1691,6 +1769,7 @@ class AgentService {
     const { failures, drops } = attempts[key];
     if (task.status !== 'running' || (failures < REPEAT_FAILURES && drops < REPEAT_DISCONNECTS)) return;
     task.status = 'paused';
+    if (drops < REPEAT_DISCONNECTS) task.stopped = 'stuck';   // a stronger model may see the way out (delegate.cjs says so)
     task.notice = drops >= REPEAT_DISCONNECTS
       ? tr('同一条命令已经 {0} 次让连接断开，先停下来。请确认服务器状态后再继续。', drops)
       : tr('同一个操作已经失败 {0} 次，先停下来，不再重复。看一下情况后可以继续。', failures);

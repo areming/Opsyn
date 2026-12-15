@@ -234,7 +234,7 @@ export function createAssistantPage(element, app) {
       ...(u ? [
         ...(u.lastPrompt ? [[tr('当前上下文'), tr('{0} tokens（下一次请求从这里起步）', count.format(u.lastPrompt))]] : []),
         ...(u.ms ? [[tr('模型耗时'), `${duration(u.ms)}${calls ? tr('，平均每次 {0}', duration(u.ms / calls)) : ''}`]] : []),
-        ...(Object.keys(u.models || {}).length ? [[tr('用过的模型'), Object.entries(u.models).map(([m, n]) => `${m} × ${n}`).join('；')]] : []),
+        ...(Object.keys(u.models || {}).length ? [[tr('用过的模型'), Object.entries(u.models).map(([m, n]) => `${m} × ${n}${u.modelTokens?.[m] && Object.keys(u.models).length > 1 ? ` · ${compact.format(u.modelTokens[m])} tokens` : ''}`).join('；')]] : []),
       ] : []),
     ];
     return html`
@@ -334,15 +334,33 @@ export function createAssistantPage(element, app) {
   }
 
   // Which saved model channel new conversations use; one click to switch. Shown once there are two.
+  // A conversation with a channel of its own (an agent chose it) shows and changes that one instead.
+  const ownChannel = () => (state.settings.channels || []).find(c => c.id === task?.channelId);
   function channelSwitch() {
     const { channels = [], activeId } = state.settings;
     if (channels.length < 2) return '';
+    const own = ownChannel();
+    if (own) return html`<button class="btn btn-sm btn-ghost channel-switch" type="button" data-action="pick-channel" aria-haspopup="menu" data-tip="${tr('这个对话单独使用：{0}', `${own.name}（${own.model}）`)}">${ico('assistant', 'sm')}<span class="truncate">${own.name}</span>${ico('chevron-down', 'sm')}</button>`;
     const active = channels.find(c => c.id === activeId);
     return html`<button class="btn btn-sm btn-ghost channel-switch" type="button" data-action="pick-channel" aria-haspopup="menu" data-tip="${tr('模型通道：{0}。切换后，之后开始的对话用它', active ? `${active.name}（${active.model}）` : tr('未选择'))}">${ico('assistant', 'sm')}<span class="truncate">${active?.name || tr('选择通道')}</span>${ico('chevron-down', 'sm')}</button>`;
   }
 
   function pickChannel(button) {
     const { channels = [], activeId } = state.settings;
+    const own = ownChannel();
+    if (own) {
+      const id = task.id;
+      const set = async channelId => {
+        try { await api.agentSetChannel({ id, channelId }); toast(channelId ? tr('这个对话已换用 {0}', channels.find(c => c.id === channelId).name) : tr('这个对话已改用默认通道'), { tone: 'success' }); }
+        catch (error) { fail(error); }
+      };
+      return menu(button, [
+        ...channels.map(c => ({ label: c.name, meta: c.model, title: `${c.name}（${c.model}）`, checked: c.id === own.id, run: () => c.id === own.id ? undefined : set(c.id) })),
+        'separator',
+        { label: tr('跟随默认通道'), run: () => set('') },
+        { label: tr('管理通道…'), icon: 'settings', run: () => app.navigate('settings', { section: 'model' }) },
+      ]);
+    }
     menu(button, [
       ...channels.map(c => ({ label: c.name, meta: c.model, title: `${c.name}（${c.model}）`, checked: c.id === activeId, run: async () => {
         if (c.id === activeId) return;

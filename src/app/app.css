@@ -173,6 +173,7 @@
 /* Address (preset buttons underneath) and name side by side, tops aligned. */
 .channel-fields { grid-template-columns: minmax(0, 1fr) calc(var(--sp-8) * 7); align-items: start; }
 .channel-fields .field { align-content: start; }
+.channel-tags { flex: 0 1 auto; min-width: 0; max-width: calc(var(--sp-8) * 6); }
 .channel-switch { min-width: 0; max-width: calc(var(--sp-8) * 6); }
 .channel-switch > .truncate { flex: 0 1 auto; }
 /* Fallback chips: a long channel name stays on one line; the full name is in the tooltip. */

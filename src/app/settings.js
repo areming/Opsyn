@@ -96,6 +96,7 @@ export function createSettingsPage(element, app) {
                 <span class="channel-mark" aria-hidden="true">${active ? ico('check', 'sm') : ''}</span>
                 <span class="row-main"><span class="row-title">${c.name}<span class="visually-hidden">${active ? tr('（正在使用）') : tr('（点击使用）')}</span></span><span class="row-meta mono" translate="no">${c.model} · ${hostOf(c.baseUrl)}</span></span>
                 ${c.keyBroken ? html`<span class="badge badge-warning">${tr('密钥需重填')}</span>` : ''}
+                ${c.tags ? html`<span class="badge badge-outline channel-tags" data-tip="${c.tags}"><span class="truncate">${c.tags}</span></span>` : ''}
                 ${c.id === settings.fallbackId && !active ? html`<span class="badge badge-outline">${tr('备用')}</span>` : ''}
               </button>
               <div class="quick-actions">
@@ -145,6 +146,11 @@ export function createSettingsPage(element, app) {
           <label class="field-label" for="m-model">${tr('模型名称')}</label>
           <input class="input mono" id="m-model" name="model" value="${channel?.model || ''}" placeholder="${tr('例如 deepseek-chat…')}" required spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="m-model-list" aria-expanded="false" aria-describedby="m-model-note">
           <p class="field-help" id="m-model-note" aria-live="polite" hidden></p>
+        </div>
+        <div class="field">
+          <label class="field-label" for="m-tags">${tr('标签')}<span class="optional">${tr('可选')}</span></label>
+          <input class="input" id="m-tags" name="tags" maxlength="60" autocomplete="off" value="${channel?.tags || ''}" placeholder="${tr('例如 便宜、适合日常巡检…')}" aria-describedby="m-tags-help">
+          <p class="field-help" id="m-tags-help">${tr('接入的智能体为对话选择模型时参考')}</p>
         </div>
         <div class="field">
           <label class="field-label" for="m-output">${tr('单次输出上限')}<span class="optional">${tr('可选')}</span></label>
@@ -264,7 +270,7 @@ export function createSettingsPage(element, app) {
         <section class="settings-section" id="settings-model" aria-labelledby="s-model">
           <header><h2 class="title-lg" id="s-model">${tr('模型')}</h2><p class="text-muted">${tr('OpenAI 兼容接口，模型需支持工具调用。配过的通道都会留着，点一下就切换')}</p></header>
           ${modelSection()}
-          <p class="text-xs text-muted">${tr('使用助手时，命令输出会发给正在使用的通道。详见下方安全说明。')}</p>
+          <p class="text-xs text-muted">${tr('使用助手时，命令输出会发给对话所用的通道。详见下方安全说明。')}</p>
         </section>
 
         ${delegateSection()}
@@ -342,7 +348,7 @@ export function createSettingsPage(element, app) {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
     const id = editing && editing !== 'new' ? editing : undefined;
-    const channel = { id, name: data.name.trim(), baseUrl: data.baseUrl.trim(), model: data.model.trim(), maxOutput: data.maxOutput.trim(), ...(data.apiKey ? { apiKey: data.apiKey } : {}) };
+    const channel = { id, name: data.name.trim(), baseUrl: data.baseUrl.trim(), model: data.model.trim(), maxOutput: data.maxOutput.trim(), tags: data.tags.trim(), ...(data.apiKey ? { apiKey: data.apiKey } : {}) };
     try {
       settings = await api.agentConfigure({ op: 'save', channel });
       toast(id ? tr('已保存通道') : (settings.channels.length === 1 ? tr('已保存，助手可以用了') : tr('已添加通道，点一下就能切换过去')), { tone: 'success' });
