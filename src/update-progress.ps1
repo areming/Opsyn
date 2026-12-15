@@ -20,7 +20,14 @@
 param([Parameter(Mandatory = $true)][string]$Config, [switch]$Launch)
 $ErrorActionPreference = 'Stop'
 
+# What happened, next to the config (install-window.json.log): Opsyn reads from it that this script is
+# running (a slow computer needs a while to load the window), and it says why a window did not show.
+function Write-Log($text) {
+  try { [IO.File]::AppendAllText($Config + '.log', [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss.fff') + ' ' + $text + [Environment]::NewLine) } catch {}
+}
+
 if ($Launch) {
+  Write-Log 'launcher started'
   $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'powershell.exe'))
   $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $PSCommandPath + '" -Config "' + $Config + '"'
   $start.UseShellExecute = $false; $start.CreateNoWindow = $true
@@ -28,6 +35,7 @@ if ($Launch) {
   exit 0
 }
 
+Write-Log 'loading'
 function Set-Claim($who) {
   try {
     $file = [IO.File]::Open($Config + '.claim', [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
@@ -38,7 +46,7 @@ function Set-Claim($who) {
 try {
   $cfg = [IO.File]::ReadAllText($Config, [Text.Encoding]::UTF8) | ConvertFrom-Json
   Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
-} catch { [void](Set-Claim 'fallback'); exit 1 }
+} catch { Write-Log "cannot load: $_"; [void](Set-Claim 'fallback'); exit 1 }
 
 # The taskbar goes by a program's identity before its window's icon, and this one runs in powershell.exe:
 # with an identity of its own the button shows the window's icon. (WPF's own call for it; nothing is
@@ -106,16 +114,19 @@ try {
   $reveal = $window.FindName('Reveal'); $status = $window.FindName('Status'); $hint = $window.FindName('Hint')
   $starScale = $window.FindName('StarScale'); $starTurn = $window.FindName('StarTurn')
   $reinstall = $window.FindName('Reinstall'); $window.FindName('ReinstallText').Text = $t.reinstall
-} catch { [void](Set-Claim 'fallback'); exit 1 }
+} catch { Write-Log "cannot draw: $_"; [void](Set-Claim 'fallback'); exit 1 }
 
+# Animations off in Windows: the star stays still and the window closes without fading. The wordmark is
+# the progress itself, so it is still written to its end before the new version opens.
 $motion = [Windows.SystemParameters]::ClientAreaAnimation
+Write-Log "ready, animations: $motion"
 $s = @{ stage = 'closing'; since = [DateTime]::Now; shown = 0.0; target = 0.04; installer = $null; attempts = 0; started = $false; lastPoll = [DateTime]::MinValue; shot = $true }
 
 function Set-Text($status_, $hint_, $danger) {
   $status.Text = $status_; $hint.Text = $hint_
   if ($danger) { $status.Foreground = [Windows.Media.BrushConverter]::new().ConvertFromString($c.danger) }
 }
-function Enter-Stage($name) { $s.stage = $name; $s.since = [DateTime]::Now; $s.shot = $true }
+function Enter-Stage($name) { Write-Log $name; $s.stage = $name; $s.since = [DateTime]::Now; $s.shot = $true }
 # Tests only (config "snapshots": a folder): the window as drawn, once per stage.
 function Save-Snapshot {
   if (-not $cfg.snapshots) { return }
@@ -199,7 +210,7 @@ $timer.Add_Tick({
     try { Step-Stage } catch { Enter-Stage 'failed'; Set-Text $t.failed $t.failedHint $true }
   }
   # The wordmark is written in as the work goes: ink 6..290 of the 296-wide mark.
-  $s.shown += ($s.target - $s.shown) * $(if (-not $motion) { 1 } elseif ($s.stage -eq 'finishing') { 0.24 } else { 0.12 })
+  $s.shown += ($s.target - $s.shown) * $(if ($s.stage -eq 'finishing') { 0.24 } else { 0.12 })
   $reveal.Rect = [Windows.Rect]::new(0, 0, 4 + 290 * $s.shown, 94)
   if ($motion -and $s.stage -eq 'done') {
     $window.Opacity = [Math]::Max(0.0, $window.Opacity - 0.2)   # 0.0: Max(int, int) would round it back to 1
@@ -213,7 +224,7 @@ $timer.Add_Tick({
 })
 
 $window.Add_ContentRendered({
-  if (Set-Claim 'window') { $timer.Start() } else { $window.Close() }
+  if (Set-Claim 'window') { Write-Log 'shown'; $timer.Start() } else { Write-Log 'too late: Opsyn runs the installer'; $window.Close() }
 })
 # This window is what opens Opsyn again, so it stays until it has (Alt+F4 does nothing before that).
 $window.Add_Closing({ if ($timer.IsEnabled -and $s.stage -in 'closing', 'installing', 'finishing') { $_.Cancel = $true } })

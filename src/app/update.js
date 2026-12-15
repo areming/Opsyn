@@ -13,6 +13,13 @@ export function downloadPercent(download) {
   return download?.total ? Math.min(100, Math.floor(download.received / download.total * 100)) : 0;
 }
 
+// Where the bar stands, in tenths of a percent; null (a bar that keeps moving) until the first percent
+// is in: on a slow connection that takes a while, and a bar standing at 0 looks stuck.
+export function downloadBar(download) {
+  const share = download?.total ? download.received / download.total * 100 : 0;
+  return share >= 1 ? Math.min(100, Math.floor(share * 10) / 10) : null;
+}
+
 export function startUpdate() {
   toast(tr('正在后台下载新版本，下载时可以照常使用'), { timeout: 4000 });
   return api.downloadUpdate().catch(fail);
@@ -28,7 +35,7 @@ export async function restartToUpdate(download) {
     action: tr('重启并更新'),
     tone: 'primary',
   })) return;
-  toast(tr('正在准备安装，Opsyn 即将关闭…'), { timeout: 15000 });
+  toast(tr('正在准备安装，Opsyn 即将关闭…'), { timeout: 60000 });
   api.installUpdate({ tokens: lookTokens() }).catch(fail);
 }
 

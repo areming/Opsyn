@@ -3,7 +3,7 @@ import { tr, LANG } from './i18n.mjs';
 import { api, html, raw, ico, render, $, on, confirm, toast, fail, message, selectable, copied, menu, bytes } from './ui.js';
 import { TERMINAL_FONTS } from './terminal.js';
 import { openHelp } from './guide.js';
-import { canUpdateInApp, downloadPercent, startUpdate, restartToUpdate } from './update.js';
+import { canUpdateInApp, downloadBar, startUpdate, restartToUpdate } from './update.js';
 import { exportConfig, importConfig } from './transfer.js';
 import { PALETTES } from '../ui/palettes.cjs';
 
@@ -311,7 +311,7 @@ export function createSettingsPage(element, app) {
           <header><h2 class="title-lg" id="s-about">${tr('关于')}</h2></header>
           <div class="card settings-card settings-about">
             <div class="setting">
-              <span class="setting-text"><span>Opsyn ${version}</span>${updateLine ? html`<span class="text-xs update-line ${updateTone}" aria-live="${download?.state === 'downloading' ? 'off' : 'polite'}">${updateLine}</span>` : ''}${download?.state === 'downloading' ? html`<progress class="update-progress" max="100" ${download.received ? raw(`value="${downloadPercent(download)}"`) : ''} aria-label="${tr('下载进度')}"></progress>` : ''}</span>
+              <span class="setting-text"><span>Opsyn ${version}</span>${updateLine ? html`<span class="text-xs update-line ${updateTone}" aria-live="${download?.state === 'downloading' ? 'off' : 'polite'}">${updateLine}</span>` : ''}${download?.state === 'downloading' ? html`<progress class="update-progress" max="100" ${downloadBar(download) === null ? '' : raw(`value="${downloadBar(download)}"`)} aria-label="${tr('下载进度')}"></progress>` : ''}</span>
               <div class="btn-group">
                 ${updateButton}
                 ${['downloading', 'ready', 'installing'].includes(download?.state) ? '' : html`<button class="btn btn-sm" type="button" data-action="check-update" ${update?.checking ? raw('disabled aria-busy="true"') : ''}>${ico('refresh', 'sm')}${tr('检查更新')}</button>`}

@@ -227,14 +227,20 @@ function lowDiskSpace(dirs, { statfs = fs.statfsSync, need = INSTALL_SPACE } = {
   return null;
 }
 
+// timeout: for the script to start at all (PowerShell may be blocked); loading: for the window to be up
+// once it has. PowerShell starts twice and then loads WPF: well over 10 s on a slow computer, where the
+// update used to go on without a window every time. What happened stays in install-window.json.log.
 // Shows the install window and hands the installer to it. Resolves true once the window has claimed
 // the install (quit Opsyn then), false if it could not be shown in time (run the installer directly).
 // The claim file is created exclusively by whichever side is first (update-progress.ps1, top).
-function startInstallWindow(options, { dir, script, powershell, timeout = 10000, poll = 100, spawnImpl = spawn } = {}) {
+function startInstallWindow(options, { dir, script, powershell, timeout = 20000, loading = 60000, poll = 100, spawnImpl = spawn } = {}) {
   checkInstaller(options.file);
   fs.mkdirSync(dir, { recursive: true });
-  const scriptFile = path.join(dir, 'install-window.ps1'), configFile = path.join(dir, 'install-window.json'), claim = configFile + '.claim';
+  const scriptFile = path.join(dir, 'install-window.ps1'), configFile = path.join(dir, 'install-window.json'), claim = configFile + '.claim', log = configFile + '.log';
   fs.rmSync(claim, { force: true });
+  fs.writeFileSync(log, '');
+  const note = text => { try { fs.appendFileSync(log, 'opsyn: ' + text + '\r\n'); } catch {} };
+  const scriptRuns = () => { try { return /loading/.test(fs.readFileSync(log, 'utf8')); } catch { return false; } };
   // Copied out of the app archive: PowerShell cannot read inside it.
   fs.writeFileSync(scriptFile, fs.readFileSync(script));
   let icon = '';
@@ -243,15 +249,18 @@ function startInstallWindow(options, { dir, script, powershell, timeout = 10000,
   const read = () => { try { return fs.readFileSync(claim, 'utf8'); } catch { return null; } };
   return new Promise(resolve => {
     const started = Date.now();
+    let blocked = '';
     try {
       const child = spawnImpl(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptFile, '-Config', configFile, '-Launch'], { stdio: 'ignore', windowsHide: true });
-      child.on?.('error', () => {});
-    } catch { return resolve(false); }
+      child.on?.('error', error => { blocked = error.message; });
+      child.on?.('exit', code => { if (code) blocked = 'PowerShell exit code ' + code; });
+    } catch (error) { note(error.message); return resolve(false); }
     const check = () => {
       const who = read();
       if (who === 'window') return resolve(true);
       if (who === 'fallback') return resolve(false);
-      if (Date.now() - started < timeout) return setTimeout(check, poll);
+      if (!blocked && Date.now() - started < (scriptRuns() ? loading : timeout)) return setTimeout(check, poll);
+      note(blocked || `no window after ${Math.round((Date.now() - started) / 1000)} s`);
       // Out of time: claim it for Opsyn, unless the window got there first (then it is up after all).
       try { fs.writeFileSync(claim, 'opsyn', { flag: 'wx' }); return resolve(false); }
       catch { setTimeout(() => resolve(read() === 'window'), 300); }
