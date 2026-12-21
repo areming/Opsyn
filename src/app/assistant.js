@@ -584,6 +584,9 @@ export function createAssistantPage(element, app) {
           <p class="approval-target">${ico('host', 'sm')}${app.hostLabel(r.hostId)}${r.purpose ? html`<span class="badge badge-warning" data-tip="${tr('由命令内容判定')}">${r.reason}</span>` : ''}<span class="text-muted">${r.command ? tr('将执行') : tr('将改写')}</span></p>
           ${fold ? html`<details class="disclosure approval-command"><summary>${tr('查看命令（{0} 行）', lines)}</summary>${code}</details>` : code}
           ${r.changes ? html`<pre class="code" translate="no" aria-label="${tr('改动内容')}"><code>${r.changes}</code></pre>` : ''}
+          ${(r.scripts || []).map(s => html`
+            <p class="approval-script">${ico('file', 'sm')}<span translate="no">${s.path}</span></p>
+            ${s.problem ? html`<p class="field-help">${s.problem}</p>` : html`<pre class="code" translate="no" aria-label="${tr('脚本 {0} 的内容', s.path)}"><code>${s.content}</code></pre>`}`)}
         </div>
         <footer class="decision-footer">
           <span class="hint">${tr('只允许这一次')}</span>

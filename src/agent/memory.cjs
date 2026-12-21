@@ -83,6 +83,9 @@ function slimMessage(message, { slim, dropReasoning, scale = 1 }) {
       if (dropReasoning) delete out.reasoning_content;
       else out.reasoning_content = message.reasoning_content.slice(-1500);
     }
+    // A provider's own reasoning record (OpenRouter reasoning_details: possibly signed or encrypted)
+    // goes back whole or not at all: never clipped (P49 R10).
+    if (message.reasoning_details && dropReasoning) { out = { ...out }; delete out.reasoning_details; }
     if (slim && message.tool_calls) out = { ...out, tool_calls: message.tool_calls.map(slimCall) };
     return out;
   }

@@ -78,10 +78,37 @@ function sseParser(onData) {
   };
 }
 
+// Fields a provider adds that this client does not use (P49 R10): Gemini's thought signature in a tool
+// call's extra_content, OpenRouter's reasoning_details, and whatever comes next. They are kept as they
+// came and sent back in the same place: some providers refuse the next request without them.
+const KNOWN_MESSAGE = new Set(['role', 'content', 'reasoning_content', 'reasoning', 'tool_calls', 'refusal', 'function_call', 'audio', 'annotations']);
+const KNOWN_CALL = new Set(['index', 'id', 'type', 'function']);
+const MERGED_TEXT = new Set(['text', 'summary', 'data']);   // fields a streamed reasoning_details item arrives in pieces of
+// Adds one streamed piece of a provider field to what came before.
+function mergeField(before, piece) {
+  if (before === undefined || piece === null || typeof piece !== 'object') return piece === undefined ? before : structuredClone(piece);
+  if (Array.isArray(piece)) {
+    const list = Array.isArray(before) ? before : [];
+    for (const item of piece) {
+      const same = item && typeof item === 'object' && Number.isInteger(item.index)
+        ? list.find(x => x && x.index === item.index && x.type === item.type) : null;
+      if (!same) { list.push(structuredClone(item)); continue; }
+      for (const [key, value] of Object.entries(item)) {
+        same[key] = MERGED_TEXT.has(key) && typeof value === 'string' && typeof same[key] === 'string' ? same[key] + value : structuredClone(value);
+      }
+    }
+    return list;
+  }
+  if (typeof before !== 'object' || Array.isArray(before)) return structuredClone(piece);
+  const out = before;
+  for (const [key, value] of Object.entries(piece)) out[key] = mergeField(out[key], value);
+  return out;
+}
+
 // Accumulates streamed deltas into one assistant message.
 // onReasoning receives the model's thinking as it streams (shown live, never stored as an answer).
 function accumulator(onText, onReasoning = () => {}) {
-  const state = { content: '', reasoning: '', calls: [], finish: null, usage: null, error: null };
+  const state = { content: '', reasoning: '', calls: [], extra: {}, finish: null, usage: null, error: null };
   return {
     state,
     add(payload) {
@@ -94,12 +121,14 @@ function accumulator(onText, onReasoning = () => {}) {
       if (typeof delta.content === 'string' && delta.content) { state.content += delta.content; onText(delta.content); }
       const reasoning = delta.reasoning_content ?? delta.reasoning;
       if (typeof reasoning === 'string' && reasoning) { state.reasoning += reasoning; onReasoning(reasoning); }
+      for (const [key, value] of Object.entries(delta)) if (!KNOWN_MESSAGE.has(key) && value != null) state.extra[key] = mergeField(state.extra[key], value);
       for (const [position, part] of (delta.tool_calls || []).entries()) {
         const index = Number.isInteger(part.index) ? part.index : position;
         const call = state.calls[index] ||= { id: '', type: 'function', function: { name: '', arguments: '' } };
         if (part.id) call.id = part.id;
         if (part.function?.name) call.function.name += part.function.name;
         if (typeof part.function?.arguments === 'string') call.function.arguments += part.function.arguments;
+        for (const [key, value] of Object.entries(part)) if (!KNOWN_CALL.has(key) && value != null) call[key] = mergeField(call[key], value);
       }
     },
   };
@@ -139,7 +168,7 @@ function finalize(state) {
     if (!call.function.arguments.trim()) call.function.arguments = '{}';
   });
   if (!state.content && !calls.length) throw new ModelError(tr('模型返回了空回复'), { retryable: true, empty: true });
-  const message = { role: 'assistant', content: state.content || null };
+  const message = { role: 'assistant', content: state.content || null, ...state.extra };
   if (calls.length) message.tool_calls = calls;
   if (state.reasoning) message.reasoning_content = state.reasoning.slice(0, 60000);
   return { message, ...usageOf(state) };
@@ -149,13 +178,33 @@ function finalize(state) {
 const noStreamOptions = new Set();
 // Models that take the output limit only under its newer name (max_completion_tokens).
 const newLimitName = new Set();
+// Endpoints that refused provider fields sent back (a strict self-hosted server): sent without them.
+const noExtraFields = new Set();
+// The provider fields in a history, by name.
+function extraFields(messages) {
+  const names = new Set();
+  for (const m of messages || []) {
+    if (m?.role !== 'assistant') continue;
+    for (const key of Object.keys(m)) if (!KNOWN_MESSAGE.has(key)) names.add(key);
+    for (const call of m.tool_calls || []) for (const key of Object.keys(call)) if (!KNOWN_CALL.has(key)) names.add(key);
+  }
+  return names;
+}
+function withoutExtra(messages) {
+  return messages.map(m => m?.role !== 'assistant' ? m : Object.fromEntries(Object.entries({
+    ...m, ...(m.tool_calls ? { tool_calls: m.tool_calls.map(call => Object.fromEntries(Object.entries(call).filter(([key]) => KNOWN_CALL.has(key)))) } : {}),
+  }).filter(([key]) => KNOWN_MESSAGE.has(key))));
+}
 async function complete(options) {
   const key = endpoint(options.baseUrl), modelKey = key + '\0' + options.model;
   for (;;) {
     const streamOptions = !noStreamOptions.has(key), limitName = newLimitName.has(modelKey) ? 'max_completion_tokens' : 'max_tokens';
-    try { return await request(options, { streamOptions, limitName }); } catch (error) {
+    const extra = noExtraFields.has(key) ? new Set() : extraFields(options.messages);
+    const sent = noExtraFields.has(key) ? { ...options, messages: withoutExtra(options.messages) } : options;
+    try { return await request(sent, { streamOptions, limitName }); } catch (error) {
       if (error.status !== 400 && error.status !== 422) throw error;
-      if (streamOptions && /stream_options/i.test(error.message)) noStreamOptions.add(key);
+      if (extra.size && [...extra].some(name => error.message.includes(name))) noExtraFields.add(key);
+      else if (streamOptions && /stream_options/i.test(error.message)) noStreamOptions.add(key);
       else if (options.maxOutput && limitName === 'max_tokens' && /max_completion_tokens/i.test(error.message)) newLimitName.add(modelKey);
       else throw error;
     }

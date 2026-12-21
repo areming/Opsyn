@@ -107,13 +107,13 @@ class AgentRemote {
       }finally{if(!complete){await call(sftp,'unlink',filename).catch(()=>{});await call(sftp,'rmdir',folder).catch(()=>{});if(this.recoveryId)this.onStagingChange({...staging,state:'unknown'});}}
     },120000);
   }
-  async readFile(hostId, filename) {
+  async readFile(hostId, filename, limit = FILE_LIMIT) {
     return this.bounded(hostId, async () => {
       const { sftp } = await this.file(hostId,filename), stat = await call(sftp,'stat',filename);
       if (!stat.isFile()) throw new Error(tr('只能读取普通文件'));
       const chunks = []; let bytes = 0;
-      await new Promise((resolve,reject) => { const stream = sftp.createReadStream(filename,{ start:0, end:FILE_LIMIT-1 }); stream.on('data',chunk => { chunks.push(chunk); bytes += chunk.length; if (bytes > FILE_LIMIT) stream.destroy(new Error(tr('文件读取超限'))); }); stream.on('end',resolve); stream.on('error',reject); });
-      const data = Buffer.concat(chunks); if (data.includes(0)) throw new Error(tr('文件似乎是二进制，请通过终端工具选择合适的检查方式'));
+      await new Promise((resolve,reject) => { const stream = sftp.createReadStream(filename,{ start:0, end:limit-1 }); stream.on('data',chunk => { chunks.push(chunk); bytes += chunk.length; if (bytes > limit) stream.destroy(new Error(tr('文件读取超限'))); }); stream.on('end',resolve); stream.on('error',reject); });
+      const data = Buffer.concat(chunks); if (data.includes(0)) throw Object.assign(new Error(tr('文件似乎是二进制，请通过终端工具选择合适的检查方式')), { binary: true });
       return { hostId, path: filename, size: stat.size, modifiedAt: new Date(stat.mtime*1000).toISOString(), content: data.toString('utf8'), truncated: stat.size > data.length, sha256: stat.size > data.length ? null : hash(data) };
     });
   }

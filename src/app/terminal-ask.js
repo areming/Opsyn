@@ -511,6 +511,7 @@ class Session {
       case 'approval-request': {
         const r = event.request;
         return sgr('33', tr('⚠  需要确认：') + this.at(r.hostId) + (r.purpose ? `${r.purpose}（${r.reason}）` : r.reason)) + '\r\n' + (r.command ? sgr('36', '  $ ' + r.command.replace(/\n/g, '\r\n    ')) : sgr('36', tr('  写入 ') + r.path)) + '\r\n'
+          + (r.scripts || []).map(s => dim(tr('  脚本 ') + s.path) + '\r\n' + (s.problem ? sgr('33', '    ' + s.problem) + '\r\n' : s.content.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').split('\n').slice(0, 40).map(line => '    ' + line + '\r\n').join('') + (s.content.split('\n').length > 40 ? dim(tr('    …（共 {0} 行）', s.content.split('\n').length)) + '\r\n' : ''))).join('')
           + (r.changes ? r.changes.replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').split('\n').map(line => (line.startsWith('- ') ? sgr('31', '    ' + line) : line.startsWith('+ ') ? sgr('32', '    ' + line) : dim('    ' + line)) + '\r\n').join('') : '');
       }
       case 'question': {   // the questions themselves are in the panel; a disagreement is said first, with what was seen

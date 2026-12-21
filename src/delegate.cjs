@@ -620,6 +620,7 @@ class Delegation {
         kind: 'approval', request_id: request.id,
         purpose: request.purpose || '', risk: request.reason, tool: request.tool,
         ...(request.command ? { command: request.command } : { path: request.path, ...(request.changes ? { changes: request.changes } : {}) }),
+        ...(request.scripts?.length ? { scripts: request.scripts, scripts_note: tr('命令会运行这些脚本，按脚本当前的内容判断；批准后脚本若有变化，会重新请求确认。') } : {}),
         ...(request.outside ? { outside_scope: request.outside, scope_note: tr('这一步要改动约定范围外、原本就有的东西。批准只对这一条有效；以后也要动这些，就让 Opsyn 用 scope 扩大范围。') } : {}),
         host: host ? { name: host.name, security_level: levelName(host.securityLevel || 'standard') } : null,
         undo: ['write_file', 'edit_file'].includes(request.tool) ? tr('改动前自动备份，可以撤销') : tr('不能自动撤销'),

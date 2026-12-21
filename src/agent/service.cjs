@@ -11,7 +11,9 @@
 //      never overwritten (file writes compare sha256 on the server).
 //   5. User input that arrives mid-run invalidates any in-flight model response; nothing it
 //      planned is executed. Nor is any tool call of a reply cut off by the output limit.
-//   6. "completed" needs a successful on-server result after the last change.
+//   6. "completed" needs, on every host changed in the run, a successful observation after its last
+//      change (inspect, read_file, or a run that readonly.cjs knows only looks). A change's own
+//      success is not one.
 //   7. Redaction applies to what leaves the trust boundary, never to what is executed.
 const { tr, N_ } = require('../i18n.cjs');
 const { randomUUID, createHash } = require('node:crypto');
@@ -22,9 +24,13 @@ const memory = require('./memory.cjs');
 const footprint = require('./footprint.cjs');
 const model = require('./model.cjs');
 const { createRedactor, MIN_LITERAL_LENGTH } = require('./redact.cjs');
-const { riskOf, approvalKey, levelRules, LEVELS, EXTRA_RULES } = require('./risk.cjs');
+const { riskOf, approvalKey, opaqueExecution, scriptTargets, scriptRisk, levelRules, LEVELS, EXTRA_RULES } = require('./risk.cjs');
+const SCRIPT_LIMIT = 64 * 1024;   // a script larger than this is not read whole: its run needs approval
+const SCRIPT_FILES = 8;           // scripts read for one command, the ones they run included
+const APPROVAL_FRESH_MS = 10 * 60 * 1000;   // an approval given later than this is not carried out unseen (P49 R8)
 const { LOCAL } = require('../local-session.cjs');
 const scope = require('./scope.cjs');
+const { isReadOnly } = require('./readonly.cjs');
 const { AgentRemote, quote } = require('../agent-remote.cjs');
 const { AgentConsole } = require('../agent-console.cjs');
 const { AgentAttachments } = require('../agent-attachments.cjs');
@@ -66,6 +72,15 @@ function sshHint(exitCode, output) {
   const known = SSH_FAILURES.find(([pattern]) => pattern.test(output));
   if (known) return tr(known[1]);
   return exitCode === 127 ? tr('找不到命令：可能没有安装，也可能不在非登录 shell 的 PATH 里；用 command -v 或绝对路径确认') : '';
+}
+
+// What is kept of a reply: what the model wrote, redacted; provider fields (signatures and the like,
+// model.cjs) kept byte for byte, since the provider checks them when they go back (P49 R10).
+function redactReply(redact, message) {
+  const out = { ...message };
+  for (const key of ['content', 'reasoning_content']) if (typeof out[key] === 'string') out[key] = redact.text(out[key]);
+  if (out.tool_calls) out.tool_calls = out.tool_calls.map(call => ({ ...call, function: redact.deep(call.function) }));
+  return out;
 }
 
 function clip(text, limit) {
@@ -157,6 +172,7 @@ class AgentService {
     // When the user allows one, the next run executes exactly that call itself.
     this.held = new Map();      // task id -> { key, name, args }
     this.replays = new Map();   // task id -> the allowed call, run at the start of the next run
+    this.hostChanged = new Map();   // host id -> { at, taskId }: the last change any conversation (or a transfer) made there
     this.locks = new Map();   // host id -> tail of the queue of changes on that host
     this.busy = false;
     this.scans = new Set();   // runs whose footprint scan is still going after they ended
@@ -395,6 +411,7 @@ class AgentService {
   // Opsyn): conversations working on that host are told with their next tool result, as after a
   // change by another conversation. `exceptTaskId`: the conversation it was for (told directly).
   noteOutsideChange(hostId, exceptTaskId = null, what = tr('通过 Opsyn 往这台主机传了文件')) {
+    this.hostChanged.set(hostId, { at: Date.now(), taskId: exceptTaskId });
     for (const run of this.runs.values()) if (run.task.id !== exceptTaskId) this.tell(run, hostId, what);
   }
 
@@ -494,7 +511,14 @@ class AgentService {
     this.held.delete(id);
     if (allow) {
       task.approvals = [...(task.approvals || []), pending.key];
-      if (held?.key === pending.key) {
+      // Approved long after it was asked, or after another conversation changed that host: the
+      // approval holds, but the step is not carried out unseen; the model looks first and repeats it.
+      const other = this.hostChanged.get(pending.hostId);
+      const stale = pending.at && pending.tool !== 'scope' && (Date.now() - pending.at > APPROVAL_FRESH_MS ? tr('从请求到批准已过去 {0} 分钟', Math.round((Date.now() - pending.at) / 60000))
+        : other && other.taskId !== id && other.at > pending.at ? tr('等待批准期间，另一个对话或智能体改动过这台主机') : '');
+      if (stale) {
+        task.messages.push({ role: 'user', content: tr('用户允许执行（{0}）：{1}{2}。但{3}，系统没有直接执行：先查看现场，确认这一步仍然合适后原样重新调用（批准仍然有效，只对原样的调用有效）；不再合适就说明情况。', pending.reason, what, said, stale) });
+      } else if (held?.key === pending.key) {
         this.replays.set(id, held);
         task.messages.push({ role: 'user', content: tr('用户允许执行（{0}）：{1}{2}。系统会直接执行这一步并把结果告诉你，不要重复调用。', pending.reason, what, said) });
       } else {   // the app restarted since: the model repeats the call (only the exact call is allowed)
@@ -572,22 +596,67 @@ class AgentService {
     return { level, rules: levelRules(level, this.store.settings.securityLevels) };
   }
 
-  // Risk gate (see risk.cjs): hold a dangerous call until the user allows exactly this call.
-  holdForApproval(run, name, args, event) {
+  // The script files a command runs, read from the server (P49 R1): the risk rules judge their
+  // content as they judge the command, and an approval is bound to that content. The scripts they
+  // run are read too, two levels down. What cannot be read whole is reported as a problem.
+  async scriptsOf(run, hostId, command) {
+    const found = [], seen = new Set();
+    const queue = scriptTargets(command).map(target => ({ ...target, depth: 0 }));
+    while (queue.length) {
+      const target = queue.shift();
+      if (seen.has(target.path)) continue;
+      if (found.length >= SCRIPT_FILES) { found.push({ path: target.path, problem: tr('调用的脚本太多，没有逐个检查') }); break; }
+      seen.add(target.path);
+      const script = { path: target.path, kind: target.kind };
+      found.push(script);
+      if (target.unresolved) { script.problem = tr('路径取决于变量、通配符或无法确定的目录，无法事先读取'); continue; }
+      try {
+        const file = await run.remote.readFile(hostId, target.path, SCRIPT_LIMIT);
+        if (file.truncated || file.sha256 == null) { script.problem = tr('超过 64 KB，无法完整检查'); continue; }
+        Object.assign(script, { sha256: file.sha256, content: file.content });
+        if (target.depth < 2) queue.push(...scriptTargets(file.content).map(next => ({ ...next, depth: target.depth + 1 })));
+      } catch (error) {
+        // A compiled program run by its path is judged by its name, as an installed one is.
+        if (error.binary && target.kind === 'direct') { script.program = true; continue; }
+        script.problem = tr('无法读取（{0}）', clip(String(error.message || error), 200));
+      }
+    }
+    return found.filter(script => !script.program);
+  }
+
+  // Why running these scripts needs approval, or ''.
+  scriptReason(scripts, level) {
+    for (const script of scripts) {
+      if (script.problem) return tr('运行内容无法检查的脚本 {0}：{1}', script.path, script.problem);
+      const risk = scriptRisk(script.content, script.kind, level);
+      if (risk) return tr('脚本 {0} 中：{1}', script.path, risk);
+    }
+    return '';
+  }
+
+  // Risk gate (see risk.cjs): hold a dangerous call until the user allows exactly this call. A command
+  // is judged with what it runs that its text does not show: script files by their content, and forms
+  // whose content cannot be known beforehand (decoded, eval, piped into a shell) always.
+  async holdForApproval(run, name, args, event) {
     const { task } = run;
     const outside = this.outsideScope(run, name, args);
+    const level = this.hostLevel(args.hostId);
+    const scripts = name === 'run' ? await this.scriptsOf(run, args.hostId, args.command) : [];
+    const risk = riskOf(name, args, level) || (name === 'run' ? opaqueExecution(args.command) || this.scriptReason(scripts, level) : null);
     const reason = name === 'scope' ? tr('开工前对齐范围')
-      : [riskOf(name, args, this.hostLevel(args.hostId)), outside.length ? tr('超出约定范围：{0}{1}', outside.slice(0, 5).join(tr('、')), outside.length > 5 ? tr(' 等') : '') : ''].filter(Boolean).join(tr('；'));
+      : [risk, outside.length ? tr('超出约定范围：{0}{1}', outside.slice(0, 5).join(tr('、')), outside.length > 5 ? tr(' 等') : '') : ''].filter(Boolean).join(tr('；'));
     if (!reason) return null;
-    const key = createHash('sha256').update(approvalKey(name, args)).digest('hex');
+    const key = createHash('sha256').update(approvalKey(name, args, scripts)).digest('hex');
     const approved = (task.approvals || []).indexOf(key);
     if (approved >= 0) { task.approvals.splice(approved, 1); return null; }   // allowed once
     const request = {
-      id: randomUUID(), kind: 'approval', status: 'pending', key, reason, tool: name, hostId: args.hostId,
+      id: randomUUID(), kind: 'approval', status: 'pending', key, reason, tool: name, hostId: args.hostId, at: Date.now(),
       ...(args.purpose ? { purpose: run.redact.text(args.purpose) } : {}),
       ...(name === 'run' ? { command: run.redact.text(args.command) } : name === 'upload' ? { path: tr('{0}（上传附件）', args.directory) }
         : name === 'scope' ? { scope: run.redact.deep({ summary: args.summary, change: args.change, keep: args.keep }), command: run.redact.text(scopeText(args)) } : { path: args.path }),
       ...(name === 'edit_file' ? { changes: clip(run.redact.text(editsText(args.edits)), 6000) } : {}),
+      // What the approver must see to judge it: each script the command runs, as it is now.
+      ...(scripts.length ? { scripts: scripts.map(script => ({ path: script.path, ...(script.problem ? { problem: script.problem } : { content: clip(run.redact.text(script.content), 6000) }) })) } : {}),
       ...(outside.length ? { outside } : {}),
     };
     this.held.set(task.id, { key, name, args: structuredClone(args) });
@@ -837,8 +906,9 @@ class AgentService {
       mustObserve: changedBefore,
       reads: new Map(),         // hostId\0path -> sha256 read in this run
       read: new Map(),          // hostId\0path -> { sha256, upTo }: the lines seen from the first on (Infinity: all)
-      lastMutationAt: 0,
-      lastSuccessAt: 0,
+      changed: new Map(),       // hostId -> sequence of the last change in this run (invariant 6)
+      looked: new Map(),        // hostId -> sequence of the last successful observation in this run
+      lookingJobs: new Set(),   // ids of runs that only look, for the observation once they end
       based: new Set(),         // hosts whose footprint baseline was ensured in this run
       cleaning,                 // this run cleans up after the work (no offer to clean up after it)
     };
@@ -945,7 +1015,7 @@ class AgentService {
         continue;
       }
 
-      const message = run.redact.deep(response.message);
+      const message = redactReply(run.redact, response.message);
       task.messages.push(message);
       const calls = response.message.tool_calls || [];
       if (!calls.length) {
@@ -1293,7 +1363,7 @@ class AgentService {
       const execute = async () => {
         try { this.guard(run, name, args); }   // after waiting in the host queue
         catch (error) { error.refused = true; throw error; }
-        const held = this.holdForApproval(run, name, args, event);
+        const held = await this.holdForApproval(run, name, args, event);
         if (held) return held;
         if (MUTATING.has(name)) await this.footprintBaseline(run, args.hostId);
         ran = true;
@@ -1371,7 +1441,8 @@ class AgentService {
     }
     if (name === 'finish' && args.outcome === 'completed' && task.hostIds.length) {
       if (this.unverified(run).length) throw new Error(tr('有结果未知的操作还没核实，不能标记完成'));
-      if (!run.lastSuccessAt || run.lastSuccessAt < run.lastMutationAt) throw new Error(tr('最后一次变更之后还没有成功的现场验证（例如 curl、服务状态），不能标记完成'));   // invariant 6
+      const unlooked = this.unlooked(run);
+      if (unlooked.length) throw new Error(tr('{0} 最后一次改动之后还没有查看过结果：先用 inspect、read_file 或只读命令（如 curl、systemctl status）确认目标已达成，再标记完成。改动命令本身执行成功不算验证', unlooked.map(id => run.resources.find(h => h.id === id)?.name || id).join(tr('、'))));   // invariant 6
       const reported = new Set(args.checks.map(c => c.label));
       const missing = (task.approvedPlan?.checks || []).filter(label => !reported.has(label));
       if (missing.length) throw new Error(tr('请逐项报告已确认方案的验收标准（label 用原文）：') + missing.join(tr('；')));
@@ -1382,7 +1453,8 @@ class AgentService {
     const { task, remote, controller } = run;
     switch (name) {
       case 'run': {
-        const op = this.beginOperation(run, 'run', args.hostId, tr('执行了 ') + args.command);
+        const looking = isReadOnly(args.command);
+        const op = this.beginOperation(run, 'run', args.hostId, tr('执行了 ') + args.command, { change: !looking });
         let started;
         try {
           started = await remote.start(args.hostId, args.command, args.timeoutSeconds ?? 600);
@@ -1392,6 +1464,7 @@ class AgentService {
           throw error;
         }
         op.jobId = started.id;
+        if (looking) run.lookingJobs.add(started.id);
         op.state = 'running';
         const job = await this.waitJob(run, started.id, this.syncWaitSeconds);
         if (job.status !== 'running') this.settleJob(task, job);   // the end event may have fired before jobId was set
@@ -1573,7 +1646,7 @@ class AgentService {
     while (job.status === 'running' && Date.now() < deadline) {
       job = await run.remote.wait(jobId, Math.min(20, Math.ceil((deadline - Date.now()) / 1000)));
     }
-    if (job.status === 'completed') run.lastSuccessAt = this.tick();
+    if (job.status === 'completed' && run.lookingJobs.has(jobId)) run.looked.set(job.hostId, this.tick());
     return job;
   }
 
@@ -1594,10 +1667,12 @@ class AgentService {
     return result;
   }
 
-  beginOperation(run, tool, hostId, what = tool) {
+  // change: false for a run that only looks; it is still an operation (invariant 4, and other
+  // conversations are told), but it is no change that needs an observation after it (invariant 6).
+  beginOperation(run, tool, hostId, what = tool, { change = true } = {}) {
     const op = { id: randomUUID(), tool, hostId, state: 'dispatched', at: now() };
     run.task.operations.push(op);
-    run.lastMutationAt = this.tick();
+    if (change) { run.changed.set(hostId, this.tick()); this.hostChanged.set(hostId, { at: Date.now(), taskId: run.task.id }); }
     // Other conversations on this host are told (redacted here, by the run that knows its secrets).
     const told = tr('「{0}」{1}', run.redact.text(run.task.title || ''), run.redact.text(what).slice(0, 200));
     for (const other of this.runs.values()) if (other !== run) this.tell(other, hostId, told);
@@ -1630,13 +1705,18 @@ class AgentService {
     // Unknown outcomes on this host have now been looked at (by the model or, for the replayed
     // call, by the kernel); later runs may look at the host on the model's behalf.
     for (const op of run.task.operations) if (op.hostId === hostId && op.state === 'unknown') op.checked = true;
-    run.lastSuccessAt = this.tick();
+    run.looked.set(hostId, this.tick());
+  }
+
+  // Hosts changed in this run with no successful observation since their last change (invariant 6).
+  unlooked(run) {
+    return [...run.changed].filter(([hostId, at]) => (run.looked.get(hostId) || 0) < at).map(([hostId]) => hostId);
   }
 
   mayPauseForReply(run) {
     const { task } = run;
     if (task.approvedPlan) return false;
-    if (run.lastMutationAt && run.lastSuccessAt < run.lastMutationAt) return false;
+    if (this.unlooked(run).length) return false;
     return !task.operations.some(op => op.state === 'unknown' && (op.unknownSeq || 0) > (run.observed.get(op.hostId) || 0));
   }
 
