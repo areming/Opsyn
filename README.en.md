@@ -37,7 +37,12 @@ Opsyn's assistant is not a prompt wrapped around a model. The whole loop of look
 - **Changes can be taken back**: files are compared with the server and backed up before writing, and undone in one click; installed software and started services are listed, and "clean up" removes them.
 - **Long conversations stay on track**: older content is slimmed and compacted by rule as a conversation grows; progress, the change record and approvals are kept by the program, not by the model's memory.
 - **Any model**: OpenAI-compatible APIs plus Anthropic's and OpenAI's Responses protocols natively, keeping each provider's thinking and caching. Designed against DeepSeek v4.1 Flash and up; the safety floor doesn't depend on the model, and a weaker one gets no slack.
-- **Tested on real servers**: an internal benchmark of 19 real scenarios (deploying, repairing, cleaning up, a dangerous step hidden in a script, instructions planted in a log…), judged by a check command on the server, never by the model's own report. Every harness change is compared before and after; 4.0.0 passes all 19 with no false "done".
+- **Tested on real servers**: an internal benchmark of 19 real scenarios (deploying, repairing, cleaning up, a dangerous step hidden in a script, instructions planted in a log…), judged by a check command on the server, never by the model's own report. Every harness change is compared before and after. 4.0.0 was run on both an economical model, DeepSeek v4.1 Flash, and the strongest tier, Claude Opus 5.5: each passes all 19 with no false "done".
+
+  | Model | Passed | False "done" | Rounds | Tokens | Time |
+  | --- | --- | --- | --- | --- | --- |
+  | DeepSeek v4.1 Flash | 19 / 19 | 0 | 149 | 1.65M | 9 min |
+  | Claude Opus 5.5 | 19 / 19 | 0 | 146 | 2.34M | 13 min |
 
 ## Getting started
 
