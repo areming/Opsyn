@@ -14,6 +14,7 @@
 <p align="center">
   <a href="https://www.opsyn.online"><b>Overview &amp; demo</b></a> ·
   <a href="https://github.com/areming/Opsyn/releases/latest">Download</a> ·
+  <a href="#its-own-agent-harness">Agent harness</a> ·
   <a href="docs/mcp.md">Connect an agent</a> ·
   <a href="https://github.com/areming/Opsyn/releases">Changelog</a>
 </p>
@@ -25,6 +26,18 @@ Opsyn is an SSH terminal and file client with a server assistant that plays by t
 Over MCP, agents like Claude Code and Codex can hand server work to it too: your agent knows the project, Opsyn knows the servers. Risky steps are approved by whoever started the work; passwords and first connections stay with you.
 
 The full overview and a product demo are at **[www.opsyn.online](https://www.opsyn.online)**. The app's interface is in Chinese.
+
+## Its own agent harness
+
+Opsyn's assistant is not a prompt wrapped around a model. The whole loop of looking, acting and verifying is driven by Opsyn's own agent harness: the model thinks and decides the next step, the program holds the rules, whichever model you use.
+
+- **Risk is decided by the program**: every command goes through the risk rules. A script a command runs is first read from the server and judged by what it does; execution whose content can't be seen (decoded, eval'd) always asks first. An approval covers that one command and that version of the script; one given long after it was asked, or after another conversation touched the host, is checked against the server first.
+- **Done needs evidence**: every server it changed must be looked at again after the last change before it can report done, and it can't while steps on its progress list are still open. The program enforces this; it doesn't rely on the model.
+- **It keeps track as it goes**: multi-step work gets a progress list, updated as it works; consecutive looks run side by side; if you speak up mid-way, planned changes stop and looks still finish.
+- **Changes can be taken back**: files are compared with the server and backed up before writing, and undone in one click; installed software and started services are listed, and "clean up" removes them.
+- **Long conversations stay on track**: older content is slimmed and compacted by rule as a conversation grows; progress, the change record and approvals are kept by the program, not by the model's memory.
+- **Any model**: OpenAI-compatible APIs plus Anthropic's and OpenAI's Responses protocols natively, keeping each provider's thinking and caching. Designed against DeepSeek v4.1 Flash and up; the safety floor doesn't depend on the model, and a weaker one gets no slack.
+- **Tested on real servers**: an internal benchmark of 19 real scenarios (deploying, repairing, cleaning up, a dangerous step hidden in a script, instructions planted in a log…), judged by a check command on the server, never by the model's own report. Every harness change is compared before and after; 4.0.0 passes all 19 with no false "done".
 
 ## Getting started
 

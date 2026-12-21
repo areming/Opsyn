@@ -294,6 +294,12 @@ export function createSettingsPage(element, app) {
               <span class="setting-text"><span>${tr('助手能做什么')}</span><span class="text-xs text-muted">${tr('拥有你所选 SSH 账户的权限，只能操作这次任务选中的主机。')}</span></span>
             </div>
             <div class="setting">
+              <span class="setting-text"><span>${tr('风险由谁判定')}</span><span class="text-xs text-muted">${tr('由 Opsyn 自己的智能体内核按规则判定，不靠模型自觉：命令和它要运行的脚本内容都要过风险规则，看不清内容的执行一律先请你确认。换成哪个模型，规则都一样。')}</span></span>
+            </div>
+            <div class="setting">
+              <span class="setting-text"><span>${tr('怎样才算完成')}</span><span class="text-xs text-muted">${tr('改过的每台服务器，改完之后要再看一次；进度清单里还有没做完的步骤时，也不能报告完成。')}</span></span>
+            </div>
+            <div class="setting">
               <span class="setting-text"><span>${tr('什么会发给模型')}</span><span class="text-xs text-muted">${tr('对话内容、命令输出，以及你在终端里交给助手的屏幕内容。密码、私钥和常见令牌发送前会被隐藏；少于 8 个字符的密码无法可靠隐藏。')}</span></span>
             </div>
             <div class="setting">
