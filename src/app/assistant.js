@@ -480,8 +480,28 @@ export function createAssistantPage(element, app) {
       case 'proposal': return planCard(event);
       case 'result': return resultCard(event);
       case 'progress': return progressItem(event);
+      case 'verify': return verifyItem(event);
       default: return '';
     }
+  }
+
+  // The independent completion check (P49 R3): one line while it runs; then a fold with its verdict,
+  // what it found and what it looked at.
+  function verifyItem(event) {
+    const steps = event.steps || [];
+    if (event.status === 'running') {
+      return html`<p class="msg-step"><span class="glyph-spinner" aria-hidden="true"></span><span class="shimmer">${tr('独立核验中…')}</span>${steps.length ? html`<span class="text-muted">${tr('已查看 {0} 次', steps.length)}</span>` : ''}</p>`;
+    }
+    const tone = { passed: 'success', failed: 'danger' }[event.status] || 'warning';
+    const said = { passed: tr('独立核验：通过'), failed: tr('独立核验：没有通过'), unclear: tr('独立核验：无法判断') }[event.status] || tr('独立核验');
+    return html`
+      <details class="cmd-block cmd-fold verify-fold" data-tone="${tone}">
+        <summary>${ico({ success: 'status-success', danger: 'status-error' }[tone] || 'status-warning', 'sm')}<span>${said}</span><span class="text-muted">${tr('查看 {0} 次', steps.length)}</span>${ico('chevron-right', 'sm')}</summary>
+        <div class="verify-detail">
+          ${(event.findings || []).length ? html`<ul class="verify-findings">${event.findings.map(f => html`<li>${f}</li>`)}</ul>` : ''}
+          <ul class="cmd-list">${steps.map(s => html`<li class="msg-step" data-tone="${s.ok ? 'success' : 'danger'}">${ico(s.ok ? 'check' : 'close', 'sm')}<span translate="no">${s.label}</span></li>`)}</ul>
+        </div>
+      </details>`;
   }
 
   // The assistant's own progress list (P49): the newest one in full, earlier ones as one line each.

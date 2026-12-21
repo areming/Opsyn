@@ -962,6 +962,15 @@ div.setting { cursor: default; }
 .progress-list li[data-status="doing"] .progress-dot { border-color: var(--accent); background: var(--accent); }
 .progress-list li[data-status="dropped"] { color: var(--hint); }
 .progress-dropped { text-decoration: line-through; }
+
+/* The independent check (P49 R3): a fold like a finished command block, its verdict in the icon. */
+.verify-fold[data-tone="success"] > summary > .icon:first-child { color: var(--success); }
+.verify-fold[data-tone="danger"] > summary > .icon:first-child { color: var(--danger); }
+.verify-fold[data-tone="warning"] > summary > .icon:first-child { color: var(--warning); }
+.verify-detail { display: grid; gap: var(--sp-1); padding: var(--sp-1) 0 var(--sp-2) var(--cmd-indent); }
+.verify-findings { display: grid; gap: var(--sp-1); margin: 0; padding-left: var(--sp-4); color: var(--text); font-size: var(--fs-sm); line-height: var(--lh-body); overflow-wrap: anywhere; }
+.verify-detail .msg-step { min-height: var(--control-sm); }
+.verify-detail .msg-step > span { min-width: 0; overflow-wrap: anywhere; }
 .progress-reason { margin-left: var(--sp-2); color: var(--hint); font-size: var(--fs-xs); }
 @media (prefers-reduced-motion: reduce) {
   .cmd-block summary, .cmd-block summary > .icon:last-child { transition: none; }

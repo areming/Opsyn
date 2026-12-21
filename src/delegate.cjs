@@ -819,7 +819,7 @@ class Delegation {
       .filter(entry => entry.left);
     return {
       ...out,
-      ...(task.report ? { report: { outcome: task.report.outcome, headline: task.report.headline, summary: task.report.summary, checks: task.report.checks.map(c => ({ ...c, ...(c.hostId ? { hostId: undefined, host: this.names([c.hostId])[0] } : {}) })), artifacts: task.report.artifacts } } : {}),
+      ...(task.report ? { report: { outcome: task.report.outcome, headline: task.report.headline, summary: task.report.summary, checks: task.report.checks.map(c => ({ ...c, ...(c.hostId ? { hostId: undefined, host: this.names([c.hostId])[0] } : {}) })), artifacts: task.report.artifacts, ...(task.report.verified ? { independent_check: task.report.verified } : {}) } } : {}),
       ...(left.length ? { left_on_servers: left } : {}),
       ...(() => { const files = this.producedFiles(task); return files.length ? { files, files_next: tr('要取回就用 download_files（host 和 remote 用这里的 host、path）') } : {}; })(),
       usage: task.usage ? { model_calls: task.usage.calls, tokens: task.usage.tokens, by_model: Object.entries(task.usage.models || {}).map(([model, calls]) => ({ model, calls, ...(task.usage.modelTokens?.[model] ? { tokens: task.usage.modelTokens[model] } : {}) })) } : undefined,

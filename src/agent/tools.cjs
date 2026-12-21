@@ -91,6 +91,14 @@ const TOOLS = {
     ['outcome', 'headline', 'summary', 'checks']),
 };
 
+// The independent check's own tools (P49 R3): looking, and the verdict.
+const VERIFY_TOOLS = [
+  TOOLS.inspect, TOOLS.read_file,
+  define('run', '在任务主机上执行只读命令（查看状态、读日志、curl 检查服务）。改动类命令会被拒绝。', { hostId, command: text('只读命令', 4000) }),
+  define('verdict', '给出核验结论并结束核验。',
+    { result: { type: 'string', enum: ['passed', 'failed', 'unclear'] }, findings: list('没达成或无法判断的地方：哪一条、看到了什么。passed 时为空数组', 8, 600) }),
+];
+
 const MODE_TOOLS = {
   // 2.2: one conversation. Look freely, act when it's clear, plan when it's not.
   auto: ['run', 'wait', 'cancel', 'inspect', 'read_file', 'write_file', 'edit_file', 'upload', 'web', 'ask', 'plan', 'progress', 'finish'],
@@ -177,4 +185,4 @@ function validate(schema, value, path = '参数') {
   if (schema.enum && !schema.enum.includes(value)) throw new Error(`${path}取值无效，可选：${schema.enum.join(' / ')}`);
 }
 
-module.exports = { TOOLS, MODE_TOOLS, MUTATING, FILE_WRITES, filePage, applyEdits, editsText, toolsFor, validate, define };
+module.exports = { TOOLS, VERIFY_TOOLS, MODE_TOOLS, MUTATING, FILE_WRITES, filePage, applyEdits, editsText, toolsFor, validate, define };

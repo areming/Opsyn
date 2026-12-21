@@ -531,6 +531,13 @@ class Session {
         const ok = r.outcome === 'completed';
         return sgr(ok ? '32' : '33', (ok ? '✔ ' : '! ') + (r.headline || event.content)) + '\r\n\r\n';
       }
+      case 'verify': {   // the independent check: its verdict, and what it found (P49 R3)
+        if (event.status === 'running') return null;
+        const mark = { passed: sgr('32', '✔'), failed: sgr('31', '✘') }[event.status] || sgr('33', '?');
+        const said = { passed: tr('独立核验：通过'), failed: tr('独立核验：没有通过'), unclear: tr('独立核验：无法判断') }[event.status] || tr('独立核验');
+        return mark + ' ' + sgr('1', said) + dim(tr('（查看 {0} 次）', (event.steps || []).length)) + '\r\n'
+          + (event.findings || []).map((f, i) => (i ? '     ' : dim('  ⎿  ')) + f).join('\r\n') + ((event.findings || []).length ? '\r\n' : '');
+      }
       case 'progress': {   // the assistant's progress list, as Claude Code shows its task list (P49)
         const items = event.items || [];
         const line = (item, i) => (i ? '     ' : dim('  ⎿  '))

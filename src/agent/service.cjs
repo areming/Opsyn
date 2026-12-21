@@ -20,13 +20,14 @@
 const { tr, N_ } = require('../i18n.cjs');
 const { randomUUID, createHash } = require('node:crypto');
 const { TaskStore, now } = require('./store.cjs');
-const { TOOLS, MUTATING, FILE_WRITES, filePage, applyEdits, editsText, toolsFor, validate, define } = require('./tools.cjs');
+const { TOOLS, VERIFY_TOOLS, MUTATING, FILE_WRITES, filePage, applyEdits, editsText, toolsFor, validate, define } = require('./tools.cjs');
 const prompt = require('./prompt.cjs');
 const memory = require('./memory.cjs');
 const footprint = require('./footprint.cjs');
 const model = require('./model.cjs');
 const { createRedactor, MIN_LITERAL_LENGTH } = require('./redact.cjs');
 const { riskOf, approvalKey, opaqueExecution, scriptTargets, scriptRisk, levelRules, LEVELS, EXTRA_RULES } = require('./risk.cjs');
+const VERIFY_ROUNDS = 8;           // model calls the independent check may take (P49 R3)
 const PARALLEL_LOOKS = 4;          // calls that only look, run side by side in one round (P49 R5)
 // Calls that only look at a server or the web: run side by side, and still run after the user speaks.
 function looksOnly(call) {
@@ -170,7 +171,8 @@ function meter(task, { result, model, ms, kind = 'round', failed = false }) {
 }
 
 class AgentService {
-  constructor({ directory, vault, hosts, verify, notify = () => {}, complete = model.complete, probe = model.probe, listModels = model.listModels, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY, maxRounds = MAX_ROUNDS }) {
+  // independentCheck: a separate read-only check before "completed" stands (P49 R3; on when the bench says so).
+  constructor({ directory, vault, hosts, verify, independentCheck = false, notify = () => {}, complete = model.complete, probe = model.probe, listModels = model.listModels, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY, maxRounds = MAX_ROUNDS }) {
     this.maxRounds = maxRounds;
     this.syncWaitSeconds = syncWaitSeconds;
     this.modelRetry = modelRetry;
@@ -178,6 +180,7 @@ class AgentService {
     this.attachments = new AgentAttachments(this.store);
     this.hosts = hosts;
     this.verify = verify;
+    this.independentCheck = independentCheck;
     this.notify = notify;
     this.complete = complete;
     this.probe = probe;
@@ -1676,7 +1679,18 @@ class AgentService {
   async finish(run, args) {
     const { task, remote } = run;
     const checks = args.checks.map(c => ({ label: c.label, status: c.status, ...(c.hostId ? { hostId: c.hostId } : {}) }));
-    const outcome = args.outcome === 'completed' && checks.some(c => c.status !== 'passed') ? 'needs_input' : args.outcome;
+    let outcome = args.outcome === 'completed' && checks.some(c => c.status !== 'passed') ? 'needs_input' : args.outcome;
+    // P49 R3: work that changed a server is looked at again by an independent check before it is
+    // called done. A failure goes back to the work once; a second one is reported as not done.
+    let verified = null;
+    if (outcome === 'completed' && this.independentCheck && run.changed.size) {
+      verified = await this.checkIndependently(run, args);
+      if (verified.result === 'failed') {
+        run.verifyFailures = (run.verifyFailures || 0) + 1;
+        if (run.verifyFailures === 1) throw new Error(tr('独立核验没有通过，任务还不能标记完成：{0}。处理这些问题并查看结果后再报告完成；确实做不到就用 needs_input 说明', verified.findings.join(tr('；'))));
+        outcome = 'needs_input';
+      }
+    }
     if (outcome === 'completed') {
       // The task succeeded: undo material is no longer needed on the server.
       const files = task.fileChanges.filter(r => r.state === 'applied' && r.recovery);
@@ -1690,9 +1704,11 @@ class AgentService {
     const artifacts = (args.artifacts || []).filter(a => !a.hostId || task.hostIds.includes(a.hostId));
     task.report = {
       outcome,
-      headline: outcome === args.outcome ? args.headline
+      headline: verified?.result === 'failed' ? tr('独立核验没有通过：{0}', args.headline).slice(0, 160)
+        : outcome === args.outcome ? args.headline
         : tr('{0}：{1}', checks.some(c => c.status === 'failed') ? tr('有验收项未通过') : tr('有验收项未验证'), args.headline).slice(0, 160),
       summary: args.summary, checks, artifacts, at: now(),
+      ...(verified ? { verified: { result: verified.result, findings: verified.findings } } : {}),
       ...(args.temporary?.length ? { temporary: args.temporary.filter(t => !t.hostId || task.hostIds.includes(t.hostId)).map(t => ({ item: t.item, ...(t.hostId ? { hostId: t.hostId } : {}) })) } : {}),
     };
     task.status = outcome;
@@ -1700,6 +1716,74 @@ class AgentService {
     task.notice = outcome === 'needs_input' ? task.report.headline : '';
     this.event(task, 'result', args.summary, { report: structuredClone(task.report) });
     return { outcome };
+  }
+
+  // The independent check (P49 R3): a fresh context with what was asked and what was claimed, the
+  // conversation's own model, only looking tools, at most VERIFY_ROUNDS calls. Never changes anything.
+  async checkIndependently(run, args) {
+    const { task, settings, controller } = run;
+    const name = id => run.resources.find(h => h.id === id)?.name || id;
+    const said = task.events.filter(e => e.type === 'user' || e.type === 'answer').map(e => clip(e.content, 2000)).slice(-12);
+    const changes = [...run.changed.keys()].map(hostId => ({ name: name(hostId), text: footprintText(task.footprint?.[hostId] || {}) || tr('（没有统计结果）') }));
+    const brief = prompt.verifyBrief({ said, checks: task.approvedPlan?.checks, progress: task.progress?.items, changes, report: args });
+    const hosts = run.resources.map(h => `${h.id}（${h.name}）`).join('；');
+    const messages = [{ role: 'system', content: prompt.VERIFY }, { role: 'user', content: run.redact.text(brief) + '\n主机：' + hosts }];
+    const event = this.event(task, 'verify', '', { status: 'running', steps: [] });
+    let verdict = { result: 'unclear', findings: [tr('核验没有在限定次数内得出结论')] };
+    try {
+      for (let round = 0; round < VERIFY_ROUNDS; round++) {
+        controller.signal.throwIfAborted();
+        if (round === VERIFY_ROUNDS - 1) messages.push({ role: 'user', content: '这是最后一次调用：现在就用 verdict 给出结论。' });
+        const response = await this.complete({ baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, messages, tools: VERIFY_TOOLS, maxOutput: settings.maxOutput || 0, signal: controller.signal });
+        task.tokens += response.tokens || 0;
+        const message = redactReply(run.redact, response.message);
+        messages.push(message);
+        const calls = response.message.tool_calls || [];
+        if (!calls.length) { messages.push({ role: 'user', content: '用工具查看，查清楚后调用 verdict。' }); continue; }
+        let done = false;
+        for (const call of calls) {
+          let out;
+          try {
+            const a = JSON.parse(call.function.arguments || '{}');
+            if (call.function.name === 'verdict') {
+              validate(VERIFY_TOOLS[3].function.parameters, a);
+              verdict = { result: a.result, findings: a.result === 'passed' ? [] : a.findings.filter(Boolean).slice(0, 8) };
+              if (verdict.result !== 'passed' && !verdict.findings.length) verdict.findings = [tr('核验员没有写明原因')];
+              done = true; out = { ok: true };
+            } else {
+              out = await this.verifyLook(run, call.function.name, a);
+              event.steps.push({ label: callLabel(call), ok: !out.error && (out.exitCode === undefined || out.exitCode === 0) });
+            }
+          } catch (error) {
+            out = { error: error.message };
+            if (call.function.name !== 'verdict') event.steps.push({ label: callLabel(call), ok: false });
+          }
+          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(out) });
+        }
+        this.store.save(task);
+        this.notify({ type: 'agent', taskId: task.id });
+        if (done) break;
+      }
+    } catch (error) {
+      if (controller.signal.aborted) throw error;
+      verdict = { result: 'unclear', findings: [tr('核验没有完成：{0}', clip(String(error.message || error), 300))] };
+    }
+    Object.assign(event, { status: verdict.result, findings: verdict.findings, finishedAt: now() });
+    this.store.save(task);
+    this.notify({ type: 'agent', taskId: task.id });
+    return verdict;
+  }
+
+  // One look for the independent check: the host must be the task's, a command must only look.
+  async verifyLook(run, name, args) {
+    const tool = VERIFY_TOOLS.find(t => t.function.name === name);
+    if (!tool) throw new Error(tr('核验只能查看：inspect、read_file、只读命令'));
+    validate(tool.function.parameters, args);
+    if (!run.task.hostIds.includes(args.hostId)) throw new Error(tr('主机不在本任务范围内'));
+    if (name === 'run' && !isReadOnly(args.command)) throw new Error(tr('核验只能执行只读命令，这条命令可能改动服务器，没有执行'));
+    run.taken = 0;
+    const result = await this.dispatch(run, name, name === 'run' ? { hostId: args.hostId, command: args.command, timeoutSeconds: 60 } : args);
+    return run.redact.deep(result);
   }
 
   // ---- bookkeeping (done by the program, not the model) ----------------------
