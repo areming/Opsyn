@@ -789,7 +789,7 @@ module.exports = {
   "主机不在这个对话里": "The host is not in this conversation",
   "主机连接信息已变化，不能按旧记录清理": "The host's connection details changed; it can't be cleaned up from the old record",
   "同一条命令已经 {0} 次让连接断开，先停下来。请确认服务器状态后再继续。": "The same command has dropped the connection {0} times, so it stopped here. Check the server's state, then continue.",
-  "同一个操作已经失败 {0} 次，先停下来，不再重复。看一下情况后可以继续。": "The same step has failed {0} times, so it stopped here rather than repeat it. Look at the situation, then continue.",
+  "同一个操作已经失败 {0} 次，先停下来，不再重复。看一下情况后可以继续；如果像是模型能力不够，换一个更强的模型再继续。": "The same step has failed {0} times, so it stopped here rather than repeat it. Look at the situation, then continue; if the model seems not capable enough, switch to a stronger one and continue.",
   "会改动：": "Will change: ",
   "不碰：": "Won't touch: ",
   "附带的终端内容过长": "The attached terminal content is too long",

@@ -2012,7 +2012,7 @@ class AgentService {
     if (drops < REPEAT_DISCONNECTS) task.stopped = 'stuck';   // a stronger model may see the way out (delegate.cjs says so)
     task.notice = drops >= REPEAT_DISCONNECTS
       ? tr('同一条命令已经 {0} 次让连接断开，先停下来。请确认服务器状态后再继续。', drops)
-      : tr('同一个操作已经失败 {0} 次，先停下来，不再重复。看一下情况后可以继续。', failures);
+      : tr('同一个操作已经失败 {0} 次，先停下来，不再重复。看一下情况后可以继续；如果像是模型能力不够，换一个更强的模型再继续。', failures);
     this.event(task, 'notice', task.notice);
   }
 
