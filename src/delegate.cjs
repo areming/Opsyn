@@ -597,6 +597,8 @@ class Delegation {
       ...(pending ? { pending } : {}),
       ...(task.notice ? { notice: task.notice } : {}),
       recent_steps: this.steps(task, 8),
+      // Multi-step work: Opsyn's own progress list (P49), what is done and what is left.
+      ...(task.progress?.items?.length ? { progress: task.progress.items.map(item => ({ step: item.step, status: item.status, ...(item.reason ? { reason: item.reason } : {}) })) } : {}),
       ...(status !== 'running' ? { last_message: clip(lastAssistant(task), 3000) } : {}),
       next: tr(next || ''),
     };
@@ -1053,7 +1055,7 @@ class Delegation {
     }, call(input => ({ conversations: this.listTasks(input) })));
     server.registerTool('conversation_status', {
       title: tr('对话进展'),
-      description: tr('对话当前状态、最近几步、Opsyn 最后说的话（last_message）、需要你回应的事（pending：批准、问题、方案或不同意见）和下一步建议（next）。wait_seconds > 0 时会等到状态变化或超时再返回（最多 45 秒，会占住你）；能在后台运行命令时用返回里的 watch.command 等。'),
+      description: tr('对话当前状态、最近几步、多步工作的进度清单（progress：todo / doing / done / dropped）、Opsyn 最后说的话（last_message）、需要你回应的事（pending：批准、问题、方案或不同意见）和下一步建议（next）。wait_seconds > 0 时会等到状态变化或超时再返回（最多 45 秒，会占住你）；能在后台运行命令时用返回里的 watch.command 等。'),
       inputSchema: { conversation_id: id, wait_seconds: z.number().min(0).max(MAX_WAIT_SECONDS).optional().describe(tr('最多等多少秒')) },
     }, call(({ conversation_id, wait_seconds }) => this.status({ taskId: conversation_id, waitSeconds: wait_seconds })));
     server.registerTool('decide', {

@@ -70,6 +70,14 @@ const TOOLS = {
       keep: list('明确不碰的已有东西，例如 /etc/nginx/nginx.conf、其他站点、docker', 20),
     },
     ['summary', 'change', 'keep']),
+  // P49 R4: the state of multi-step work, kept by the program and shown every round and to the user.
+  progress: define('progress',
+    '记下多步工作的进度清单：3 步以上、多台主机或会做很久的工作用它，简单的事不用。每次传完整清单（整份替换）。状态：todo 待做、doing 正在做、done 已完成、dropped 不做了（必须写 reason）。做完一步就更新。报告完成前，每一项都要是 done 或 dropped。',
+    { items: { type: 'array', description: '1–20 项，按顺序', maxItems: 20, items: { type: 'object', properties: {
+      step: text('这一步做什么，一句话', 200),
+      status: { type: 'string', enum: ['todo', 'doing', 'done', 'dropped'] },
+      reason: text('dropped 时写为什么不做', 300),
+    }, required: ['step', 'status'], additionalProperties: false } } }),
   finish: define('finish',
     '结束任务。completed：目标已达到并已在服务器上验证；needs_input：确有阻塞，说明需要什么。',
     {
@@ -85,9 +93,9 @@ const TOOLS = {
 
 const MODE_TOOLS = {
   // 2.2: one conversation. Look freely, act when it's clear, plan when it's not.
-  auto: ['run', 'wait', 'cancel', 'inspect', 'read_file', 'write_file', 'edit_file', 'upload', 'web', 'ask', 'plan', 'finish'],
+  auto: ['run', 'wait', 'cancel', 'inspect', 'read_file', 'write_file', 'edit_file', 'upload', 'web', 'ask', 'plan', 'progress', 'finish'],
   // Tasks created before 2.2 keep their mode.
-  execute: ['run', 'wait', 'cancel', 'inspect', 'read_file', 'write_file', 'edit_file', 'upload', 'web', 'ask', 'finish'],
+  execute: ['run', 'wait', 'cancel', 'inspect', 'read_file', 'write_file', 'edit_file', 'upload', 'web', 'ask', 'progress', 'finish'],
   plan: ['inspect', 'read_file', 'web', 'ask', 'plan'],
 };
 

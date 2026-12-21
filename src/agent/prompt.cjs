@@ -116,11 +116,21 @@ function standing({ task, hosts }) {
 }
 
 // Per-round state. Short, structured, and always last so the prefix before it stays stable.
-function tail({ task, roundsLeft, unverified, approvedPlan, footprints = [] }) {
+// work: { since, calls, lastSaid } — how long this run has worked and when the user last spoke (P49 R7).
+function tail({ task, roundsLeft, unverified, approvedPlan, footprints = [], work = {} }) {
   const lines = [
     '[当前状态 · 系统自动附加，非用户消息]',
     `时间 ${new Date().toISOString()} · 说明和报告用用户提问的语言`,
   ];
+  if (work.since) {
+    const minutes = Math.max(0, Math.round((Date.now() - Date.parse(work.since)) / 60000));
+    const said = work.lastSaid ? `；用户上次发言 ${String(work.lastSaid).slice(11, 16)} UTC` : '';
+    lines.push(`本次已工作 ${minutes} 分钟（第 ${work.calls || 1} 次模型调用）${said}`);
+  }
+  if (task.progress?.items?.length) {
+    const mark = { todo: '[ ]', doing: '[>]', done: '[x]', dropped: '[-]' };
+    lines.push('进度清单（用 progress 更新）：\n' + task.progress.items.map(i => `${mark[i.status]} ${i.step}${i.reason ? '（不做：' + i.reason + '）' : ''}`).join('\n'));
+  }
   if (approvedPlan) {
     lines.push(`用户已确认的方案：${approvedPlan.title}。验收标准：${approvedPlan.checks.join('；')}`);
   }

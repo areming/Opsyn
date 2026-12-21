@@ -479,8 +479,35 @@ export function createAssistantPage(element, app) {
       case 'question': return questionCard(event);
       case 'proposal': return planCard(event);
       case 'result': return resultCard(event);
+      case 'progress': return progressItem(event);
       default: return '';
     }
+  }
+
+  // The assistant's own progress list (P49): the newest one in full, earlier ones as one line each.
+  function progressItem(event) {
+    const items = event.items || [];
+    const finished = items.filter(i => i.status === 'done' || i.status === 'dropped').length;
+    if (event !== task.events.findLast(e => e.type === 'progress')) {
+      return html`<p class="msg-step">${ico('plan', 'sm')}${tr('更新进度：{0}/{1}', finished, items.length)}</p>`;
+    }
+    const running = task.status === 'running';
+    const mark = status => status === 'done' ? ico('check', 'sm')
+      : status === 'dropped' ? ico('close', 'sm')
+      : status === 'doing' && running ? html`<span class="glyph-spinner" aria-hidden="true"></span>`
+      : html`<span class="progress-dot"></span>`;
+    const said = { todo: tr('待做'), doing: tr('进行中'), done: tr('已完成'), dropped: tr('不做了') };
+    return html`
+      <div class="progress-block">
+        <p class="progress-head">${ico('plan', 'sm')}<span>${tr('进度')}</span><span class="progress-count">${finished}/${items.length}</span></p>
+        <ul class="progress-list" aria-label="${tr('进度')}">
+          ${items.map(item => html`
+            <li data-status="${item.status}">
+              <span class="progress-mark" role="img" aria-label="${said[item.status]}">${mark(item.status)}</span>
+              <span class="progress-step">${item.status === 'dropped' ? html`<span class="progress-dropped">${item.step}</span>${item.reason ? html`<span class="progress-reason">${item.reason}</span>` : ''}` : item.step}</span>
+            </li>`)}
+        </ul>
+      </div>`;
   }
 
   function stepRow(event) {

@@ -10,7 +10,9 @@
 //      told what the others changed there, and a file changed by another since it was read is
 //      never overwritten (file writes compare sha256 on the server).
 //   5. User input that arrives mid-run invalidates any in-flight model response; nothing it
-//      planned is executed. Nor is any tool call of a reply cut off by the output limit.
+//      planned is executed. Of a reply already being carried out, the planned calls that may change
+//      something are not executed; ones that only look (readonly.cjs) still are (P49, owner 12-20).
+//      Nor is any tool call of a reply cut off by the output limit.
 //   6. "completed" needs, on every host changed in the run, a successful observation after its last
 //      change (inspect, read_file, or a run that readonly.cjs knows only looks). A change's own
 //      success is not one.
@@ -25,6 +27,21 @@ const footprint = require('./footprint.cjs');
 const model = require('./model.cjs');
 const { createRedactor, MIN_LITERAL_LENGTH } = require('./redact.cjs');
 const { riskOf, approvalKey, opaqueExecution, scriptTargets, scriptRisk, levelRules, LEVELS, EXTRA_RULES } = require('./risk.cjs');
+const PARALLEL_LOOKS = 4;          // calls that only look, run side by side in one round (P49 R5)
+// Calls that only look at a server or the web: run side by side, and still run after the user speaks.
+function looksOnly(call) {
+  const name = call.function?.name;
+  if (name === 'inspect' || name === 'read_file' || name === 'web') return true;
+  if (name !== 'run') return false;
+  try { return isReadOnly(JSON.parse(call.function.arguments).command); } catch { return false; }
+}
+// A call as the user would name it: what it is for, or what it runs.
+function callLabel(call) {
+  let args = {};
+  try { args = JSON.parse(call.function?.arguments || '{}'); } catch {}
+  const what = args.purpose || args.command || args.path || (args.topic ? args.topic + (args.target ? ' ' + args.target : '') : '') || args.query || args.url || '';
+  return (call.function?.name || '') + (what ? ' ' + String(what).replace(/\s+/g, ' ').slice(0, 60) : '');
+}
 const SCRIPT_LIMIT = 64 * 1024;   // a script larger than this is not read whole: its run needs approval
 const SCRIPT_FILES = 8;           // scripts read for one command, the ones they run included
 const APPROVAL_FRESH_MS = 10 * 60 * 1000;   // an approval given later than this is not carried out unseen (P49 R8)
@@ -400,6 +417,11 @@ class AgentService {
     // Files handed over mid-run join the task's attachments; the next round lists them (prompt.cjs).
     const attachments = attachmentIds.length ? this.attachments.bind(attachmentIds, task) : [];
     const entry = { id: randomUUID(), content: run.redact.text(message.trim()), status: 'queued', at: now() };
+    // Where in the round it arrived (P49): what had been carried out, and what was next.
+    if (run.round) {
+      const { calls, done, running } = run.round;
+      entry.during = { done: calls.slice(0, done), running: calls.slice(done, done + running), next: calls.slice(done + running) };
+    }
     task.followups.push(entry);
     task.inputRevision = (task.inputRevision || 0) + 1;
     resetStreak(task);
@@ -484,6 +506,9 @@ class AgentService {
     if (task.mode === 'execute' || task.status !== 'plan_ready' || !proposal || proposal.revision !== revision) throw new Error(tr('方案已变化，请查看最新方案'));
     if (proposal.questions.length) throw new Error(tr('方案还有待明确的问题'));
     task.approvedPlan = structuredClone(proposal);
+    // The plan's steps start the progress list (P49 R4); the model keeps it from here.
+    task.progress = { items: proposal.steps.map(step => ({ step, status: 'todo' })), at: now(), fromPlan: revision };
+    this.event(task, 'progress', '', { items: structuredClone(task.progress.items) });
     if (task.mode === 'plan') task.mode = 'execute';   // auto stays auto: the same conversation goes on
     task.interaction = null;
     resetStreak(task);
@@ -898,7 +923,7 @@ class AgentService {
     const changedBefore = new Set(task.operations.map(op => op.hostId));
 
     const run = {
-      task, settings, key, redact, controller, resources,
+      task, settings, key, redact, controller, resources, startedAt: now(),
       rounds: 0,
       jobs: new Map(),          // alias -> job id
       aliases: new Map(),       // job id -> alias
@@ -1037,18 +1062,33 @@ class AgentService {
       nudges = 0;
       run.taken = 0;
 
-      for (const call of calls) {
+      // P49 R5: consecutive calls that only look run side by side (at most PARALLEL_LOOKS); a call that
+      // may change something waits for those before it. Results go back in the model's order.
+      // Invariant 5: once the user has spoken, planned calls that may change something are not run;
+      // ones that only look still are (what they find stays true whatever the user said).
+      run.round = { calls: calls.map(callLabel), done: 0, running: 0 };
+      for (let i = 0; i < calls.length;) {
+        const call = calls[i];
         if (task.status !== 'running') {
           task.messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ notExecuted: true, error: tr('任务已暂停等待用户，本工具未执行') }) });
-          continue;
-        }
-        if (revision !== (task.inputRevision || 0)) {
-          task.messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ notExecuted: true, error: tr('用户刚补充了要求，本工具未执行；请按新要求重新决定') }) });
-          continue;
+          i++; continue;
         }
         controller.signal.throwIfAborted();
-        await this.runTool(run, call, tools);
+        if (!looksOnly(call)) {
+          if (revision !== (task.inputRevision || 0)) {
+            task.messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ notExecuted: true, error: tr('用户刚补充了要求，这一步没有执行；按新要求重新决定') }) });
+          } else { run.round.running = 1; await this.runTool(run, call, tools); }
+          run.round.running = 0;
+          run.round.done = ++i; continue;
+        }
+        const group = [];
+        while (i < calls.length && group.length < PARALLEL_LOOKS && looksOnly(calls[i])) group.push(calls[i++]);
+        run.round.running = group.length;
+        await this.runGroup(run, group, tools);
+        run.round.running = 0;
+        run.round.done = i;
       }
+      delete run.round;
 
       await this.manageContext(run, tools);
       if (task.events.length > MAX_EVENTS) {
@@ -1062,7 +1102,7 @@ class AgentService {
   // Room left for one tool result in this round, up to `most` characters.
   room(run, most) {
     const scale = memory.scaleOf(run.task);
-    return Math.floor(Math.max(PAGE_MIN, Math.min(most * scale, ROUND_BUDGET * scale - (run.taken || 0))));
+    return Math.floor(Math.max(PAGE_MIN, Math.min(most * scale, ROUND_BUDGET * scale - (run.taken || 0), run.share || Infinity)));
   }
 
   // The model refused the conversation as longer than its context window: halve what is sent of it
@@ -1239,6 +1279,7 @@ class AgentService {
     const name = id => run.resources.find(h => h.id === id)?.name || id;
     const tail = last ?? prompt.tail({
       task, roundsLeft: this.maxRounds - streakOf(task).rounds,
+      work: { since: run.startedAt, calls: streakOf(task).rounds, lastSaid: [...task.events].reverse().find(e => e.type === 'user')?.at },
       unverified: this.unverified(run).map(name),
       approvedPlan: task.approvedPlan,
       footprints: Object.entries(task.footprint || {})
@@ -1288,11 +1329,32 @@ class AgentService {
   deliverFollowups(task) {
     const queued = task.followups.filter(f => f.status === 'queued');
     if (!queued.length) return;
-    task.messages.push({ role: 'user', content: tr('用户补充要求（立即生效，后续操作要遵守）：\n') + queued.map(f => '- ' + f.content).join('\n') });
+    const where = f => {
+      if (!f.during) return '';
+      const { done, running = [], next } = f.during;
+      const list = items => items.slice(-3).join(tr('、'));
+      if (running.length) return done.length ? tr('（在你执行完 {0} 之后、执行 {1} 期间发出）', list(done), list(running)) : tr('（在你执行 {0} 期间发出）', list(running));
+      if (done.length) return tr('（在你执行完 {0} 之后{1}发出）', list(done), next.length ? tr('、{0} 之前', next[0]) : '');
+      return next.length ? tr('（在你开始执行 {0} 之前发出）', next[0]) : '';
+    };
+    task.messages.push({ role: 'user', content: tr('用户补充要求（立即生效，后续操作要遵守）：\n') + queued.map(f => '- ' + f.content + where(f)).join('\n') });
     for (const entry of queued) { entry.status = 'delivered'; entry.deliveredAt = now(); }
   }
 
   // ---- tools ------------------------------------------------------------------
+  // Calls that only look, run at once; each gets an equal share of what is left of the round's room.
+  async runGroup(run, group, tools) {
+    if (group.length === 1) return this.runTool(run, group[0], tools);
+    const scale = memory.scaleOf(run.task);
+    run.share = Math.max(PAGE_MIN, Math.floor((ROUND_BUDGET * scale - (run.taken || 0)) / group.length));
+    let results;
+    try { results = await Promise.all(group.map(call => this.callTool(run, call.function.name, call.function.arguments, tools))); }
+    finally { delete run.share; }
+    group.forEach((call, i) => run.task.messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(results[i]) }));
+    this.store.save(run.task);
+    this.notify({ type: 'agent', taskId: run.task.id });
+  }
+
   async runTool(run, call, tools) {
     const result = await this.callTool(run, call.function.name, call.function.arguments, tools);
     run.task.messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
@@ -1365,7 +1427,7 @@ class AgentService {
         catch (error) { error.refused = true; throw error; }
         const held = await this.holdForApproval(run, name, args, event);
         if (held) return held;
-        if (MUTATING.has(name)) await this.footprintBaseline(run, args.hostId);
+        if (MUTATING.has(name) && !(name === 'run' && isReadOnly(args.command))) await this.footprintBaseline(run, args.hostId);   // before the first change; a look needs none
         ran = true;
         const out = await this.dispatch(run, name, args);
         // A file this conversation made is its own to change again, in or out of the scope.
@@ -1438,6 +1500,10 @@ class AgentService {
     }
     if (name === 'finish' || name === 'ask' || name === 'plan') {
       if ([...run.remote.jobs.values()].some(job => RUNNING_STATES.has(job.status))) throw new Error(tr('还有命令在运行，先 wait 等它结束或 cancel'));
+    }
+    if (name === 'finish' && args.outcome === 'completed') {   // P49 R4: the progress list says what is still open
+      const open = (task.progress?.items || []).filter(item => item.status === 'todo' || item.status === 'doing');
+      if (open.length) throw new Error(tr('进度清单还有没完成的步骤：{0}。做完它们，或用 progress 标为 dropped 并写明原因，再报告完成', open.map(item => item.step).join(tr('；'))));
     }
     if (name === 'finish' && args.outcome === 'completed' && task.hostIds.length) {
       if (this.unverified(run).length) throw new Error(tr('有结果未知的操作还没核实，不能标记完成'));
@@ -1589,6 +1655,16 @@ class AgentService {
         task.scope = { summary: args.summary, change: args.change.map(p => p.trim()).filter(p => p.startsWith('/') && p.trim() !== '/'), keep: args.keep, at: now() };
         this.event(task, 'notice', tr('范围已认可：{0}', task.scope.change.join(tr('、')) || tr('（不改动服务器文件）')));
         return { agreed: true, change: task.scope.change, note: tr('在这个范围内放手做；要改动范围外已有的东西时会先交给协作者决定') };
+      }
+      case 'progress': {
+        if (!args.items.length) throw new Error(tr('清单至少要有一项'));
+        const unexplained = args.items.filter(item => item.status === 'dropped' && !item.reason?.trim());
+        if (unexplained.length) throw new Error(tr('不做的步骤要写 reason：{0}', unexplained.map(item => item.step).join(tr('；'))));
+        const items = args.items.map(item => ({ step: item.step, status: item.status, ...(item.status === 'dropped' ? { reason: item.reason } : {}) }));
+        task.progress = { items, at: now() };
+        this.event(task, 'progress', '', { items: structuredClone(items) });
+        const left = items.filter(item => item.status === 'todo' || item.status === 'doing').length;
+        return { saved: true, left };
       }
       case 'finish':
         return this.finish(run, args);

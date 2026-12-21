@@ -531,6 +531,15 @@ class Session {
         const ok = r.outcome === 'completed';
         return sgr(ok ? '32' : '33', (ok ? '✔ ' : '! ') + (r.headline || event.content)) + '\r\n\r\n';
       }
+      case 'progress': {   // the assistant's progress list, as Claude Code shows its task list (P49)
+        const items = event.items || [];
+        const line = (item, i) => (i ? '     ' : dim('  ⎿  '))
+          + (item.status === 'done' ? sgr('32', '☒ ') + sgr('2;9', item.step)
+            : item.status === 'dropped' ? dim('☒ ') + sgr('2;9', item.step) + (item.reason ? dim('  ' + item.reason) : '')
+            : item.status === 'doing' ? sgr('1', '☐ ' + item.step)
+            : '☐ ' + item.step);
+        return sgr('37;1', '●') + ' ' + sgr('1', tr('更新进度')) + '\r\n' + items.map(line).join('\r\n') + '\r\n';
+      }
       case 'notice':
         return sgr('33', '! ') + dim(event.content) + '\r\n';
       case 'recovery':   // the terminal edition says how to undo (app.texts); the desktop shows it on the assistant page

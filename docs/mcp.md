@@ -83,7 +83,7 @@ Opsyn 干活时智能体不用守着：对话和传输进行中的返回里带�
 | `add_host`、`update_host`、`remove_host` | 管理主机（不收发密码） |
 | `start_conversation`、`send_message` | 开始一段工作对话（可以带上本机文件 `files`）；在对话里追加、回答、讨论、回应不同意见、接着做后续的事；都可以用 `model` 指定模型 |
 | `check_models` | 检查模型现在能不能用（能否连上、能否调用工具） |
-| `conversation_status`、`conversation_report`、`list_conversations` | 进展（可等待；`pending` 里是要你回应的批准、问题、方案、不同意见或做完后的清理）、最近一次报告（含值得取回的文件 `files`）、对话列表 |
+| `conversation_status`、`conversation_report`、`list_conversations` | 进展（可等待；多步工作带进度清单 `progress`；`pending` 里是要你回应的批准、问题、方案、不同意见或做完后的清理）、最近一次报告（含值得取回的文件 `files`）、对话列表 |
 | `decide` | 对一步操作、方案或做完后的清理做决定：`allow` 或 `deny`，附理由 |
 | `add_hosts_to_conversation`、`clean_up_leftovers`、`pause_conversation` | 做到一半把更多主机拉进来；让 Opsyn 清理留下的临时东西；暂停或取消 |
 | `upload_files`、`download_files` | 直接传文件或目录（不经过助手；上传带 `conversation_id` 就算这段对话的，传完告诉 Opsyn）；覆盖文件、写敏感位置、取凭据类文件前先返回 `needs_approval` 由它决定 |

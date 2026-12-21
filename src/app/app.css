@@ -943,6 +943,26 @@ div.setting { cursor: default; }
 .cmd-fold[open] > summary > .icon:last-child { transform: rotate(90deg); }
 .cmd-fold > summary > .icon:first-child { flex: none; color: var(--hint); }
 .cmd-fold > .cmd-list { padding-left: var(--cmd-indent); }
+
+/* The assistant's progress list (P49): a quiet checklist in the stream, in the same line rhythm as
+   the commands. Done is muted, the current step is where the eye goes, dropped is struck through. */
+.progress-block { --cmd-indent: calc(var(--icon-sm) + var(--sp-2)); max-width: var(--readable-width); }
+.progress-head { display: flex; align-items: center; gap: var(--sp-2); min-height: var(--control-sm); margin: 0; color: var(--muted); font-size: var(--fs-sm); }
+.progress-head > .icon { flex: none; color: var(--hint); }
+.progress-count { color: var(--hint); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.progress-list { display: grid; gap: var(--sp-1); margin: 0; padding: 0 0 var(--sp-1) var(--cmd-indent); list-style: none; }
+.progress-list li { display: flex; align-items: flex-start; gap: var(--sp-2); color: var(--text); font-size: var(--fs-sm); line-height: var(--lh-body); }
+.progress-mark { flex: none; display: inline-grid; place-items: center; width: var(--icon-sm); height: calc(var(--fs-sm) * var(--lh-body)); color: var(--hint); }
+.progress-mark .glyph-spinner { width: var(--icon-sm); font-size: var(--fs-sm); }
+.progress-dot { width: 8px; height: 8px; border: 1px solid var(--line-strong); border-radius: 50%; }
+.progress-step { min-width: 0; overflow-wrap: anywhere; }
+.progress-list li[data-status="done"] { color: var(--muted); }
+.progress-list li[data-status="done"] .progress-mark { color: var(--success); }
+.progress-list li[data-status="doing"] { color: var(--text-strong); font-weight: 600; }
+.progress-list li[data-status="doing"] .progress-dot { border-color: var(--accent); background: var(--accent); }
+.progress-list li[data-status="dropped"] { color: var(--hint); }
+.progress-dropped { text-decoration: line-through; }
+.progress-reason { margin-left: var(--sp-2); color: var(--hint); font-size: var(--fs-xs); }
 @media (prefers-reduced-motion: reduce) {
   .cmd-block summary, .cmd-block summary > .icon:last-child { transition: none; }
 }
