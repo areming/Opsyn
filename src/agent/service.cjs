@@ -539,11 +539,12 @@ class AgentService {
     this.held.delete(id);
     if (allow) {
       task.approvals = [...(task.approvals || []), pending.key];
-      // Approved long after it was asked, or after another conversation changed that host: the
-      // approval holds, but the step is not carried out unseen; the model looks first and repeats it.
+      // Approved long after it was asked, or after another conversation changed that host (in the same millisecond
+      // counts: the safe side is to look first): the approval holds, but the step is not carried out unseen; the model
+      // looks first and repeats it.
       const other = this.hostChanged.get(pending.hostId);
       const stale = pending.at && pending.tool !== 'scope' && (Date.now() - pending.at > APPROVAL_FRESH_MS ? tr('从请求到批准已过去 {0} 分钟', Math.round((Date.now() - pending.at) / 60000))
-        : other && other.taskId !== id && other.at > pending.at ? tr('等待批准期间，另一个对话或智能体改动过这台主机') : '');
+        : other && other.taskId !== id && other.at >= pending.at ? tr('等待批准期间，另一个对话或智能体改动过这台主机') : '');
       if (stale) {
         task.messages.push({ role: 'user', content: tr('用户允许执行（{0}）：{1}{2}。但{3}，系统没有直接执行：先查看现场，确认这一步仍然合适后原样重新调用（批准仍然有效，只对原样的调用有效）；不再合适就说明情况。', pending.reason, what, said, stale) });
       } else if (held?.key === pending.key) {

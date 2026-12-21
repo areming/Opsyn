@@ -39,26 +39,6 @@ async function request(urlString, { method = 'GET', headers = {}, body, signal, 
   }
   return result;
 }
-async function completion(settings, apiKey, messages, tools, signal) {
-  const base = settings.baseUrl.replace(/\/+$/, '');
-  const result = await request(base.endsWith('/chat/completions') ? base : base + '/chat/completions', {
-    method: 'POST', signal, headers: { 'Content-Type':'application/json', ...(apiKey ? { Authorization: 'Bearer '+apiKey } : {}) },
-    body: JSON.stringify({ model: settings.model, messages, stream: false, ...(tools?.length ? { tools, tool_choice: 'auto' } : {}) }),
-  });
-  if (result.status < 200 || result.status >= 300) throw new Error(tr('模型接口返回 HTTP {0}。请检查地址、密钥、模型权限或额度。', result.status));
-  let response; try { response = JSON.parse(result.text); } catch { throw new Error(tr('模型接口未返回有效 JSON')); }
-  const choice = response.choices?.[0];
-  if (!choice?.message || choice.finish_reason === 'length') throw new Error(choice?.finish_reason === 'length' ? tr('模型回复被长度限制截断，请调整服务端模型输出限制后继续') : tr('模型接口响应不兼容 Chat Completions'));
-  const raw = choice.message;
-  const calls = raw.tool_calls || [];
-  if (!Array.isArray(calls) || calls.length > 16) throw new Error(tr('模型返回的工具调用数量无效'));
-  const ids = new Set();
-  for (const call of calls) {
-    if (call.type !== 'function' || typeof call.id !== 'string' || !call.id || ids.has(call.id) || typeof call.function?.name !== 'string' || typeof call.function.arguments !== 'string' || call.function.arguments.length > 300000) throw new Error(tr('模型返回了不完整或重复的工具调用'));
-    ids.add(call.id);
-  }
-  return { message: { role: 'assistant', content: typeof raw.content === 'string' ? raw.content.slice(0,60000) : null, ...(calls.length ? { tool_calls: calls } : {}), ...(typeof raw.reasoning_content === 'string' ? { reasoning_content: raw.reasoning_content.slice(0,60000) } : {}) }, tokens: Number(response.usage?.total_tokens) || 0 };
-}
 function decode(text) { return text.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g,'$1').replace(/&(?:amp|lt|gt|quot|apos|#39|nbsp);/g, x => ({'&amp;':'&','&lt;':'<','&gt;':'>','&quot;':'"','&apos;':"'",'&#39;':"'",'&nbsp;':' '})[x]).replace(/&#(x[0-9a-f]+|\d+);/gi,(_m,n)=>{const code=n[0].toLowerCase()==='x'?parseInt(n.slice(1),16):Number(n);return code<=0x10ffff?String.fromCodePoint(code):'';}); }
 function htmlText(html) { return decode(html.replace(/<(script|style|svg)\b[^>]*>[\s\S]*?<\/\1\s*>/gi,' ').replace(/<[^>]*>/g,' ')).replace(/[ \t]+/g,' ').replace(/\n\s*\n/g,'\n').trim(); }
 async function fetchPage(url, signal, offset = 0) {
@@ -87,4 +67,4 @@ async function searchWeb(query, signal) {
   if (!items.length) throw new Error(tr('搜索服务没有返回可解析结果，可直接读取已知官方文档 URL'));
   return { query, provider:'DuckDuckGo', retrievedAt: new Date().toISOString(), results: items };
 }
-module.exports = { request, completion, fetchPage, searchWeb, isPublic, htmlText, searchResults };
+module.exports = { request, fetchPage, searchWeb, isPublic, htmlText, searchResults };
