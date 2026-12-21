@@ -1,6 +1,8 @@
-// Streaming Chat Completions client (OpenAI-compatible).
+// Streaming model client. Chat Completions (OpenAI-compatible) by default; Anthropic Messages and
+// OpenAI Responses when the address ends in …/messages or …/responses (native.cjs, P49 R10).
 // Text deltas are reported as they arrive; tool calls are returned only once complete.
 const { tr } = require('../i18n.cjs');
+const native = require('./native.cjs');
 const http = require('node:http');
 const https = require('node:https');
 
@@ -21,13 +23,23 @@ class ModelError extends Error {
 
 // The address may be given as the API's root (…/v1) or as one of its endpoints, as copied from a
 // provider's page: …/chat/completions, …/messages (Anthropic's form), …/responses, …/models. The
-// root is that address without the endpoint; chat and the model list are built from it.
+// root is that address without the endpoint; chat and the model list are built from it. An address
+// ending in …/messages or …/responses asks for that protocol; anything else is Chat Completions.
 const ENDPOINT_PATH = /\/(chat\/completions|completions|messages|responses|models|embeddings)$/i;
 function apiRoot(baseUrl) {
   return String(baseUrl || '').trim().replace(/\/+$/, '').replace(ENDPOINT_PATH, '');
 }
+function protocolOf(baseUrl) {
+  const given = String(baseUrl || '').trim().replace(/\/+$/, '');
+  return /\/messages$/i.test(given) ? 'anthropic' : /\/responses$/i.test(given) ? 'responses' : 'chat';
+}
+const PATHS = { chat: '/chat/completions', anthropic: '/messages', responses: '/responses' };
 function endpoint(baseUrl) {
-  return apiRoot(baseUrl) + '/chat/completions';
+  return apiRoot(baseUrl) + PATHS[protocolOf(baseUrl)];
+}
+function headersFor(baseUrl, apiKey) {
+  if (protocolOf(baseUrl) === 'anthropic') return native.anthropicHeaders(apiKey);
+  return apiKey ? { Authorization: 'Bearer ' + apiKey } : {};
 }
 // Where a request went, for a message: the address without its key-free query or fragment.
 const shown = url => url.origin + url.pathname;
@@ -38,9 +50,10 @@ const OVERFLOW = /context[_ ](?:length|window|size|limit)|maximum context|(?:pro
 // What an HTTP error from the model API means, said so the person knows what to fix.
 function httpError(status, detail, url) {
   const more = detail ? tr('：') + String(detail).slice(0, 200) : '';
-  // An address given as …/messages is Anthropic's own protocol; the assistant speaks the OpenAI one
-  // on the same root, and a service with only the former has nothing at …/chat/completions.
-  if (status === 404 && url && /\/messages\/?$/i.test(url.given || '')) return new ModelError(tr('{0} 不存在（HTTP 404）：填写的是 Anthropic 格式的地址（/messages），助手使用 OpenAI 兼容格式；这个服务需要同时提供 /chat/completions', shown(url)), { status });
+  // An address given as …/messages or …/responses is asked in that protocol: the service must offer it.
+  const protocol = url ? protocolOf(url.given) : 'chat';
+  if (status === 404 && protocol === 'anthropic' && !/model/i.test(detail)) return new ModelError(tr('{0} 不存在（HTTP 404）：地址以 /messages 结尾，助手按 Anthropic 格式请求；请确认这个服务提供 Anthropic 格式的接口，或改填 OpenAI 兼容接口的地址（通常以 /v1 结尾）{1}', shown(url), more), { status });
+  if (status === 404 && protocol === 'responses' && !/model/i.test(detail)) return new ModelError(tr('{0} 不存在（HTTP 404）：地址以 /responses 结尾，助手按 OpenAI Responses 格式请求；请确认这个服务提供 /responses，或改填以 /v1 结尾的地址{1}', shown(url), more), { status });
   if (status === 401 || status === 403) return new ModelError(tr('接口拒绝了 API 密钥（HTTP {0}）{1}', status, more), { status });
   if (status === 404 && /model/i.test(detail)) return new ModelError(tr('接口找不到这个模型（HTTP 404）{0}', more), { status });
   if (status === 404) return new ModelError(url ? tr('{0} 不存在（HTTP 404）：请确认地址指向 OpenAI 兼容接口，通常以 /v1 结尾{1}', shown(url), more) : tr('接口地址不存在（HTTP 404）：请确认填写的是 OpenAI 兼容接口的地址，通常以 /v1 结尾{0}', more), { status });
@@ -56,7 +69,9 @@ function networkError(error, url) {
   if (code === 'ECONNREFUSED') return new ModelError(tr('无法连接 {0}：连接被拒绝，请确认服务在运行、端口正确且防火墙放行', where), { retryable: true });
   if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return new ModelError(tr('无法解析 {0}：请检查地址', url.hostname), { retryable: true });
   if (code === 'ETIMEDOUT' || (code === 'ECONNRESET' && /timeout/i.test(error.message))) return new ModelError(tr('连接 {0} 超时', where), { retryable: true });
-  if (url.protocol === 'https:' && (/^ERR_SSL|^ERR_TLS|EPROTO/.test(code) || /wrong version number|ssl|tls/i.test(error.message))) {
+  // A connection reset before the handshake finished ("socket disconnected before secure TLS connection") is the
+  // network, not the certificate: tried again like any other drop.
+  if (url.protocol === 'https:' && code !== 'ECONNRESET' && (/^ERR_SSL|^ERR_TLS|EPROTO/.test(code) || /wrong version number|ssl|tls/i.test(error.message))) {
     return new ModelError(tr('与 {0} 的 HTTPS 握手失败：如果服务没有配置证书，请改用 http:// 地址（{1}）', where, error.message), { retryable: false });
   }
   return new ModelError(tr('无法连接模型接口：') + error.message, { retryable: true });
@@ -195,13 +210,68 @@ function withoutExtra(messages) {
     ...m, ...(m.tool_calls ? { tool_calls: m.tool_calls.map(call => Object.fromEntries(Object.entries(call).filter(([key]) => KNOWN_CALL.has(key)))) } : {}),
   }).filter(([key]) => KNOWN_MESSAGE.has(key))));
 }
-async function complete(options) {
+// What only a native protocol keeps (native.cjs) never goes to Chat Completions.
+const withoutNative = messages => (messages || []).map(m => m?.native ? Object.fromEntries(Object.entries(m).filter(([key]) => key !== 'native')) : m);
+
+function complete(given) {
+  const options = { ...given, onText: given.onText || (() => {}), onReasoning: given.onReasoning || (() => {}) };
+  const protocol = protocolOf(options.baseUrl);
+  if (protocol === 'anthropic') return completeAnthropic(options);
+  if (protocol === 'responses') return completeResponses(options);
+  return completeChat({ ...options, messages: withoutNative(options.messages) });
+}
+
+// A 400 or 422 that may be about one field of the request, said by a service that is otherwise working.
+const refusedField = error => (error.status === 400 || error.status === 422) && !error.overflow;
+
+// Models that refuse to be asked to think (adaptive thinking: older Claude models, other services' Anthropic-form APIs).
+const noThinking = new Set();
+// Models whose output limit is below the one asked for, as the service said.
+const outputLimit = new Map();
+async function completeAnthropic(options) {
+  const url = endpoint(options.baseUrl), modelKey = url + '\0' + options.model;
+  let keepThinking = true;
+  for (;;) {
+    const thinking = !noThinking.has(modelKey);
+    const body = native.anthropicBody(options, { thinking, keepThinking, outputLimit: outputLimit.get(modelKey) });
+    try {
+      return await request(options, { body, accumulator: native.anthropicAccumulator(options.model, options.onText, options.onReasoning) });
+    } catch (error) {
+      if (!refusedField(error)) throw error;
+      const limit = /max_tokens\D{0,20}\d+\s*>\s*(\d+)/i.exec(error.message);
+      // Earlier thinking that no longer matches what came before it (the history was slimmed or redacted
+      // after it was made): this request goes without it; the reasoning in it is lost, the turn goes on.
+      if (keepThinking && native.hasThinking(body) && /bound to a different conversation|signature|thinking/i.test(error.message)) keepThinking = false;
+      else if (limit && Number(limit[1]) > 0 && Number(limit[1]) < body.max_tokens) outputLimit.set(modelKey, Number(limit[1]));
+      else if (thinking && /thinking|adaptive|display/i.test(error.message)) noThinking.add(modelKey);
+      else throw error;
+    }
+  }
+}
+
+// Models that refuse reasoning summaries or encrypted reasoning (models that do not reason).
+const noReasoning = new Set();
+async function completeResponses(options) {
+  const url = endpoint(options.baseUrl), modelKey = url + '\0' + options.model;
+  for (;;) {
+    const reasoning = !noReasoning.has(modelKey);
+    const body = native.responsesBody(options, { reasoning });
+    try {
+      return await request(options, { body, accumulator: native.responsesAccumulator(options.model, options.onText, options.onReasoning) });
+    } catch (error) {
+      if (!refusedField(error) || !reasoning || !/reasoning|encrypted|include/i.test(error.message)) throw error;
+      noReasoning.add(modelKey);
+    }
+  }
+}
+
+async function completeChat(options) {
   const key = endpoint(options.baseUrl), modelKey = key + '\0' + options.model;
   for (;;) {
     const streamOptions = !noStreamOptions.has(key), limitName = newLimitName.has(modelKey) ? 'max_completion_tokens' : 'max_tokens';
     const extra = noExtraFields.has(key) ? new Set() : extraFields(options.messages);
     const sent = noExtraFields.has(key) ? { ...options, messages: withoutExtra(options.messages) } : options;
-    try { return await request(sent, { streamOptions, limitName }); } catch (error) {
+    try { return await request(sent, { body: chatBody(sent, { streamOptions, limitName }), accumulator: accumulator(sent.onText, sent.onReasoning) }); } catch (error) {
       if (error.status !== 400 && error.status !== 422) throw error;
       if (extra.size && [...extra].some(name => error.message.includes(name))) noExtraFields.add(key);
       else if (streamOptions && /stream_options/i.test(error.message)) noStreamOptions.add(key);
@@ -212,18 +282,22 @@ async function complete(options) {
 }
 
 // maxOutput: the most tokens one reply may take; without it the service's own default applies.
-function request({ baseUrl, model, apiKey, messages, tools, maxOutput, signal, onText = () => {}, onReasoning = () => {} }, { streamOptions, limitName }) {
-  const url = new URL(endpoint(baseUrl));
-  url.given = baseUrl;
-  const body = JSON.stringify({
+function chatBody({ model, messages, tools, maxOutput }, { streamOptions, limitName }) {
+  return {
     model,
     messages,
     stream: true,
     ...(maxOutput ? { [limitName]: maxOutput } : {}),
     ...(streamOptions ? { stream_options: { include_usage: true } } : {}),
     ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
-  });
-  const { state, add } = accumulator(onText, onReasoning);
+  };
+}
+
+// One streamed request in any protocol: body is what is sent, accumulator what reads the stream.
+function request({ baseUrl, apiKey, signal }, { body: payload, accumulator: { state, add } }) {
+  const url = new URL(endpoint(baseUrl));
+  url.given = baseUrl;
+  const body = JSON.stringify(payload);
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -232,7 +306,7 @@ function request({ baseUrl, model, apiKey, messages, tools, maxOutput, signal, o
 
     const req = (url.protocol === 'https:' ? https : http).request(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) },
+      headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...headersFor(baseUrl, apiKey) },
     }, response => {
       const status = response.statusCode;
       if (status >= 300 && status < 400) { response.resume(); return fail(new ModelError(tr('模型接口发生重定向，请填写最终 API 地址'), { status })); }
@@ -284,11 +358,15 @@ function request({ baseUrl, model, apiKey, messages, tools, maxOutput, signal, o
 function probe({ baseUrl, model, apiKey, signal }) {
   const url = new URL(endpoint(baseUrl));
   url.given = baseUrl;
-  const body = JSON.stringify({ model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8, stream: false });
+  const protocol = protocolOf(baseUrl);
+  const body = JSON.stringify(protocol === 'responses' ? { model, input: 'ping', max_output_tokens: 16, stream: false, store: false }
+    : { model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8, stream: false });
+  const notModel = protocol === 'chat' ? tr('接口有响应，但返回的不是模型数据：请确认地址指向 OpenAI 兼容接口，通常以 /v1 结尾')
+    : tr('接口有响应，但返回的不是 {0} 格式的模型数据：请确认这个服务提供该格式的接口', protocol === 'anthropic' ? 'Anthropic' : 'OpenAI Responses');
   return new Promise((resolve, reject) => {
     const req = (url.protocol === 'https:' ? https : http).request(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) },
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headersFor(baseUrl, apiKey) },
       signal,
     }, response => {
       const status = response.statusCode;
@@ -303,8 +381,9 @@ function probe({ baseUrl, model, apiKey, signal }) {
           return reject(httpError(status, detail, url));
         }
         let json;
-        try { json = JSON.parse(text); } catch { return reject(new ModelError(tr('接口有响应，但返回的不是模型数据：请确认地址指向 OpenAI 兼容接口，通常以 /v1 结尾'))); }
-        if (!Array.isArray(json.choices)) return reject(new ModelError(tr('接口有响应，但返回的不是模型数据：请确认地址指向 OpenAI 兼容接口，通常以 /v1 结尾')));
+        try { json = JSON.parse(text); } catch { return reject(new ModelError(notModel)); }
+        const answered = protocol === 'anthropic' ? Array.isArray(json?.content) : protocol === 'responses' ? Array.isArray(json?.output) : Array.isArray(json?.choices);
+        if (!answered) return reject(new ModelError(notModel));
         resolve();
       });
     });
@@ -317,11 +396,12 @@ function probe({ baseUrl, model, apiKey, signal }) {
 // supported_parameters (OpenRouter and others) says, where present, whether tools work: the
 // assistant needs them. Anything unexpected is no list, and the name is typed by hand.
 function listModels({ baseUrl, apiKey, signal }) {
-  const url = new URL(apiRoot(baseUrl) + '/models');
+  // Anthropic's list comes 20 at a time unless asked for more.
+  const url = new URL(apiRoot(baseUrl) + '/models' + (protocolOf(baseUrl) === 'anthropic' ? '?limit=1000' : ''));
   return new Promise((resolve, reject) => {
     const req = (url.protocol === 'https:' ? https : http).request(url, {
       method: 'GET',
-      headers: { Accept: 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) },
+      headers: { Accept: 'application/json', ...headersFor(baseUrl, apiKey) },
       signal,
     }, response => {
       const status = response.statusCode;
@@ -357,4 +437,4 @@ function listModels({ baseUrl, apiKey, signal }) {
   });
 }
 
-module.exports = { complete, probe, listModels, apiRoot, endpoint, ModelError, sseParser, accumulator, finalize };
+module.exports = { complete, probe, listModels, apiRoot, endpoint, protocolOf, ModelError, sseParser, accumulator, finalize };

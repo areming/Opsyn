@@ -86,6 +86,9 @@ function slimMessage(message, { slim, dropReasoning, scale = 1 }) {
     // A provider's own reasoning record (OpenRouter reasoning_details: possibly signed or encrypted)
     // goes back whole or not at all: never clipped (P49 R10).
     if (message.reasoning_details && dropReasoning) { out = { ...out }; delete out.reasoning_details; }
+    // Likewise a native protocol's thinking blocks or encrypted reasoning (native.cjs): earlier turns go
+    // without them, which both protocols allow (the oldest ones left out, never one in the middle).
+    if (message.native && dropReasoning) { out = { ...out }; delete out.native; }
     if (slim && message.tool_calls) out = { ...out, tool_calls: message.tool_calls.map(slimCall) };
     return out;
   }

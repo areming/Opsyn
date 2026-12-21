@@ -288,7 +288,7 @@ export function createAssistantPage(element, app) {
         <div class="card empty empty-page">
           <span class="empty-icon">${ico('assistant', 'lg')}</span>
           <h2 class="empty-title">${tr('先连接一个模型')}</h2>
-          <p class="empty-text">${state.settings.keyBroken ? tr('保存的密钥在这台电脑上解不开，请重新填写') : tr('任何支持工具调用的 OpenAI 兼容模型都可以')}</p>
+          <p class="empty-text">${state.settings.keyBroken ? tr('保存的密钥在这台电脑上解不开，请重新填写') : tr('支持工具调用的模型都可以：OpenAI 兼容、Anthropic 或 OpenAI Responses 格式')}</p>
           <button class="btn btn-primary" type="button" data-action="settings">${ico('settings')}${tr('设置模型')}</button>
         </div>
       </div>`;

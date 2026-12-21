@@ -23,7 +23,7 @@ export async function guideFacts() {
 export function guideSteps({ hosts, preferences }, facts) {
   return [
     { id: 'host', icon: 'host', done: hosts.length > 0, title: tr('添加服务器'), text: tr('密码、私钥、跳板机都行，也可以从 ~/.ssh/config 导入') },
-    { id: 'model', icon: 'assistant', done: !!facts?.model, title: tr('连接模型'), text: tr('助手用它思考；任何兼容 OpenAI 的接口都可以，本机 Ollama 也行') },
+    { id: 'model', icon: 'assistant', done: !!facts?.model, title: tr('连接模型'), text: tr('助手用它思考；OpenAI 兼容接口、Anthropic 格式都可以，本机 Ollama 也行') },
     { id: 'ask', icon: 'terminal', done: !!(facts?.askedInTerminal || preferences.askedInTerminal), title: tr('在终端里问一句'), text: raw(tr('命令行输入 <code># 这台机器为什么这么慢</code> 回车，助手就在终端里查看、回答')) },
   ];
 }

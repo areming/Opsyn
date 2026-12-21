@@ -127,7 +127,7 @@ export function createSettingsPage(element, app) {
       <form class="card settings-card" data-form="channel" autocomplete="off">
         <div class="field-row channel-fields">
           <div class="field">
-            <label class="field-label" for="m-base">${tr('接口地址')}</label>
+            <label class="field-label" for="m-base" data-tip="${tr('地址以 /messages 结尾按 Anthropic 格式请求，以 /responses 结尾按 OpenAI Responses 格式请求，其余按 OpenAI 兼容格式')}">${tr('接口地址')}</label>
             <input class="input mono" id="m-base" name="baseUrl" value="${channel?.baseUrl || ''}" placeholder="https://…/v1" required spellcheck="false" aria-describedby="m-base-plain">
             <p class="field-help" id="m-base-plain" data-tone="warning" ${plainHttp(channel?.baseUrl) ? '' : raw('hidden')}>${tr('HTTP 不加密，API 密钥和对话内容会以明文传输，仅建议在内网使用')}</p>
             <div class="preset-row">${PRESETS.map(p => html`<button class="btn btn-sm btn-ghost" type="button" data-preset="${p.baseUrl}">${p.label}</button>`)}</div>
@@ -268,7 +268,7 @@ export function createSettingsPage(element, app) {
         </section>
 
         <section class="settings-section" id="settings-model" aria-labelledby="s-model">
-          <header><h2 class="title-lg" id="s-model">${tr('模型')}</h2><p class="text-muted">${tr('OpenAI 兼容接口，模型需支持工具调用。配过的通道都会留着，点一下就切换')}</p></header>
+          <header><h2 class="title-lg" id="s-model">${tr('模型')}</h2><p class="text-muted">${tr('支持 OpenAI 兼容、Anthropic 和 Responses 格式的接口，模型需支持工具调用。配过的通道点一下就切换')}</p></header>
           ${modelSection()}
           <p class="text-xs text-muted">${tr('使用助手时，命令输出会发给对话所用的通道。详见下方安全说明。')}</p>
         </section>
