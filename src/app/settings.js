@@ -505,6 +505,20 @@ export function createSettingsPage(element, app) {
     testing = button.dataset.test; draw();
     try {
       const result = await api.agentTest({ id: testing });
+      // The address does not offer its format; the same service's OpenAI-compatible one works: the person chooses.
+      if (result.format) {
+        const { channelId, from, to, message: problem } = result.format;
+        testing = ''; draw();
+        const accept = await confirm({
+          icon: 'link', title: tr('改用 OpenAI 兼容地址？'), action: tr('改用这个地址'), tone: 'primary',
+          text: tr('{0}。同一服务的 OpenAI 兼容地址 {1} 测试可用，流式输出和工具调用都正常。改用后这个通道按 OpenAI 兼容格式请求，密钥不变。', problem, to),
+        });
+        if (accept) {
+          try { settings = await api.agentMoveChannel({ id: channelId, from, to }); toast(tr('已改用 {0}', to), { tone: 'success' }); }
+          catch (error) { toast(message(error), { tone: 'danger' }); }
+        } else toast(tr('地址没有更改，这个通道现在无法使用'), { tone: 'warning', timeout: 6000 });
+        return draw();
+      }
       toast(result.toolCalling ? tr('连接正常：地址、密钥和模型可用，流式输出和工具调用都正常') : tr('地址、密钥和模型可用，但模型没有按要求调用工具，助手可能无法正常工作'), { tone: result.toolCalling ? 'success' : 'warning', timeout: 6000 });
     } catch (error) { toast(tr('连接失败：') + message(error), { tone: 'danger' }); }
     testing = ''; draw();

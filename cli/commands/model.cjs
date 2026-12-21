@@ -2,7 +2,7 @@
 // 改用 / 测试连接 / 删除; 添加通道 asks for the address, model, key and name, then tests it.
 const { t } = require('../i18n.cjs');
 const { codes } = require('../style.cjs');
-const { input, sgr } = require('../prompt.cjs');
+const { input, choose, sgr } = require('../prompt.cjs');
 
 // The four questions of a new channel (also the first-run setup). Returns the saved channel, or null.
 async function add(ctx) {
@@ -19,10 +19,26 @@ async function add(ctx) {
   return settings.channels.find(c => !before.has(c.id)) || null;
 }
 
-// The result of a test, as a message { code, text }.
-async function check(ctx, channel) {
+// The result of a test, as a message { code, text }. ask(fn) runs a question on a clear screen (the
+// panel's ask; outside the panel, as it is).
+async function check(ctx, channel, ask = fn => fn()) {
   try {
     const result = await ctx.agent.test({ id: channel.id });
+    // The address does not offer its format; the same service's OpenAI-compatible one works: the person chooses.
+    if (result.format) {
+      const { channelId, from, to, message } = result.format;
+      const chosen = await ask(() => {
+        ctx.out(sgr(codes.warning, '  ' + message) + '\r\n');
+        ctx.out(sgr(codes.hint, '  ' + t('同一服务的 OpenAI 兼容地址测试可用，密钥不变：')) + to + '\r\n\r\n');
+        return choose(ctx.keys, { title: t('改用 OpenAI 兼容地址？'), options: [
+          { label: t('改用这个地址'), hint: t('这个通道以后按 OpenAI 兼容格式请求') },
+          { label: t('不改'), hint: t('这个通道现在无法使用') },
+        ] });
+      });
+      if (chosen !== 0) return { code: codes.warning, text: t('! 地址没有更改，{0} 现在无法使用', channel.name) };
+      ctx.agent.moveChannel({ id: channelId, from, to });
+      return { code: codes.success, text: t('✔ {0} 已改用 {1}，可以使用', channel.name, to) };
+    }
     return result.toolCalling
       ? { code: codes.success, text: t('✔ {0} 可以使用：模型能正常调用工具', channel.name) }
       : { code: codes.warning, text: t('! {0} 能连上，但模型没有调用工具，助手无法用它工作；请换一个支持工具调用的模型', channel.name) };
@@ -50,7 +66,7 @@ function channelView(ctx, panel, id) {
       const testing = async () => {
         page.message = { code: codes.hint, text: t('正在测试 {0}…', channel.name) };
         panel.draw();
-        page.message = await check(ctx, channel);
+        page.message = await check(ctx, channel, fn => panel.ask(fn));
       };
       return [
         ...(channel.id === settings.activeId ? [] : [{
@@ -113,7 +129,7 @@ module.exports = {
               panel.note(t('已添加模型通道 {0}', channel.name));
               page.message = { code: codes.hint, text: t('正在测试 {0}…', channel.name) };
               panel.draw();
-              page.message = await check(ctx, channel);
+              page.message = await check(ctx, channel, fn => panel.ask(fn));
             },
           },
         ];

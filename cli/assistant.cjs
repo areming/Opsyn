@@ -49,6 +49,7 @@ function createAssistant({ agent, events, shell, hostId, onCommand, onChatEnd = 
     },
     agentAnswer: async input => ({ id: agent.answer(input).id }),
     agentApprove: async input => ({ id: agent.approve(input).id }),
+    agentChooseFormat: async input => ({ id: agent.chooseFormat(input).id }),
     // Accepting the plan ends 先出方案, so "继续" after an interruption goes on with the work.
     agentExecutePlan: async input => { const { id } = agent.executePlan(input); mode = 'auto'; return { id }; },
     agentFollowup: async input => agent.followup(input),

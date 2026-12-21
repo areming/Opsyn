@@ -11,10 +11,11 @@ const TOTAL_TIMEOUT_MS = 600000;
 const MAX_TOOL_CALLS = 16;
 
 class ModelError extends Error {
-  constructor(message, { status, retryable = false, truncated, empty = false, overflow = false } = {}) {
+  constructor(message, { status, retryable = false, truncated, empty = false, overflow = false, unsupported = false } = {}) {
     super(message);
     this.status = status;
     this.retryable = retryable;
+    if (unsupported) this.unsupported = true;   // the address does not offer this kind of request (see formatRefused)
     if (truncated) this.truncated = truncated;   // cut off by the output limit: what had arrived (see finalize)
     if (empty) this.empty = true;
     if (overflow) this.overflow = true;   // the conversation is longer than the model's context window
@@ -41,17 +42,51 @@ function headersFor(baseUrl, apiKey) {
   if (protocolOf(baseUrl) === 'anthropic') return native.anthropicHeaders(apiKey);
   return apiKey ? { Authorization: 'Bearer ' + apiKey } : {};
 }
+// Where an address given in a native protocol's form may have the same service in OpenAI-compatible
+// form, most likely first. Many services keep both under one root (OpenAI, OpenRouter, Anthropic,
+// new-api and one-api relays); others put the Anthropic form on a path of its own, so these are
+// listed. Only the same origin: the key goes nowhere it was not given for. Each is tried with the
+// person's key before it is offered (service.cjs findCompat).
+// The first pattern that fits is used.
+const COMPAT_PATHS = [
+  // Zhipu (open.bigmodel.cn, api.z.ai): /api/anthropic beside /api/paas/v4.
+  [/^(.*\/api)\/anthropic(?:\/v1)?\/messages$/i, m => m[1] + '/paas/v4'],
+  // Alibaba Cloud Model Studio (DashScope): /apps/anthropic beside /compatible-mode/v1.
+  [/^(.*)\/apps\/anthropic(?:\/v1)?\/messages$/i, m => m[1] + '/compatible-mode/v1'],
+  // DeepSeek, Moonshot (Kimi), MiniMax and others: …/anthropic(/v1)/messages beside …/v1.
+  [/^(.*)\/anthropic(?:\/v1)?\/messages$/i, m => m[1] + '/v1'],
+];
+function compatCandidates(baseUrl) {
+  if (protocolOf(baseUrl) === 'chat') return [];
+  let url;
+  try { url = new URL(String(baseUrl).trim().replace(/\/+$/, '')); } catch { return []; }
+  const path = url.pathname.replace(/\/+$/, '');
+  const found = [];
+  for (const [pattern, root] of COMPAT_PATHS) { const m = pattern.exec(path); if (m) { found.push(root(m)); break; } }
+  found.push(path.replace(ENDPOINT_PATH, ''));   // the same root
+  return [...new Set(found.map(p => url.origin + p.replace(/\/+$/, '')))].filter(candidate => new URL(candidate).origin === url.origin);
+}
+// The protocol's name, for messages.
+const PROTOCOL_NAMES = { chat: 'OpenAI', anthropic: 'Anthropic', responses: 'OpenAI Responses' };
+
 // Where a request went, for a message: the address without its key-free query or fragment.
 const shown = url => url.origin + url.pathname;
 
 // How services say that the request is longer than the model's context window (there is no common code).
 const OVERFLOW = /context[_ ](?:length|window|size|limit)|maximum context|(?:prompt|input|request)[^.]{0,40}too long|exceeds?[^.]{0,60}\bcontext\b|上下文.{0,12}(?:超|过长|限制)|输入.{0,12}(?:过长|超长|超出)/i;
 
+// How services say that a path or a kind of request is not offered (said in a 400 by some gateways).
+const UNSUPPORTED = /not (?:be )?supported|unsupported|unknown (?:url|endpoint|path|route|api)|no route|invalid (?:url|path|endpoint)|no such (?:url|endpoint|path|route)|not found/i;
+
 // What an HTTP error from the model API means, said so the person knows what to fix.
 function httpError(status, detail, url) {
   const more = detail ? tr('：') + String(detail).slice(0, 200) : '';
   // An address given as …/messages or …/responses is asked in that protocol: the service must offer it.
   const protocol = url ? protocolOf(url.given) : 'chat';
+  // Not there, or not this kind of request: a native address then may be used in OpenAI-compatible form.
+  const unsupported = (status === 404 && !/model/i.test(detail)) || status === 405 || status === 501
+    || ([400, 422].includes(status) && UNSUPPORTED.test(detail) && !/model/i.test(detail));
+  if (unsupported && protocol !== 'chat') return new ModelError(tr('{0} 不支持 {1} 格式的请求（HTTP {2}）{3}', shown(url), PROTOCOL_NAMES[protocol], status, more), { status, unsupported: true });
   if (status === 404 && protocol === 'anthropic' && !/model/i.test(detail)) return new ModelError(tr('{0} 不存在（HTTP 404）：地址以 /messages 结尾，助手按 Anthropic 格式请求；请确认这个服务提供 Anthropic 格式的接口，或改填 OpenAI 兼容接口的地址（通常以 /v1 结尾）{1}', shown(url), more), { status });
   if (status === 404 && protocol === 'responses' && !/model/i.test(detail)) return new ModelError(tr('{0} 不存在（HTTP 404）：地址以 /responses 结尾，助手按 OpenAI Responses 格式请求；请确认这个服务提供 /responses，或改填以 /v1 结尾的地址{1}', shown(url), more), { status });
   if (status === 401 || status === 403) return new ModelError(tr('接口拒绝了 API 密钥（HTTP {0}）{1}', status, more), { status });
@@ -333,7 +368,15 @@ function request({ baseUrl, apiKey, signal }, { body: payload, accumulator: { st
       response.on('end', () => {
         if (!isStream) {
           // Some providers ignore stream:true and answer with a single JSON body.
-          try { add(JSON.parse(raw)); } catch { return fail(new ModelError(tr('模型接口未返回有效数据'), { retryable: true })); }
+          // A web page from a native address: it does not offer that protocol (a page, not a passing fault).
+          const page = /text\/html/i.test(String(response.headers['content-type'] || '')) && protocolOf(baseUrl) !== 'chat';
+          let json;
+          try { json = JSON.parse(raw); } catch { return fail(new ModelError(tr('模型接口未返回有效数据'), { retryable: !page, unsupported: page })); }
+          // A native address answering in another shape (Chat Completions' choices, say) does not offer that protocol.
+          const protocol = protocolOf(baseUrl);
+          const shaped = protocol === 'chat' || json?.error || json?.type === 'error' || Array.isArray(protocol === 'anthropic' ? json?.content : json?.output);
+          if (!shaped) return fail(new ModelError(tr('接口有响应，但返回的不是 {0} 格式的模型数据：请确认这个服务提供该格式的接口', PROTOCOL_NAMES[protocol]), { unsupported: true }));
+          add(json);
         }
         done();
       });
@@ -381,9 +424,11 @@ function probe({ baseUrl, model, apiKey, signal }) {
           return reject(httpError(status, detail, url));
         }
         let json;
-        try { json = JSON.parse(text); } catch { return reject(new ModelError(notModel)); }
+        // A native address that answers with something else (a web page, another format) does not offer it.
+        const other = { unsupported: protocol !== 'chat' };
+        try { json = JSON.parse(text); } catch { return reject(new ModelError(notModel, other)); }
         const answered = protocol === 'anthropic' ? Array.isArray(json?.content) : protocol === 'responses' ? Array.isArray(json?.output) : Array.isArray(json?.choices);
-        if (!answered) return reject(new ModelError(notModel));
+        if (!answered) return reject(new ModelError(notModel, other));
         resolve();
       });
     });
@@ -437,4 +482,4 @@ function listModels({ baseUrl, apiKey, signal }) {
   });
 }
 
-module.exports = { complete, probe, listModels, apiRoot, endpoint, protocolOf, ModelError, sseParser, accumulator, finalize };
+module.exports = { complete, probe, listModels, apiRoot, endpoint, protocolOf, compatCandidates, PROTOCOL_NAMES, ModelError, sseParser, accumulator, finalize };

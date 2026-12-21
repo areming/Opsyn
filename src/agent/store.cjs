@@ -97,6 +97,16 @@ class TaskStore {
         break;
       }
       case 'use': config.activeId = find(input.id).id; break;
+      // The address alone, to the same service (AgentService.moveChannel): the key stays with it.
+      case 'address': {
+        const channel = find(input.id);
+        if (channel.baseUrl !== input.from) fail(tr('这个模型通道已经改过，请查看最新设置'));
+        let from, to;
+        try { from = new URL(input.from); to = new URL(String(input.to || '')); } catch { fail(tr('API 地址格式无效')); }
+        if (to.origin !== from.origin || to.username || to.password || to.search || to.hash) fail(tr('API 地址格式无效'));
+        channel.baseUrl = to.origin + to.pathname.replace(/\/+$/, '');
+        break;
+      }
       case 'remove': {
         find(input.id);
         config.channels = config.channels.filter(c => c.id !== input.id);

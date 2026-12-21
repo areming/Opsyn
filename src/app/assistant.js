@@ -405,8 +405,9 @@ export function createAssistantPage(element, app) {
             ${running && !runningTool && !task.events.at(-1)?.streaming ? thinkingStep() : ''}
             ${footprintFold(running)}
             ${!running && task.status === 'completed' && task.cleanupOffer?.status === 'pending' ? cleanupCard() : ''}
+            ${!running && task.formatOffer?.status === 'pending' ? formatCard() : ''}
             ${task.recovery ? recoveryCard() : ''}
-            ${task.notice && !running && task.status !== 'completed' && !task.events.some(e => (e.type === 'notice' && e.content === task.notice) || (e.type === 'result' && e.report?.headline === task.notice)) ? html`<p class="msg-step" data-tone="warning">${ico('status-warning')}${task.notice}</p>` : ''}`;
+            ${task.notice && !running && task.status !== 'completed' && task.formatOffer?.status !== 'pending' && !task.events.some(e => (e.type === 'notice' && e.content === task.notice) || (e.type === 'result' && e.report?.headline === task.notice)) ? html`<p class="msg-step" data-tone="warning">${ico('status-warning')}${task.notice}</p>` : ''}`;
   }
 
   // The box under it. compact (a pinned window): no hosts, no channel, one line to start with.
@@ -715,6 +716,23 @@ export function createAssistantPage(element, app) {
 
   // The work is done and left things on the servers: ask once whether to clean up the temporary
   // ones. The assistant decides what was temporary from the record; the person only says yes or no.
+  // The model's address does not offer its protocol; its OpenAI-compatible one was tried and works.
+  function formatCard() {
+    const offer = task.formatOffer;
+    const by = task.origin?.kind === 'agent' ? task.origin.name : '';
+    return html`
+      <article class="decision" data-kind="format">
+        <header class="decision-header">${ico('link', 'sm')}<span class="decision-kind">${by ? tr('{0} 也可以决定', by) : tr('已停下')}</span><h3 class="decision-title">${tr('改用 OpenAI 兼容地址继续？')}</h3></header>
+        <div class="decision-body">
+          <p>${tr('改用后，这个模型通道的地址改为')} <span class="mono" translate="no">${offer.to}</span>${tr('，密钥不变；用这个通道的其他对话也会使用新地址。')}</p>
+        </div>
+        <footer class="decision-footer">
+          <button class="btn" type="button" data-action="format-keep">${tr('先停在这里')}</button>
+          <button class="btn btn-primary" type="button" data-action="format-accept">${ico('link', 'sm')}${tr('改用兼容地址继续')}</button>
+        </footer>
+      </article>`;
+  }
+
   function cleanupCard() {
     const by = task.origin?.kind === 'agent' ? task.origin.name : '';
     const hosts = task.cleanupOffer?.hostIds || [];
@@ -1187,6 +1205,13 @@ export function createAssistantPage(element, app) {
       }
       if (action === 'cleanup') return cleanupTask();
       if (action === 'cleanup-accept') return cleanupTask(task.cleanupOffer?.id);
+      if (action === 'format-accept') {
+        const credentials = await secrets(task.hostIds);
+        if (!credentials) return;
+        await api.agentChooseFormat({ id: task.id, requestId: task.formatOffer?.id, accept: true, credentials });
+        return scheduleRefresh();
+      }
+      if (action === 'format-keep') { await api.agentChooseFormat({ id: task.id, requestId: task.formatOffer?.id, accept: false }); return scheduleRefresh(); }
       if (action === 'cleanup-keep') { await api.agentDeclineCleanup({ id: task.id, requestId: task.cleanupOffer?.id }); return scheduleRefresh(); }
       if (action === 'undo') {
         if (scope !== root) api.showWindow();   // the question is asked in the main window

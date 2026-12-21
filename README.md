@@ -43,7 +43,7 @@ Opsyn 的助手不是在模型外面套一层提示词：查看、动手、验�
 
 1. **下载安装**：从 [Releases](https://github.com/areming/Opsyn/releases/latest) 下载 Windows 用 `Opsyn-Setup-*.exe`；macOS（预览版）用 `Opsyn-*-arm64.dmg`（M1 及以后）或 `Opsyn-*-x64.dmg`（Intel）。安装包暂未签名，第一次打开会被系统拦一下：Windows 点"更多信息" → "仍要运行"；macOS 到"系统设置 → 隐私与安全性"，在页面下方点"仍要打开"。
 2. **添加主机**：主机页右上角的 **+**（添加主机），填地址、用户、密码或私钥，可以设跳板机；已有 `~/.ssh/config` 的，用"从 ~/.ssh/config 导入"一次导进来。第一次连接时核对服务器指纹。
-3. **配置模型**：设置 → 模型，填任何兼容 OpenAI 的接口（DeepSeek、OpenRouter、OpenAI、本机 Ollama…）；地址以 `/messages` 或 `/responses` 结尾时按 Anthropic 或 OpenAI Responses 原生格式请求，模型需支持工具调用。可以存多个通道，点一下切换。
+3. **配置模型**：设置 → 模型，填任何兼容 OpenAI 的接口（DeepSeek、OpenRouter、OpenAI、本机 Ollama…）；地址以 `/messages` 或 `/responses` 结尾时按 Anthropic 或 OpenAI Responses 原生格式请求；服务不提供这种格式时，Opsyn 会找到并测试同一服务的 OpenAI 兼容地址，由你决定是否改用。模型需支持工具调用。可以存多个通道，点一下切换。
 4. **开始用**：
    - 在终端里输入 `# 一句话` 回车，例如 `# 磁盘快满了`，助手就在这个终端里查看、动手，答案写在终端里；Esc 把命令行还给你。
    - 或者到助手页，选好主机，说出要做的事：它先看现场、给出方案，确认后执行并逐项验证。

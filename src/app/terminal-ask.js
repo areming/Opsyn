@@ -486,6 +486,7 @@ class Session {
     if (pending?.kind === 'approval') return this.approvalMenu(pending);
     if (pending?.questions) return this.questionFlow(pending);
     if (task.status === 'plan_ready' && task.proposal && !task.proposal.questions?.length) return this.planMenu(task.proposal);
+    if (task.formatOffer?.status === 'pending' && ['paused', 'failed'].includes(task.status)) return this.formatMenu(task.formatOffer);
     this.askReply(task);
   }
 
@@ -619,6 +620,15 @@ class Session {
       { label: tr('允许执行'), hint: tr('只放行这一次'), run: answer(true) },
       { label: tr('不执行'), hint: tr('助手会换别的办法或说明情况'), run: answer(false) },
     ], { escLabel: tr('不执行'), onEsc: 1, ask: { label: tr('等你确认'), text: request.purpose || request.command || request.path || '' } });
+  }
+
+  // The model's address does not offer its format; its OpenAI-compatible one works (the notice says so).
+  formatMenu(offer) {
+    const choose = accept => () => api.agentChooseFormat({ id: this.taskId, requestId: offer.id, accept, credentials: this.credentials });
+    this.showMenu('format:' + offer.id, [
+      { label: tr('改用兼容地址继续'), hint: tr('模型通道的地址改为 {0}', offer.to), run: choose(true) },
+      { label: tr('先停在这里'), hint: tr('地址不变'), run: choose(false) },
+    ], { escLabel: tr('先停在这里'), onEsc: 1, ask: { label: tr('改用 OpenAI 兼容地址？'), text: offer.to } });
   }
 
   planMenu(proposal) {

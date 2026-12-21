@@ -67,6 +67,8 @@ Opsyn 干活时智能体不用守着：对话和传输进行中的返回里带�
 
 做完以后，如果服务器上留下了东西，Opsyn 会问发起这段对话的一方要不要清理（`pending.kind` 为 `cleanup`，`pending.left` 是每台主机上留下了什么）：`decide allow` 就由它按记录删掉为这次工作临时建的东西，保留结果和别人的改动；`decide deny` 就保留。人自己发起的对话，问的是人。
 
+模型通道的地址以 `/messages` 或 `/responses` 结尾、而服务并不提供这种格式时，Opsyn 会用同一个密钥找到并测试这个服务的 OpenAI 兼容地址，然后停下来问（`pending.kind` 为 `format`，`pending.compatible_address` 是测通的地址）：`decide allow` 就改用它接着做，Opsyn 里这个模型通道的地址随之更改；`decide deny` 就保持停止。不会不经同意就换。
+
 遇到重启服务、删除文件这类操作，Opsyn 会把命令、风险和能否撤销交给和它协作的智能体决定；局部修改文件时还会带上删去和新增的内容（`pending.changes`）。命令要运行服务器上的脚本时，会附上脚本当前的内容（`pending.scripts`），风险按脚本内容判断；批准之后脚本如果变了，会重新请求确认。它拿不准时会来问你；你也可以在 Opsyn 的助手页直接接管。
 
 ## 选择模型
@@ -86,7 +88,7 @@ Opsyn 干活时智能体不用守着：对话和传输进行中的返回里带�
 | `start_conversation`、`send_message` | 开始一段工作对话（可以带上本机文件 `files`）；在对话里追加、回答、讨论、回应不同意见、接着做后续的事；都可以用 `model` 指定模型 |
 | `check_models` | 检查模型现在能不能用（能否连上、能否调用工具） |
 | `conversation_status`、`conversation_report`、`list_conversations` | 进展（可等待；多步工作带进度清单 `progress`；`pending` 里是要你回应的批准、问题、方案、不同意见或做完后的清理）、最近一次报告（含值得取回的文件 `files`）、对话列表 |
-| `decide` | 对一步操作、方案或做完后的清理做决定：`allow` 或 `deny`，附理由 |
+| `decide` | 对一步操作、方案、做完后的清理或改用兼容的模型地址做决定：`allow` 或 `deny`，附理由 |
 | `add_hosts_to_conversation`、`clean_up_leftovers`、`pause_conversation` | 做到一半把更多主机拉进来；让 Opsyn 清理留下的临时东西；暂停或取消 |
 | `upload_files`、`download_files` | 直接传文件或目录（不经过助手；上传带 `conversation_id` 就算这段对话的，传完告诉 Opsyn）；覆盖文件、写敏感位置、取凭据类文件前先返回 `needs_approval` 由它决定 |
 | `sync_files`、`copy_between_hosts` | 同步目录，只传有变化的（可选删掉多出的，先批准）；主机之间复制，经 Opsyn 中转 |

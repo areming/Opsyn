@@ -444,4 +444,12 @@ module.exports = {
   '下次可以打开对话接着做': 'they can be opened and continued next time',
   '在答完后的回复框里也能用；助手的对话里用 /hosts 查看和增加主机，/new 开始新对话': 'work in the reply box too; in an Assistant conversation /hosts shows and adds hosts and /new starts a new one',
   '在助手的对话里：放到后台继续执行，可以同时进行多个对话': 'in an Assistant conversation: leave it working in the background; several can run at once',
+  '同一服务的 OpenAI 兼容地址测试可用，密钥不变：': 'The same service\'s OpenAI-compatible address passed a test (the key stays):',
+  '改用 OpenAI 兼容地址？': 'Switch to the OpenAI-compatible address?',
+  '改用这个地址': 'Use this address',
+  '这个通道以后按 OpenAI 兼容格式请求': 'This channel is asked in the OpenAI-compatible format from now on',
+  '不改': 'Keep it',
+  '这个通道现在无法使用': 'This channel can\'t be used as it is',
+  '! 地址没有更改，{0} 现在无法使用': '! The address is unchanged; {0} can\'t be used as it is',
+  '✔ {0} 已改用 {1}，可以使用': '✔ {0} now uses {1} and works',
 };

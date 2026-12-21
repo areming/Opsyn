@@ -77,7 +77,7 @@ function modelStep(ctx, panel, homePage) {
             if (!channel) return;
             page.message = { code: codes.hint, text: t('正在测试 {0}…', channel.name) };
             panel.draw();
-            page.message = await model.check(ctx, channel);
+            page.message = await model.check(ctx, channel, fn => panel.ask(fn));
             page.index = 0;   // 使用 the new one
           },
         },

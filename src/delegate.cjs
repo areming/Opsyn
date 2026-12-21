@@ -60,6 +60,7 @@ const NEXT = {
   needs_input: N_('有验收项未通过或未验证，见 conversation_report；send_message 补充后继续。'),
   paused: N_('send_message 就会继续。'),
   paused_model: N_('模型的输出上限或上下文不够用，原样继续多半会停在同一处：把 notice 告诉你的用户，请他在 Opsyn 的设置 → 模型里调整，再 send_message；或者用 send_message 带上 model 换一个上限更大的模型，或把剩下的工作改成更小的一步。'),
+  format: N_('模型通道的地址不支持它的格式（Anthropic 或 Responses），同一服务的 OpenAI 兼容地址测试可用（见 pending）：decide allow 改用它接着做（Opsyn 里这个模型通道的地址随之更改，其他对话也会用新地址）；decide deny 保持停止。拿不准就先问你的用户。'),
   model_down: N_('模型用不了（原因见 notice），进度都在。用 check_models 看哪些模型现在能用，再用 send_message 带上 model 换一个接着做，不用另开对话；都不能用就告诉你的用户。'),
   model_trouble: N_('Opsyn 的模型连不上，它在自动重试（见 model_trouble）。不想等就用 check_models 看哪些模型能用，再用 send_message 带上 model 换一个，立即接着做，不用先暂停；没有别的模型可用就等它恢复，或告诉你的用户。'),
   stuck: N_('同一件事反复没有做成（见 notice 和 last_message）。先看原因：缺信息就用 send_message 补充；像是模型能力不够，就同时带上 model 换一个更强的接着做。'),
@@ -324,7 +325,8 @@ class Delegation {
       const head = { model: c.model, name: c.name, ...(c.tags ? { tags: c.tags } : {}), ...(c.id === activeId ? { default: true } : {}) };
       const started = Date.now();
       try {
-        const { toolCalling } = await this.agent.test({ id: c.id, timeout: CHECK_SECONDS * 1000 });
+        const { toolCalling, format } = await this.agent.test({ id: c.id, timeout: CHECK_SECONDS * 1000 });
+        if (format) return { ...head, ok: false, error: tr('{0}；同一服务的 OpenAI 兼容地址 {1} 可用，可以请用户在 Opsyn 的设置 → 模型里测试这个通道并改用', clip(format.message, 200), format.to) };
         return toolCalling ? { ...head, ok: true, ms: Date.now() - started } : { ...head, ok: false, error: tr('能连上，但没有按要求调用工具，Opsyn 用不了') };
       } catch (error) {
         const late = error?.name === 'TimeoutError' || error?.name === 'AbortError' || Date.now() - started >= CHECK_SECONDS * 1000;
@@ -584,15 +586,15 @@ class Delegation {
     // Also while it takes the record of what the work left (that decides whether to offer a clean-up).
     const status = (this.agent.runs.has(task.id) && task.status !== 'running') || this.agent.scanning(task.id) ? 'running' : task.status;
     const pending = status === 'running' ? null : this.pending(task);
-    const concern = pending?.kind === 'concern', scoping = pending?.kind === 'scope', cleanup = pending?.kind === 'cleanup';
+    const concern = pending?.kind === 'concern', scoping = pending?.kind === 'scope', cleanup = pending?.kind === 'cleanup', format = pending?.kind === 'format';
     // The model has been failing for a while and the run waits for it: the requester may choose another.
     const trouble = status === 'running' && task.outage?.tries >= TROUBLE_TRIES ? task.outage : null;
-    const next = concern ? NEXT.awaiting_concern : scoping ? NEXT.awaiting_scope : cleanup ? NEXT.cleanup : trouble ? NEXT.model_trouble
+    const next = concern ? NEXT.awaiting_concern : scoping ? NEXT.awaiting_scope : cleanup ? NEXT.cleanup : format ? NEXT.format : trouble ? NEXT.model_trouble
       : status === 'paused' && task.stopped === 'model' ? NEXT.paused_model
       : ['paused', 'failed'].includes(status) && task.stopped === 'outage' ? NEXT.model_down
       : ['paused', 'needs_input'].includes(status) && task.stopped === 'stuck' ? NEXT.stuck : NEXT[status];
     return {
-      conversation_id: ticket.id, status, status_text: trouble ? tr('模型连不上，在自动重试') : concern ? tr('Opsyn 有不同意见，等你回应') : scoping ? tr('要动手了，范围等你认可') : cleanup ? tr('做完了；要不要清理留下的临时东西，等你决定') : STATUS_TEXT[status] ? tr(STATUS_TEXT[status]) : status, title: task.title, hosts: this.names(task.hostIds), ...(task.model ? { model: task.model } : {}),
+      conversation_id: ticket.id, status, status_text: trouble ? tr('模型连不上，在自动重试') : concern ? tr('Opsyn 有不同意见，等你回应') : scoping ? tr('要动手了，范围等你认可') : cleanup ? tr('做完了；要不要清理留下的临时东西，等你决定') : format ? tr('模型地址的格式不受支持，要不要改用兼容地址，等你决定') : STATUS_TEXT[status] ? tr(STATUS_TEXT[status]) : status, title: task.title, hosts: this.names(task.hostIds), ...(task.model ? { model: task.model } : {}),
       ...(trouble ? { model_trouble: { model: trouble.model, error: trouble.error, since: trouble.since } } : {}),
       ...(pending ? { pending } : {}),
       ...(task.notice ? { notice: task.notice } : {}),
@@ -639,6 +641,14 @@ class Delegation {
     }
     if (request) {
       return { kind: 'question', request_id: request.id, questions: request.questions.map(q => ({ question: q.question, options: q.options.map(o => o.label) })), how: tr('用 send_message 回答（可以按顺序逐条写）') };
+    }
+    const switching = task.formatOffer;
+    if (switching?.status === 'pending' && ['paused', 'failed'].includes(task.status)) {
+      return {
+        kind: 'format', request_id: switching.id, problem: task.notice || '', model: task.model || '',
+        address: switching.from, compatible_address: switching.to,
+        how: tr('改用兼容地址接着做：decide allow；保持停止：decide deny。'),
+      };
     }
     const offer = task.cleanupOffer;
     if (task.status === 'completed' && offer?.status === 'pending') {
@@ -744,7 +754,9 @@ class Delegation {
     if (!task) throw new Error(tr('对话还没开始或已删除'));
     if (typeof requestId !== 'string' || !requestId) throw new Error(tr('缺少 request_id（来自 conversation_status 的 pending）'));
     const note = typeof reason === 'string' ? reason : '';
-    if (task.cleanupOffer?.id === requestId) {
+    if (task.formatOffer?.id === requestId) {
+      this.agent.chooseFormat({ id: task.id, requestId, accept: !!allow, by: clientLabel(by), note });
+    } else if (task.cleanupOffer?.id === requestId) {
       if (allow) this.agent.cleanup({ id: task.id, requestId, by: clientLabel(by), note });
       else this.agent.declineCleanup({ id: task.id, requestId, by: clientLabel(by), note });
     } else if (requestId.startsWith('plan:')) {
@@ -1060,7 +1072,7 @@ class Delegation {
     }, call(({ conversation_id, wait_seconds }) => this.status({ taskId: conversation_id, waitSeconds: wait_seconds })));
     server.registerTool('decide', {
       title: tr('批准或拒绝'),
-      description: tr('对 pending 里需要批准的一步操作（或方案、做完后的清理）做决定：decision 为 allow 或 deny。批准只对这一条具体命令有效；拒绝后 Opsyn 会换办法或说明情况。reason 会记在对话里。'),
+      description: tr('对 pending 里需要批准的一步操作（或方案、做完后的清理、改用兼容的模型地址）做决定：decision 为 allow 或 deny。批准只对这一条具体命令有效；拒绝后 Opsyn 会换办法或说明情况。reason 会记在对话里。'),
       inputSchema: { conversation_id: id, request_id: z.string().describe('pending.request_id'), decision: z.enum(['allow', 'deny']), reason: z.string().optional().describe(tr('为什么批准或拒绝')) },
     }, call(({ conversation_id, request_id, decision, reason }) => this.approve({ taskId: conversation_id, requestId: request_id, allow: decision === 'allow', reason }, client())));
     server.registerTool('conversation_report', {
