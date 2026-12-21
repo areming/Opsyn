@@ -71,7 +71,7 @@ function modelStep(ctx, panel, homePage) {
         ...(usable ? [{ label: t('使用 {0}', active.name), hint: t('已配置的模型，{0}', active.model), run: done }] : []),
         {
           label: usable ? t('添加其他模型…') : t('添加模型…'),
-          hint: t('兼容 OpenAI 的接口均可，例如 DeepSeek、通义千问，或在这台机器上运行的 Ollama'),
+          hint: t('支持工具调用的模型均可：OpenAI 兼容、Anthropic 或 Responses 格式'),
           run: async () => {
             const channel = await panel.ask(() => model.add(ctx));
             if (!channel) return;

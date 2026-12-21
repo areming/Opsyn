@@ -1,37 +1,29 @@
-# Opsyn 4.0.0
+# Opsyn 4.0.1
 
 **你和你的智能体的运维协作者。** SSH 终端、文件，加一个守规矩的服务器助手：你说要做什么，它在服务器上查清楚、动手、验证；有不同意见会先说，危险操作先问你，密钥只留在本机。介绍页：https://opsyn.online
 
-*A round of work on the assistant itself: it keeps a progress list for multi-step work, must look at every server it changed before reporting done, judges scripts by what they contain, and can speak Anthropic's and OpenAI's own protocols.*
+*The Linux terminal edition catches up with 4.0.0's wording: model setup names the Anthropic and Responses formats, and help says what the program holds.*
 
-## 新增
+4.0.0 的内核改动（进度清单、完成前要看结果、脚本按内容判断、原生协议等）在 Linux 终端版里已经生效；这一版补上终端版自己的界面文字。桌面版（Windows、macOS）与 4.0.0 相同。
 
-- **进度清单**：多步骤的工作，助手会列出步骤，边做边更新；助手页和终端里都能看到。还有步骤没做完时，它不会报告完成。通过 MCP 接入的智能体在对话状态里也能看到。
-- **查看同时进行**：连续的查看（读文件、查状态、只读命令）同时执行，排查更快。
-- **工作时插话**：助手工作时你发言，它已经计划好的改动不再执行，查看照常完成，然后结合你的话继续。助手也知道自己已经工作了多久、你上次发言是什么时候。
-- **原生协议**：模型接口地址以 `/messages` 结尾时按 Anthropic 格式请求，以 `/responses` 结尾时按 OpenAI Responses 格式请求，模型在两次工具调用之间的思考得以延续，缓存也更好（需要服务原样转发这两种格式）。其他地址照旧按 OpenAI 兼容格式请求。
-- **更多模型能连续调用工具**：Gemini 的思考签名、OpenRouter 的推理记录等服务商附带的字段，现在原样保存、原样回传，第二轮不再被拒。
+## Linux 终端版
 
-**请注意**：已保存的地址以 `/messages` 结尾的通道，升级后改为按 Anthropic 格式请求。如果这个服务只提供 OpenAI 兼容格式，请在 设置 → 模型 里把地址改成以 `/v1` 结尾。
+- **配置模型**：第一次设置和 `#/model` 里说明可以用 OpenAI 兼容、Anthropic 或 OpenAI Responses 格式的接口；接口地址以 `/messages` 或 `/responses` 结尾时按原生格式请求。
+- **帮助**：`#/help` 新增"规矩由程序守住"：风险由程序判定，脚本按内容判断；改过的主机改完要再看一次，进度清单没做完不能报告完成。
 
-## 更稳妥
+升级终端版：
 
-- **完成前要看结果**：改过的每一台服务器，改完之后都要再看一次，才能报告完成。
-- **脚本按内容判断**：命令要运行的脚本文件，会先读出内容，按里面的操作判断风险，包括服务器上原有的脚本。看不清内容的执行（解码后执行、eval、交给解释器的管道）一律先请你确认。确认卡片里能看到脚本内容，批准只对这一版内容有效。
-- **迟到的批准先核实**：请求超过 10 分钟才批准，或者等待期间别的对话改过这台主机，助手会先查看现场，确认仍然合适再执行。
-- **助手的工作规则重新整理**：重复的规则合并，程序已经保证的规则只简短说明，多余的删去。同一步反复失败时，提示里会建议换一个更强的模型再继续。
-
-## 修复
-
-- 连接 HTTPS 模型接口时网络中途断开，原先被说成"服务没有配置证书"且不再重试；现在按网络中断处理，自动重试。
+```sh
+curl -fsSL https://opsyn.online/install.sh | sh
+```
 
 macOS 3.6.2 及以上可以在 设置 → 关于 里直接更新到本版；3.6.1 及更早版本需手动下载一次。
 
 ## 下载
 
-- Windows：`Opsyn-Setup-4.0.0-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
-- macOS（Apple 芯片）：`Opsyn-4.0.0-arm64.dmg`
-- macOS（Intel）：`Opsyn-4.0.0-x64.dmg`
+- Windows：`Opsyn-Setup-4.0.1-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
+- macOS（Apple 芯片）：`Opsyn-4.0.1-arm64.dmg`
+- macOS（Intel）：`Opsyn-4.0.1-x64.dmg`
 - Linux 终端版：`opsyn-linux-x64.gz`，安装或更新：
 
 ```sh

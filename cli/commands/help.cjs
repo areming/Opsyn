@@ -23,12 +23,20 @@ function lines() {
     ['Ctrl+Z', t('在助手的对话里：放到后台继续执行，可以同时进行多个对话')],
   ];
   const width2 = Math.max(...working.map(([key]) => cells(key))) + 3;
+  // What the program holds, whichever model (the desktop's Settings → Security notes says the same).
+  const rules = [
+    [t('风险'), t('由程序判定，不靠模型自觉：脚本按内容判断，看不清的执行先请你确认')],
+    [t('完成'), t('改过的主机改完要再看一次；进度清单没做完也不能报告完成')],
+  ];
   return [
     section(t('用法')),
     ...keys.map(([key, text]) => entry(pad(key, width), text)),
     [],
     section(t('助手工作时')),
     ...working.map(([key, text]) => entry(pad(key, width2), text)),
+    [],
+    section(t('规矩由程序守住')),
+    ...rules.map(([key, text]) => entry(pad(key, width2), text)),
     [],
     section(t('命令')),
     ...require('./index.cjs').COMMANDS.map(c => entry(pad('/' + c.name, 10), c.title() + ' · ' + c.hint())),

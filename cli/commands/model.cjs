@@ -6,7 +6,7 @@ const { input, sgr } = require('../prompt.cjs');
 
 // The four questions of a new channel (also the first-run setup). Returns the saved channel, or null.
 async function add(ctx) {
-  const baseUrl = await input(ctx.keys, { label: t('API 地址'), hint: t('兼容 OpenAI 的接口地址，例如 https://api.deepseek.com/v1') });
+  const baseUrl = await input(ctx.keys, { label: t('API 地址'), hint: t('例如 https://api.deepseek.com/v1（以 /messages、/responses 结尾按原生格式）') });
   if (!baseUrl) return null;
   const model = await input(ctx.keys, { label: t('模型'), hint: t('模型名称，例如 deepseek-chat') });
   if (!model) return null;
@@ -106,7 +106,7 @@ module.exports = {
             view: () => channelView(ctx, panel, c.id),
           })),
           {
-            label: t('添加通道…'), hint: t('兼容 OpenAI 的接口均可，例如 DeepSeek、通义千问，或在这台机器上运行的 Ollama'),
+            label: t('添加通道…'), hint: t('支持工具调用的模型均可：OpenAI 兼容、Anthropic 或 Responses 格式'),
             run: async () => {
               const channel = await panel.ask(() => add(ctx));
               if (!channel) return;
