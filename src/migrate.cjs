@@ -12,32 +12,31 @@
 // - Known host fingerprints are merged; an existing entry wins.
 // - Model settings move from <root>/assistant/settings.json to <root>/agent/settings.json.
 // - 1.x task history is not converted (different format); it stays on disk untouched.
+// - Everything is read before anything is written. A file that is there but cannot be read (locked by
+//   another program) puts the whole migration off to the next launch: taken for empty, it would replace
+//   the host list, or its space would be left out for good. A damaged space is left out, still on disk.
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const atomicFile = require('./atomic-file.cjs');
+const jsonFile = require('./json-file.cjs');
 
 const MARKER = 'migration-2.json';
 const ID = /^[a-f0-9-]{36}$/;
 
-function readJson(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+// null: not there, or damaged. Throws when it cannot be read.
+function readJson(file, read) {
+  const text = jsonFile.readText(file, read);
+  try { return text === null ? null : JSON.parse(text); } catch { return null; }
 }
 
 function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(temporary, JSON.stringify(data, null, 2), { mode: 0o600 });
-    atomicFile.renameSync(temporary, file);
-  } finally {
-    if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
-  }
+  jsonFile.writeJson(file, data, { indent: 2 });
 }
 
 const subdirectories = directory => {
   try { return fs.readdirSync(directory, { withFileTypes: true }).filter(d => d.isDirectory() && ID.test(d.name)).map(d => d.name); }
-  catch { return []; }
+  catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return []; throw error; }
 };
 
 // Every non-default space on disk, with a readable group name.
@@ -59,19 +58,30 @@ function findSpaces(root, workspaces) {
   return spaces;
 }
 
-function migrate(root) {
+function migrate(root, options) {
+  try { return run(root, options); }
+  catch (error) { if (error.unread) return null; throw error; }   // no marker: tried again at the next launch
+}
+
+function run(root, options) {
+  const reading = action => { try { return action(); } catch (error) { throw Object.assign(error, { unread: true }); } };
+  const read = file => reading(() => readJson(file, options));
   const marker = path.join(root, MARKER);
   if (fs.existsSync(marker)) return null;   // already migrated on an earlier launch
   const report = { version: 2, at: new Date().toISOString(), hosts: 0, duplicates: 0, knownHosts: 0, settings: false, spaces: 0 };
 
   const hostFile = path.join(root, 'hosts.json');
-  const data = readJson(hostFile) || { version: 1, hosts: [], knownHosts: {} };
+  const current = read(hostFile);
+  if (!current && fs.existsSync(hostFile)) return null;   // damaged: left as it is, the app says so when it opens it
+  const data = current || { version: 1, hosts: [], knownHosts: {} };
   data.hosts ||= [];
   data.knownHosts ||= {};
-  const workspaces = readJson(path.join(root, 'workspaces.json'));
+  const workspaces = read(path.join(root, 'workspaces.json'));
+  const spaces = reading(() => findSpaces(root, workspaces)).map(space => ({ ...space, source: read(path.join(space.directory, 'hosts.json')) }));
+  const oldSettings = read(path.join(root, 'assistant', 'settings.json'));
 
-  for (const space of findSpaces(root, workspaces)) {
-    const source = readJson(path.join(space.directory, 'hosts.json'));
+  for (const space of spaces) {
+    const { source } = space;
     if (!source) continue;
     report.spaces++;
     const hosts = source.hosts || [];
@@ -104,7 +114,6 @@ function migrate(root) {
   }
   if (report.hosts || report.knownHosts) writeJson(hostFile, data);
 
-  const oldSettings = readJson(path.join(root, 'assistant', 'settings.json'));
   const newSettings = path.join(root, 'agent', 'settings.json');
   if (oldSettings?.baseUrl && !fs.existsSync(newSettings)) {
     const { baseUrl, model, encryptedKey } = oldSettings;

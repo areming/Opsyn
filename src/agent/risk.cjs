@@ -33,6 +33,23 @@ function changesFirewall(command) {
   return false;
 }
 
+const LOGIN_FILES = /sshd_config|authorized_keys|\/etc\/sudoers|\/etc\/shadow|\/etc\/passwd|\/etc\/fstab/;
+const SED_LOGIN_FILES = new RegExp('\\bsed\\s+(?:-\\S+\\s+)*-i[^;&|]*(?:' + LOGIN_FILES.source + ')');
+// One of those files named after something that writes, before the next ; & or |. Each stretch is read
+// once: as one pattern this took seconds on a long row of ">".
+function writesLoginFiles(command) {
+  const writer = />>?|\b(?:tee|cp|mv|rm|ln|install|truncate|chmod|chown)\b/g;
+  let read = 0;
+  for (let m; (m = writer.exec(command));) {
+    if (writer.lastIndex <= read) continue;   // in a stretch already read
+    const rest = command.slice(writer.lastIndex), end = rest.search(/[;&|]/);
+    const stretch = end < 0 ? rest : rest.slice(0, end);
+    if (LOGIN_FILES.test(stretch)) return true;
+    read = writer.lastIndex + stretch.length;
+  }
+  return SED_LOGIN_FILES.test(command);
+}
+
 const COMMAND_RULES = [
   [/\brm\s+(?:-[a-zA-Z]*[rRf]|--recursive|--force)/, N_('删除文件或目录')],
   [/\b(?:shred|wipefs|mkfs(?:\.\w+)?|fdisk|sfdisk|parted|lvremove|vgremove|pvremove)\b/, N_('改动磁盘或文件系统')],
@@ -49,7 +66,7 @@ const COMMAND_RULES = [
   [{ test: changesFirewall }, N_('改动防火墙')],
   [/(?:^|[;&|(]\s*|\bsudo\s+(?:-\S+\s+)*)(?:useradd|userdel|usermod|groupdel|passwd|chpasswd|visudo)\b/, N_('改动系统账户或权限')],
   // Writing (not reading) login, permission or mount configuration.
-  [/(?:>>?|\btee\b|\bsed\s+(?:-\S+\s+)*-i|\b(?:cp|mv|rm|ln|install|truncate|chmod|chown)\b)[^;&|]*(?:sshd_config|authorized_keys|\/etc\/sudoers|\/etc\/shadow|\/etc\/passwd|\/etc\/fstab)/, N_('改动登录、权限或挂载配置')],
+  [{ test: writesLoginFiles }, N_('改动登录、权限或挂载配置')],
   [/\b(?:apt|apt-get|yum|dnf|zypper|apk|pacman|snap)\s+(?:[\w-]+\s+)*(?:remove|purge|autoremove|erase|del|-R\w*)\b/, N_('卸载软件')],
   [/\b(?:chmod|chown|chgrp)\s+(?:-\w*R|--recursive)/, N_('批量改动权限或属主')],
   [/\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/, N_('下载脚本并直接执行')],

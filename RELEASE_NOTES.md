@@ -1,23 +1,31 @@
-# Opsyn 4.0.1
+# Opsyn 4.0.2
 
 **你和你的智能体的运维协作者。** SSH 终端、文件，加一个守规矩的服务器助手：你说要做什么，它在服务器上查清楚、动手、验证；有不同意见会先说，危险操作先问你，密钥只留在本机。介绍页：https://opsyn.online
 
-*A model address that doesn't offer its native format now finds the same service's OpenAI-compatible address, tests it, and asks before switching; the Linux terminal edition catches up with 4.0.0's wording.*
+*A maintenance release: safer undo and backups, stricter risk checks, wider redaction, and no more endless waiting when a model's error answer is cut off.*
 
-## 新增
+## 修复
 
-- **地址的格式不受支持时，问你要不要改用兼容地址**：模型通道的地址以 `/messages` 或 `/responses` 结尾、而服务其实不提供这种格式时（例如中转站没有开放，或地址填错了一段），Opsyn 会用同一个密钥找到这个服务的 OpenAI 兼容地址，按助手的用法实际测一遍（普通请求和工具调用），测通了才给你选择：
-  - 在设置 → 模型里测试通道时，弹框说明原因和测通的地址，选"改用这个地址"后通道地址随之更改，密钥不变。
-  - 对话进行中遇到时，思考里会显示正在检查兼容格式，然后对话停下，出一张卡片："改用兼容地址继续"或"先停在这里"。由 Claude Code 等智能体通过 MCP 发起的对话，发起的智能体也可以用 `decide` 决定。
-  - 不会不经同意就换；密钥只会发给同一服务的地址。国内几家把 Anthropic 格式放在单独路径上的服务（DeepSeek、月之暗面、MiniMax、智谱、阿里云百炼）按各自的兼容地址查找，其余按同一个根查找。找不到可用的兼容地址时如实说明。
+- **撤销传输**：只删除确实由这次传输放上去的文件。此前传输因目标位置出现了别人的文件而停止时，撤销可能把那个文件一起删掉。
+- **文件备份**：备份按原始字节保存，GBK 等非 UTF-8 文件也能原样恢复；助手读到这类文件时会得到提醒，不会用无法还原的内容覆盖它。
+- **修改文件**：替换后保留原来的属主和权限，登录账号无权保留时会说明；替换过程中连接断开，记为"结果未知"，先核实再继续。
+- **批准后的写入**：批准助手修改已有文件后，这一步现在会真正执行；文件在等待期间有变化时不会写入，并如实告诉助手。
+- **模型请求**：服务返回错误且连接中途断开时，对话不再一直等待；连接测试和读取模型列表同样修复。
+- **本机设置和记录**：设置、传输记录等文件暂时读不出来时，不再被空内容覆盖；损坏的文件会另存一份。从 1.x 版本升级时遇到这种情况，会推迟到下次启动再迁移，不会丢失主机。
+- **下载校验**：一次下载大量文件时，不再因同时打开的文件过多而失败。
 
-## Linux 终端版
+## 安全
 
-- 上面的选择在终端里同样出现：对话停下时给出选择菜单，`#/model` 测试通道时也会问。
-- **配置模型**：第一次设置和 `#/model` 里说明可以用 OpenAI 兼容、Anthropic 或 OpenAI Responses 格式的接口；接口地址以 `/messages` 或 `/responses` 结尾时按原生格式请求。
-- **帮助**：`#/help` 新增"规矩由程序守住"：风险由程序判定，脚本按内容判断；改过的主机改完要再看一次，进度清单没做完不能报告完成。
+- **风险判定**：选项换了位置或写在其他命令里的危险操作，现在同样需要确认，例如 `docker compose -f … down`、`rm 目录 -rf`、`git -C … reset --hard`，以及 `xargs`、`find -exec`、`docker exec` 里的删除。在同一条命令里先写入脚本再运行，一律需要确认。
+- **只读判定**：`sed`、`ip`、`curl`、`tar` 等命令带有写入或执行参数时，按改动处理。
+- **隐藏凭据**：发给模型和写入记录之前，新增隐藏 JSON 里的密码、数据库连接串、`DB_PASS` / `JWT_SECRET` 等环境变量、Basic 认证、Redis 和 PHP 配置里的密码。
+- 更新了一个有安全公告的依赖（cross-spawn）。
 
-升级终端版：
+## 改进
+
+- 助手用 `python3 - <<'EOF'` 这类写法做只读查询时，不再被误认为在运行脚本而要求确认。
+
+Linux 终端版包含同样的修复。升级终端版：
 
 ```sh
 curl -fsSL https://opsyn.online/install.sh | sh
@@ -27,9 +35,9 @@ macOS 3.6.2 及以上可以在 设置 → 关于 里直接更新到本版；3.6.
 
 ## 下载
 
-- Windows：`Opsyn-Setup-4.0.1-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
-- macOS（Apple 芯片）：`Opsyn-4.0.1-arm64.dmg`
-- macOS（Intel）：`Opsyn-4.0.1-x64.dmg`
+- Windows：`Opsyn-Setup-4.0.2-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
+- macOS（Apple 芯片）：`Opsyn-4.0.2-arm64.dmg`
+- macOS（Intel）：`Opsyn-4.0.2-x64.dmg`
 - Linux 终端版：`opsyn-linux-x64.gz`，安装或更新：
 
 ```sh

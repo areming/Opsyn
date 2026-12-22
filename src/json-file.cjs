@@ -12,19 +12,25 @@ const DELAYS = [20, 50, 100, 200, 400];
 const unreadable = new Set();
 const pause = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
-function readJson(file, fallback, { read = fs.readFileSync, wait = pause } = {}) {
-  unreadable.delete(file);
-  let text;
+// The file's text, or null when it is not there. Throws when it stays unreadable.
+function readText(file, { read = fs.readFileSync, wait = pause } = {}) {
   for (let attempt = 0; ; attempt++) {
-    try { text = read(file, 'utf8'); break; }
+    try { return read(file, 'utf8').replace(/^\uFEFF/, ''); }
     catch (error) {
-      if (error.code === 'ENOENT') return fallback;
-      if (atomicFile.TRANSIENT.has(error.code) && attempt < DELAYS.length) { wait(DELAYS[attempt]); continue; }
-      unreadable.add(file);
-      return fallback;
+      if (error.code === 'ENOENT') return null;
+      if (!atomicFile.TRANSIENT.has(error.code) || attempt >= DELAYS.length) throw error;
+      wait(DELAYS[attempt]);
     }
   }
-  try { return JSON.parse(text.replace(/^\uFEFF/, '')); }
+}
+
+function readJson(file, fallback, options) {
+  unreadable.delete(file);
+  let text;
+  try { text = readText(file, options); }
+  catch { unreadable.add(file); return fallback; }
+  if (text === null) return fallback;
+  try { return JSON.parse(text); }
   catch {
     try { atomicFile.renameSync(file, `${file}.damaged-${new Date().toISOString().replace(/[:.]/g, '-')}`); }
     catch { unreadable.add(file); }
@@ -43,4 +49,4 @@ function writeJson(file, data, { indent } = {}) {
   }
 }
 
-module.exports = { readJson, writeJson };
+module.exports = { readText, readJson, writeJson };
