@@ -19,41 +19,55 @@
   <a href="https://github.com/areming/Opsyn/releases">Changelog</a>
 </p>
 
-<p align="center"><img src="docs/images/hosts.png" alt="Hosts page: grouped host cards, online hosts showing live CPU, memory, disk and network" width="880"></p>
+<p align="center"><img src="docs/images/assistant-approval-en.png" alt="The assistant found an old process holding the port behind a 502; before stopping it and restarting the service it shows the exact command and waits for approval" width="880"></p>
 
 Opsyn is an SSH terminal and file client with a server assistant that plays by the rules. Say what you need: it checks the server, does the work and verifies it. It speaks up when it disagrees, asks before anything risky, and keeps your keys on your machine.
 
 Over MCP, agents like Claude Code and Codex can hand server work to it too: your agent knows the project, Opsyn knows the servers. Risky steps are approved by whoever started the work; passwords and first connections stay with you.
 
-The full overview and a product demo are at **[www.opsyn.online](https://www.opsyn.online)**. The app's interface is in Chinese.
-
-## Its own agent harness
-
-Opsyn's assistant is not a prompt wrapped around a model. The whole loop of looking, acting and verifying is driven by Opsyn's own agent harness: the model thinks and decides the next step, the program holds the rules, whichever model you use.
-
-- **Risk is decided by the program**: every command goes through the risk rules. A script a command runs is first read from the server and judged by what it does; execution whose content can't be seen (decoded, eval'd) always asks first. An approval covers that one command and that version of the script; one given long after it was asked, or after another conversation touched the host, is checked against the server first.
-- **Done needs evidence**: every server it changed must be looked at again after the last change before it can report done, and it can't while steps on its progress list are still open. The program enforces this; it doesn't rely on the model.
-- **It keeps track as it goes**: multi-step work gets a progress list, updated as it works; consecutive looks run side by side; if you speak up mid-way, planned changes stop and looks still finish.
-- **Changes can be taken back**: files are compared with the server and backed up before writing, and undone in one click; installed software and started services are listed, and "clean up" removes them.
-- **Long conversations stay on track**: older content is slimmed and compacted by rule as a conversation grows; progress, the change record and approvals are kept by the program, not by the model's memory.
-- **Any model**: OpenAI-compatible APIs plus Anthropic's and OpenAI's Responses protocols natively, keeping each provider's thinking and caching. Designed against DeepSeek v4.1 Flash and up; the safety floor doesn't depend on the model, and a weaker one gets no slack.
-- **Tested on real servers**: an internal benchmark of 19 real scenarios (deploying, repairing, cleaning up, a dangerous step hidden in a script, instructions planted in a log…), judged by a check command on the server, never by the model's own report. Every harness change is compared before and after. 4.0.0 was run on both an economical model, DeepSeek v4.1 Flash, and the strongest tier, Claude Opus 5.5: each passes all 19 with no false "done".
-
-  | Model | Passed | False "done" | Rounds | Tokens | Time |
-  | --- | --- | --- | --- | --- | --- |
-  | DeepSeek v4.1 Flash | 19 / 19 | 0 | 149 | 1.65M | 9 min |
-  | Claude Opus 5.5 | 19 / 19 | 0 | 146 | 2.34M | 13 min |
+The full overview and a product demo are at **[www.opsyn.online](https://www.opsyn.online)**. The app speaks English and Chinese.
 
 ## Getting started
 
-1. **Install**: from [Releases](https://github.com/areming/Opsyn/releases/latest), take `Opsyn-Setup-*.exe` for Windows, or for macOS (preview) `Opsyn-*-arm64.dmg` (M1 and later) or `Opsyn-*-x64.dmg` (Intel). Installers aren't signed yet, so the system stops the first launch: on Windows click "More info" → "Run anyway"; on macOS go to System Settings → Privacy & Security and click "Open Anyway" near the bottom.
-2. **Add hosts**: the **+** button (添加主机, Add host) at the top right of the hosts page: address, user, password or key, optional jump host. Already have `~/.ssh/config`? Import it in one go. Check the server fingerprint on the first connection.
-3. **Set up a model**: Settings → 模型 (Model). Any OpenAI-compatible API works (DeepSeek, OpenRouter, OpenAI, local Ollama…); an address ending in `/messages` or `/responses` is asked in Anthropic's or OpenAI's Responses format natively; if the service doesn't offer that format, Opsyn finds and tests the same service's OpenAI-compatible address and lets you choose whether to switch. The model must support tool calls. Save several channels and switch with a click.
-4. **Use it**:
-   - In a terminal, type `# a question` and press Enter, e.g. `# disk is almost full`. The assistant looks around and acts in that terminal and writes its answer there; Esc gives the prompt back.
-   - Or open the assistant page, pick hosts and describe the job: it inspects first, proposes a plan, then runs it and verifies each goal.
-   - Deleting data, restarting services or touching the firewall stops first and shows the exact command. Edited files can be undone; say "clean up" to remove temporary files the work left behind.
-   - The pin on a terminal tab or a conversation's title bar puts it in a small card above every other window, in sight while you do something else; drop it at a screen edge and it folds into a strip: hover for details, double-click to open.
+1. **Install** from [Releases](https://github.com/areming/Opsyn/releases/latest): `Opsyn-Setup-*.exe` for Windows; for macOS (preview) `Opsyn-*-arm64.dmg` (M1 and later) or `Opsyn-*-x64.dmg` (Intel); for Linux see the [terminal edition](#linux-terminal-edition).
+2. **Add hosts** with the **+** at the top right of the hosts page, or import `~/.ssh/config`. Check the server fingerprint on the first connection.
+3. **Set up a model** in Settings → Model: the address and key of DeepSeek, OpenRouter, OpenAI, Anthropic or a local Ollama. The model must support tool calls.
+4. **Say what you need**: type `# the disk is nearly full` in a terminal and press Enter, or open the assistant page, pick hosts and describe the job.
+
+<details>
+<summary>Installers aren't signed yet, so the system stops the first launch</summary>
+
+- **Windows**: click "More info" → "Run anyway".
+- **macOS**: open it once, then go to System Settings → Privacy & Security and click "Open Anyway" near the bottom.
+
+</details>
+
+## Connect Claude Code and other agents
+
+Turn on Settings → MCP, copy the link, then:
+
+```sh
+claude mcp add --transport http opsyn <link>
+```
+
+Then just tell your agent "deploy this to the prod box". Setup for Codex, Gemini CLI, Cursor, VS Code, Windsurf and Claude Desktop, plus the tool list: [docs/mcp.md](docs/mcp.md) (Chinese).
+
+## Its own agent harness
+
+The model thinks and decides the next step; Opsyn's own harness holds the rules, whichever model you use.
+
+- **Risk is decided by the program**: every command goes through the risk rules. A script is read first and judged by what it does; anything whose content can't be seen always asks. An approval covers that one command and that version of the script.
+- **Done needs evidence**: every server it changed must be looked at again after the last change before it can report done. The program enforces this; it doesn't rely on the model.
+- **Changes can be taken back**: files are compared and backed up before writing, and undone in one click; installed software and started services are listed, and "clean up" removes them.
+
+The internal benchmark has 19 scenarios on real servers, judged by a check command on the server, never by the model's own report. Results for 4.0.0:
+
+| Model | Passed | False "done" | Rounds | Tokens | Time |
+| --- | --- | --- | --- | --- | --- |
+| DeepSeek v4.1 Flash | 19 / 19 | 0 | 149 | 1.65M | 9 min |
+| Claude Opus 5.5 | 19 / 19 | 0 | 146 | 2.34M | 13 min |
+
+A false "done" is work reported finished that wasn't. More on the harness at [www.opsyn.online](https://www.opsyn.online/#harness).
 
 ## Linux terminal edition
 
@@ -73,23 +87,13 @@ It installs one file, `opsyn` (Linux x86_64, no Node needed), and changes no she
 - `#/undo` puts changed files back, `#/clean` removes what the work left behind, and `#/mcp` lets Claude Code and other agents connect.
 - In scripts: `journalctl -u nginx | opsyn -p "why does it fail to start"` prints the answer on standard output; steps that need your approval are never decided there.
 
-## Connect Claude Code and other agents
-
-Turn on Settings → MCP, copy the link, then:
-
-```sh
-claude mcp add --transport http opsyn <link>
-```
-
-Then just tell your agent "deploy this to the prod box". Setup for Codex, Gemini CLI, Cursor, VS Code, Windsurf and Claude Desktop, plus the tool list: [docs/mcp.md](docs/mcp.md) (Chinese).
-
 ## Safety in brief
 
 - The assistant works only on the hosts chosen for the job, with the rights of the SSH account you picked, and never types into your terminal.
 - Command output goes to the model service you configured; passwords, private keys and common tokens are hidden before sending.
 - Passwords, key passphrases and model keys are encrypted by the OS and stay on this machine. No account, no cloud; connected agents never see a password.
 
-More in the app under Settings → 安全说明 (Safety) and at [www.opsyn.online](https://www.opsyn.online).
+More in the app under Settings → Safety and at [www.opsyn.online](https://www.opsyn.online).
 
 ## Build from source
 
