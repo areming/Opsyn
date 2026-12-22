@@ -862,7 +862,7 @@ div.setting { cursor: default; }
 .route-target { color: var(--text); font-weight: var(--fw-strong); }
 
 /* ---- assistant 2.2: sessions on the left, one conversation column -------------------- */
-.assistant-page { display: grid; grid-template-columns: 236px minmax(0, 1fr); flex-direction: initial; padding: 0; gap: 0; }
+.assistant-page { display: grid; grid-template-columns: min(var(--sessions-width, 272px), 45%) minmax(0, 1fr); flex-direction: initial; padding: 0; gap: 0; }
 .assistant-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; padding: var(--sp-3) var(--sp-4) var(--sp-4); gap: var(--sp-3); }
 .assistant-main > .assistant { flex: 1; min-height: 0; }
 .assistant-main > .compose { margin-top: var(--sp-8); }
@@ -872,15 +872,23 @@ div.setting { cursor: default; }
 .assistant .composer { width: min(100%, 820px); margin: 0 auto; }
 .compose-hint { margin: calc(var(--sp-2) * -1) 0 0; color: var(--muted); font-size: var(--fs-sm); text-align: center; }
 
-.sessions { display: flex; flex-direction: column; min-height: 0; border-right: var(--border) solid var(--line); background: var(--panel); }
+.sessions { container: sessions / inline-size; position: relative; display: flex; flex-direction: column; min-height: 0; border-right: var(--border) solid var(--line); background: var(--panel); }
 .sessions-head { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-3) var(--sp-2) var(--sp-4); }
 .sessions-title { flex: 1; font-weight: var(--fw-strong); }
 /* Positioned: each row's hidden status label (absolute) scrolls with the list. Without it the label of
    a row far down a long list belongs to .content and stretches the whole page below the window. */
 .sessions-list { position: relative; flex: 1; min-height: 0; overflow: auto; padding: 0 var(--sp-2) var(--sp-3); }
 .sessions-group + .sessions-group { margin-top: var(--sp-3); }
-.sessions-group-title { display: flex; align-items: center; gap: var(--sp-1); margin: 0; padding: var(--sp-1) var(--sp-2); color: var(--muted); font-size: var(--fs-xs); }
-.sessions-group-title .icon { width: 12px; height: 12px; flex: none; }
+.sessions-group-title {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 28px; margin: 0; padding: var(--sp-1) var(--sp-2);
+  border: 0; border-radius: var(--r-sm); background: transparent; font: inherit; font-size: var(--fs-xs); font-weight: var(--fw-strong); text-align: left; cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.sessions-group-title:hover { background: var(--hover); color: var(--text); }
+.sessions-group-title:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.sessions-group-title .icon { width: 12px; height: 12px; flex: none; transition: transform var(--dur-fast) var(--ease-out); }
+.sessions-group-title[aria-expanded="false"] .icon { transform: rotate(-90deg); }
+.sessions-group-title .count { margin-left: auto; font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .sessions-empty { margin: var(--sp-4) var(--sp-2); color: var(--muted); font-size: var(--fs-sm); }
 .sessions-archive {
   display: flex; align-items: center; gap: var(--sp-2); margin: 0 var(--sp-2) var(--sp-2); min-height: 32px; padding: var(--sp-1) var(--sp-2);
@@ -890,19 +898,46 @@ div.setting { cursor: default; }
 .sessions-archive > span:nth-child(2) { flex: 1; }
 .sessions-archive:hover { color: var(--text); background: var(--hover); }
 .sessions-archive:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+/* Two lines: the title, then who gave the work, what it has used and when. The tile on the left says
+   who at a glance, so the list can be read down its edge. */
 .session {
-  display: flex; align-items: center; gap: var(--sp-2); width: 100%; min-height: 34px; padding: var(--sp-1) var(--sp-2);
+  display: flex; align-items: flex-start; gap: var(--sp-2); width: 100%; padding: var(--sp-2);
   border: 0; border-radius: var(--r-sm); background: transparent; color: var(--text); font: inherit; font-size: var(--fs-sm); text-align: left; cursor: pointer;
   transition: background-color var(--dur-fast) var(--ease-out);
 }
 .session:hover { background: var(--hover); }
 .session[aria-current="true"] { background: var(--surface-raised); box-shadow: var(--edge-highlight); }
 .session:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.session-by { position: relative; display: grid; place-items: center; flex: none; width: 28px; height: 28px; border: var(--border) solid var(--line); border-radius: var(--r-sm); background: var(--surface-inset); color: var(--muted); }
+.session[aria-current="true"] .session-by { color: var(--accent-text); }
+.session-body { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.session-line { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; }
 .session-title { flex: 1; min-width: 0; }
+.session[aria-current="true"] .session-title { color: var(--text-strong); font-weight: var(--fw-strong); }
+.session-state { flex: none; color: var(--warning); font-size: var(--fs-xs); }
+.session-state[data-tone="running"], .session-state[data-tone="accent"] { color: var(--accent-text); }
+.session-state[data-tone="danger"] { color: var(--muted); }
+.session-meta, .session-hosts { color: var(--hint); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.session:hover :is(.session-meta, .session-hosts, .session-time) { color: var(--muted); }
+.session-who { min-width: 0; color: var(--muted); }
+.session-use { flex: none; }
+.session-unit, .session-model { display: none; }
+.session-meta .session-time { margin-left: auto; color: inherit; }
+/* Wider, there is room for the unit and the model; at its narrowest the time goes. */
+@container sessions (min-width: 320px) { .session-unit { display: inline; } }
+@container sessions (min-width: 380px) { .session-model { display: block; min-width: 0; } }
+@container sessions (max-width: 240px) { .session-meta .session-time { display: none; } }
+.sessions-resize { position: absolute; top: 0; right: -4px; bottom: 0; z-index: 1; width: 8px; cursor: col-resize; touch-action: none; }
+.sessions-resize::after { content: ''; position: absolute; top: 0; bottom: 0; left: 3px; width: 2px; background: var(--accent); opacity: 0; transition: opacity var(--dur-fast) var(--ease-out); }
+.sessions-resize:hover::after, .sessions-resize:focus-visible::after, .sessions-resize[data-active]::after { opacity: 1; }
+.sessions-resize:focus-visible { outline: none; }   /* the line above is its focus mark */
+.list-opener { position: relative; }
+.list-opener .session-dot { position: absolute; top: 4px; right: 4px; }
 .session-time { flex: none; color: var(--muted); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
 /* Only what is running (breathing) and what failed (grey) are marked, so a running one is easy to find
-   in a long list; the slot stays so titles line up. The status is still read out (hidden label). */
+   in a long list. On the tile's corner; the status is still read out (hidden label). */
 .session-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: transparent; }
+.session-by .session-dot { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; }
 .session-dot[data-tone="danger"] { background: var(--muted); }
 .session-dot[data-tone="running"] { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); animation: pulse 1.6s var(--ease-out) infinite; }
 

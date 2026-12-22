@@ -90,6 +90,7 @@ const SHAPES = {
   columns:
     '<rect x="4" y="5" width="16" height="14" rx="2"/>' +
     '<path d="M12 5v14"/>',
+  sidebar: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
   // Terminal layouts: one pane, two side by side, four in a grid ('columns' is the two).
   'layout-single': '<rect x="4" y="5" width="16" height="14" rx="2"/>',
   'layout-quad':
@@ -122,6 +123,9 @@ const SHAPES = {
   key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l8.5-8.5M16 7l3 3M14 9l2 2"/>',
   lock: '<rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
   shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/>',
+  agent:
+    '<rect x="4" y="8" width="16" height="11" rx="3"/>' +
+    '<path d="M12 4.5V8M9 13.5h.01M15 13.5h.01M2 12.5v2M22 12.5v2"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
   eye:
     '<path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7S2.5 12 2.5 12z"/>' +

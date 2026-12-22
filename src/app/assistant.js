@@ -1,11 +1,12 @@
 // Assistant (2.2): one conversation per session, sessions listed on the left by host.
 // Commands sit in the conversation as expandable rows. Only decisions are cards — plan,
 // question, approval (risk gate), recovery, result. Everything else is one line.
-import { tr, LOCALE } from './i18n.mjs';
+import { tr, LANG, LOCALE } from './i18n.mjs';
 import { api, html, raw, ico, render, $, on, dialog, confirm, toast, fail, menu, contextMenu, duration, when, escape, sectionRows, bytes, copied, selectable, uid } from './ui.js';
 import { LONG_WAIT, visible } from './term-text.mjs';
 import { groupHosts } from './host-order.mjs';
 import { openPin } from './pin.js';
+import { keyLabel, mod } from './keys.mjs';
 import { quickTasks, moveQuickTask, DEFAULT_QUICK_TASKS, QUICK_TASK_ICONS, QUICK_TASK_LIMITS } from './quick-tasks.mjs';
 
 const STATUS = {
@@ -182,7 +183,8 @@ export function createAssistantPage(element, app) {
     else if (currentId && !task && !composing) main = html`<div class="files-state"><span class="spinner"></span></div>`;
     else if (composing || !task) main = composeView();
     else main = taskView();
-    const ready = state.settings.baseUrl && state.settings.model && !state.settings.keyBroken;
+    const ready = state.settings.baseUrl && state.settings.model && !state.settings.keyBroken && !listPref('sessionsHidden');
+    root.style.setProperty('--sessions-width', listWidth() + 'px');
     render(root, html`${ready ? sidebar() : ''}<section class="assistant-main" aria-label="${tr('对话')}">${main}</section>`);
     root.dataset.sidebar = String(!!ready);
     // The newest in sight, except for someone who scrolled back to read: new steps do not pull them down.
@@ -207,6 +209,7 @@ export function createAssistantPage(element, app) {
     const label = shown?.origin?.kind === 'agent' && waiting ? tr('等 {0}', shown.origin.name) : ownLabel;
     return html`
       <div class="assistant-header">
+        ${listPref('sessionsHidden') ? listOpener() : ''}
         <h2 class="assistant-title truncate" data-tip="${shown?.prompt || ''}">${shown ? shown.title : tr('新对话')}</h2>
         ${shown ? html`<span class="badge ${tone ? 'badge-' + tone : ''}">${label}</span>` : ''}
         ${shown?.origin?.kind === 'agent' ? html`<span class="badge badge-outline" data-tip="${tr('{0} 发起的对话：提问、方案、不同意见和风险操作由它回应，你也可以随时接管', shown.origin.name)}">${tr('来自 {0}', shown.origin.name)}</span>` : ''}
@@ -247,9 +250,68 @@ export function createAssistantPage(element, app) {
     ];
     return html`
       <details class="usage-meter" data-key="usage">
-        <summary data-tip="${tr('这个对话的模型用量')}">${ico('activity', 'sm')}<span class="num">${tr('{0} 次 · {1}', count.format(calls), compact.format(tokens))}</span></summary>
+        <summary data-tip="${tr('这个对话的模型用量')}">${ico('activity', 'sm')}<span class="num">${tr('{0} 轮 · {1}', count.format(calls), compact.format(tokens))}</span></summary>
         <dl class="usage-panel">${rows.map(([k, v]) => html`<dt>${k}</dt><dd translate="no">${v}</dd>`)}</dl>
       </details>`;
+  }
+
+  // ---- the conversation list: how it is shown (kept in the preferences) ---------------------
+  const LIST = { min: 220, max: 420, usual: LANG === 'en' ? 300 : 272, hide: 160 };   // dragged below hide: put away
+  const listChanges = {};   // applied at once, saved behind
+  const listPref = name => listChanges[name] ?? store.get().preferences[name];
+  const listWidth = () => Math.min(LIST.max, Math.max(LIST.min, listPref('sessionsWidth') || LIST.usual));
+  function setList(patch) { Object.assign(listChanges, patch); draw(); app.setPreferences(patch); }
+  function toggleList(hidden = !listPref('sessionsHidden')) {
+    const at = document.activeElement, moves = !!at?.closest('.sessions, .list-opener');   // typing in the message box goes on
+    setList({ sessionsHidden: hidden });
+    if (moves) $(hidden ? '[data-action="list-show"]' : '[data-action="list-hide"]', root)?.focus();
+  }
+  // In the header while the list is put away. The dot: another conversation is working meanwhile.
+  function listOpener() {
+    const busy = state.tasks.some(t => t.status === 'running' && (composing || t.id !== currentId));
+    const label = busy ? tr('展开对话列表，有对话在执行') : tr('展开对话列表');
+    return html`
+      <button class="btn btn-icon btn-sm btn-ghost list-opener" type="button" data-action="list-show" aria-expanded="false" aria-label="${label}" data-tip="${label} · ${keyLabel('Ctrl B')}">${ico('sidebar', 'sm')}${busy ? html`<span class="session-dot" data-tone="running" aria-hidden="true"></span>` : ''}</button>
+      <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="new" aria-label="${tr('新对话')}" data-tip="${tr('新对话')}">${ico('plus', 'sm')}</button>`;
+  }
+
+  // Who gave the work: you here, you in a terminal, or another agent through MCP.
+  function sender(t) {
+    if (t.origin?.kind === 'agent') return { icon: 'agent', name: t.origin.name };
+    return t.origin === 'terminal' ? { icon: 'terminal', name: tr('你 · 终端') } : { icon: 'user', name: tr('你') };
+  }
+  // The word beside a title, only for what is under way, stuck on an answer, or failed.
+  function stateWord(t) {
+    if (t.status === 'running' || t.status === 'failed') return STATUS[t.status][0];
+    if (!['awaiting_approval', 'awaiting_input', 'plan_ready', 'needs_input'].includes(t.status)) return '';
+    return t.origin?.kind === 'agent' ? tr('等它回应') : STATUS[t.status][0];
+  }
+  const DAY = new Intl.DateTimeFormat(LOCALE, { month: 'numeric', day: 'numeric' }), CLOCK = new Intl.DateTimeFormat(LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false });
+  function shortWhen(value) {
+    const date = new Date(value), today = new Date();
+    if (!value || Number.isNaN(date.getTime())) return '';
+    return date.toDateString() === today.toDateString() ? CLOCK.format(date) : DAY.format(date);
+  }
+  function sessionRow(t, key) {
+    const by = sender(t), word = stateWord(t), tone = STATUS[t.status]?.[1] || '';
+    const calls = t.usage?.calls ?? t.rounds ?? 0, tokens = t.usage?.tokens || t.tokens || 0;
+    const model = Object.entries(t.usage?.models || {}).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+    const hosts = key === '*' ? t.hostIds.map(app.hostLabel).join('、') : '';
+    const tip = t.title + '\n' + [hosts, tr('{0} 发起', by.name), calls ? tr('{0} 轮', count.format(calls)) : '', tokens ? tr('{0} tokens', count.format(tokens)) : '', model, when(t.updatedAt)].filter(Boolean).join(' · ');
+    return html`
+      <button class="session" type="button" data-task="${t.id}" ${t.id === currentId && !composing ? raw('aria-current="true"') : ''} data-tip="${tip}">
+        <span class="session-by" aria-hidden="true">${ico(by.icon, 'sm')}<span class="session-dot" data-tone="${tone}"></span></span>
+        <span class="session-body">
+          <span class="session-line"><span class="session-title truncate">${t.title}</span>${word ? html`<span class="session-state" data-tone="${tone}">${word}</span>` : html`<span class="visually-hidden">${STATUS[t.status]?.[0] || ''}</span>`}</span>
+          ${hosts ? html`<span class="session-hosts truncate">${hosts}</span>` : ''}
+          <span class="session-line session-meta">
+            <span class="session-who truncate" translate="no">${by.name}</span>
+            ${calls ? html`<span class="session-use">${tr('{0} 轮 · {1}', count.format(calls), compact.format(tokens))}<span class="session-unit"> tokens</span></span>` : ''}
+            ${model ? html`<span class="session-model truncate" translate="no">${model}</span>` : ''}
+            <span class="session-time">${shortWhen(t.updatedAt)}</span>
+          </span>
+        </span>
+      </button>`;
   }
 
   // Sessions, grouped by the host they work on (most recent first).
@@ -259,11 +321,13 @@ export function createAssistantPage(element, app) {
     if (!archived.length) archivedView = false;
     const shown = state.tasks.filter(t => !!t.archived === archivedView);
     for (const t of shown) {
-      const key = t.hostIds.length === 1 ? t.hostIds[0] : t.hostIds.length ? '*' : '-';
+      const one = t.hostIds.length === 1 && t.hostIds[0];
+      const key = one ? (store.get().hosts.some(h => h.id === one) ? one : '?') : t.hostIds.length ? '*' : '-';
       if (!groups.has(key)) groups.set(key, []);
       groups.get(key).push(t);
     }
-    const groupName = key => key === '*' ? tr('多台主机') : key === '-' ? tr('未选主机') : app.hostLabel(key);
+    const groupName = key => key === '*' ? tr('多台主机') : key === '-' ? tr('未选主机') : app.hostLabel(key);   // '?': deleted hosts, together
+    const foldedKeys = listPref('sessionsFolded') || [];
     return html`
       <aside class="sessions" aria-label="${tr('对话列表')}">
         <div class="sessions-head">
@@ -271,22 +335,20 @@ export function createAssistantPage(element, app) {
             ? html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="archived-close" aria-label="${tr('返回对话列表')}" data-tip="${tr('返回')}">${ico('chevron-left', 'sm')}</button><span class="sessions-title">${tr('已归档')}</span>`
             : html`<span class="sessions-title">${tr('对话')}</span>
               <button class="btn btn-icon btn-sm" type="button" data-action="new" aria-label="${tr('新对话')}" data-tip="${tr('新对话')}">${ico('plus', 'sm')}</button>`}
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="list-hide" aria-expanded="true" aria-label="${tr('收起对话列表')}" data-tip="${tr('收起对话列表')} · ${keyLabel('Ctrl B')}">${ico('sidebar', 'sm')}</button>
         </div>
         <div class="sessions-list">
-          ${shown.length ? [...groups].map(([key, list]) => html`
-            <div class="sessions-group">
-              <p class="sessions-group-title truncate">${key.length > 1 && key !== '*' ? ico('host', 'sm') : ''}<span class="truncate">${groupName(key)}</span></p>
-              ${list.map(t => html`
-                <button class="session" type="button" data-task="${t.id}" ${t.id === currentId && !composing ? raw('aria-current="true"') : ''} data-tip="${t.title}">
-                  <span class="session-dot" data-tone="${STATUS[t.status]?.[1] || ''}" aria-hidden="true"></span>
-                  <span class="session-title truncate">${t.title}</span>
-                  <span class="session-time">${when(t.updatedAt)}</span>
-                  <span class="visually-hidden">${STATUS[t.status]?.[0] || ''}</span>
-                </button>`)}
-            </div>`)
+          ${shown.length ? [...groups].map(([key, list]) => {
+            const folded = foldedKeys.includes(key), busy = folded && list.some(t => t.status === 'running');
+            return html`
+            <div class="sessions-group" data-key="${key}">
+              <button class="sessions-group-title" type="button" data-fold="${key}" aria-expanded="${String(!folded)}">${ico('chevron-down', 'sm')}<span class="truncate">${groupName(key)}</span>${busy ? html`<span class="session-dot" data-tone="running" aria-hidden="true"></span><span class="visually-hidden">${tr('执行中')}</span>` : ''}<span class="count">${list.length}</span></button>
+              ${folded ? '' : list.map(t => sessionRow(t, key))}
+            </div>`; })
             : html`<p class="sessions-empty">${tr('还没有对话')}</p>`}
         </div>
         ${archived.length && !archivedView ? html`<button class="sessions-archive" type="button" data-action="archived-open">${ico('folder', 'sm')}<span>${tr('已归档')}</span><span class="session-time">${archived.length}</span></button>` : ''}
+        <div class="sessions-resize" role="separator" tabindex="0" aria-orientation="vertical" aria-label="${tr('对话列表宽度')}" aria-valuemin="${LIST.min}" aria-valuemax="${LIST.max}" aria-valuenow="${listWidth()}"></div>
       </aside>`;
   }
 
@@ -1112,6 +1174,49 @@ export function createAssistantPage(element, app) {
     else send(form, task).then(sent => { if (sent) draft = ''; });
   });
   on(root, 'click', '[data-task]', (_e, button) => openTask(button.dataset.task));
+  on(root, 'click', '[data-fold]', (_e, button) => {
+    const key = button.dataset.fold, folded = listPref('sessionsFolded') || [];
+    setList({ sessionsFolded: folded.includes(key) ? folded.filter(k => k !== key) : [...folded, key] });
+  });
+  // The list's right edge: drag it, or arrow keys; double-click for the usual width; far left puts it away.
+  root.addEventListener('pointerdown', event => {
+    const edge = event.target.closest('.sessions-resize');
+    if (!edge || event.button !== 0) return;
+    event.preventDefault();
+    edge.setPointerCapture(event.pointerId);
+    edge.dataset.active = 'true';
+    const left = root.getBoundingClientRect().left, from = listWidth();
+    let wanted = null;
+    const move = e => {
+      wanted = Math.round(e.clientX - left);
+      listChanges.sessionsWidth = Math.min(LIST.max, Math.max(LIST.min, wanted));   // a redraw meanwhile keeps it
+      root.style.setProperty('--sessions-width', listWidth() + 'px');
+    };
+    const end = e => {
+      edge.removeEventListener('pointermove', move);
+      for (const type of ['pointerup', 'pointercancel']) edge.removeEventListener(type, end);
+      delete edge.dataset.active;
+      if (wanted === null) return;
+      if (e.type === 'pointercancel') setList({ sessionsWidth: from });
+      else if (wanted < LIST.hide) { listChanges.sessionsWidth = from; toggleList(true); }
+      else setList({ sessionsWidth: listWidth() });
+    };
+    edge.addEventListener('pointermove', move);
+    for (const type of ['pointerup', 'pointercancel']) edge.addEventListener(type, end);
+  });
+  on(root, 'dblclick', '.sessions-resize', () => setList({ sessionsWidth: LIST.usual }));
+  on(root, 'keydown', '.sessions-resize', event => {
+    const to = { ArrowLeft: listWidth() - 16, ArrowRight: listWidth() + 16, Home: LIST.min, End: LIST.max }[event.key];
+    if (to === undefined) return;
+    event.preventDefault();
+    setList({ sessionsWidth: Math.min(LIST.max, Math.max(LIST.min, to)) });
+  });
+  document.addEventListener('keydown', event => {
+    if (element.hidden || event.shiftKey || !mod(event) || event.key.toLowerCase() !== 'b' || document.querySelector('dialog[open]')) return;
+    if (!state.settings.baseUrl || !state.settings.model || state.settings.keyBroken) return;   // no list yet
+    event.preventDefault();
+    toggleList();
+  });
   root.addEventListener('contextmenu', event => {
     const button = event.target.closest('[data-task]');
     if (!button) return;
@@ -1156,6 +1261,7 @@ export function createAssistantPage(element, app) {
     if (action === 'settings') return app.navigate('settings', { section: 'model' });
     if (action === 'add-host') { event.preventDefault(); return app.navigate('hosts', { add: true }); }
     if (action === 'new') return newConversation();
+    if (action === 'list-hide' || action === 'list-show') return toggleList(action === 'list-hide');
     if (action === 'pick-hosts') return pickHosts(button);
     if (action === 'pick-channel') return pickChannel(button);
     if (action === 'quick-manage') return manageQuick();

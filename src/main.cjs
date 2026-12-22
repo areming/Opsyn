@@ -123,6 +123,10 @@ function savePreferences(input) {
   if (typeof input.terminalHighlights === 'boolean') next.terminalHighlights = input.terminalHighlights;
   if (typeof input.closeToTray === 'boolean') next.closeToTray = input.closeToTray;
   if (typeof input.filesLocal === 'boolean') next.filesLocal = input.filesLocal;
+  // The assistant's conversation list: hidden, its width, the hosts folded away in it.
+  if (typeof input.sessionsHidden === 'boolean') next.sessionsHidden = input.sessionsHidden;
+  if (Number.isInteger(input.sessionsWidth) && input.sessionsWidth >= 220 && input.sessionsWidth <= 420) next.sessionsWidth = input.sessionsWidth;
+  if (Array.isArray(input.sessionsFolded) && input.sessionsFolded.length <= 500 && input.sessionsFolded.every(id => typeof id === 'string' && id.length <= 100)) next.sessionsFolded = [...new Set(input.sessionsFolded)];
   // Where pinned windows were last left, per kind (src/pin.cjs).
   if (validSaved(input.pinBounds)) next.pinBounds = Object.fromEntries(Object.entries(input.pinBounds).map(([k, b]) => [k, { x: b.x, y: b.y, width: b.width, height: b.height }]));
   // Host groups folded away in lists (pickers).

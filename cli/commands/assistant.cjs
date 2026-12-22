@@ -3,7 +3,7 @@
 // below it the conversations, grouped by host, ↵ opens one again. → manages one: add hosts (never
 // remove: what was done on a host stays part of it), undo, clean up, archive, delete.
 const { t } = require('../i18n.cjs');
-const { codes, sheenPaint } = require('../style.cjs');
+const { codes, sheenPaint, cells } = require('../style.cjs');
 const prompt = require('../prompt.cjs');
 const { waitLabel } = require('../../src/app/term-text.mjs');
 const clean = require('./clean.cjs');
@@ -215,7 +215,19 @@ function manage(ctx, panel, task) {
   };
 }
 
-// The conversations as items, grouped by the host they work on, the most recent group first.
+const WAITING = new Set(['awaiting_input', 'awaiting_approval', 'plan_ready', 'awaiting_reply', 'needs_input']);
+const count = n => (n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1000 ? (n / 1000).toFixed(1) + 'k' : String(n));
+// text cut to so many terminal cells, … at the end.
+function fit(text, room) {
+  if (cells(text) <= room) return text;
+  let out = '', used = 1;
+  for (const ch of text) { used += cells(ch); if (used > room) break; out += ch; }
+  return out + '…';
+}
+
+// The conversations as items, grouped by the host they work on, the most recent group first. Each says
+// how it stands, who gave the work, what it has used and when; where the window is narrow the time
+// goes first, then the title gets shorter (whole in the line below the list).
 function sessions(ctx, panel, archived) {
   const status = STATUS();
   const groups = new Map();
@@ -225,19 +237,34 @@ function sessions(ctx, panel, archived) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(task);
   }
+  const short = key => (key.length > 16 ? key.slice(0, 15) + '…' : key);
+  const about = task => {
+    const agent = task.origin?.kind === 'agent';
+    const [word, code] = agent && WAITING.has(task.status) ? [t('等它回应'), codes.muted] : status[task.status] || [task.status, codes.muted];
+    const calls = task.usage?.calls ?? task.rounds ?? 0, used = task.usage?.tokens || task.tokens || 0;
+    const by = agent ? task.origin.name : t('你');
+    return {
+      code, state: [ctx.assistant.conversation === task.id ? t('当前') : '', word, task.hostIds.length > 1 ? t('{0} 台', task.hostIds.length) : ''].filter(Boolean).join(' · '),
+      use: [by, calls ? t('{0} 轮', calls) : '', used ? count(used) : ''].filter(Boolean).join(' · '),
+    };
+  };
+  const all = [...groups.values()].flat().map(about);
+  const room = (panel.width?.() || 80) - 11 - Math.max(0, ...[...groups.keys()].map(key => cells(short(key))));   // the panel's margins
+  const widest = Math.max(0, ...all.map(a => cells(a.state + a.use) + 3));
+  const timed = room - widest - 14 >= 24;
+  const titleRoom = Math.max(16, room - widest - (timed ? 14 : 0));
   return [...groups].flatMap(([key, tasks]) => tasks.map((task, i) => {
-    const [word, code] = status[task.status] || [task.status, codes.muted];
-    const several = task.hostIds.length > 1;
+    const { code, state, use } = about(task);
+    const several = task.hostIds.length > 1, title = titleOf(task), label = fit(title, titleRoom);
     // Under way: what it is doing now, moving while it does (the page is live).
     const step = task.status === 'running' && ctx.assistant.step?.(task.id);
     const frame = panel.motion ? Math.floor(Date.now() / 110) : 0;
     return {
       ...(step ? { parts: [[codes.accent, SPIN[frame % SPIN.length] + ' '], [codes.hint, `${step.seconds}s · ` + (several ? t('{0} 台', task.hostIds.length) + ' · ' : '')], ...waitLabel(step.text.slice(0, 40), step.waited, sheenPaint, panel.motion)] } : {}),
-      group: key.length > 16 ? key.slice(0, 15) + '…' : key, gap: i === 0,
-      label: titleOf(task).slice(0, 30),
-      value: [ctx.assistant.conversation === task.id ? t('当前') : '', word, several ? t('{0} 台', task.hostIds.length) : '', task.origin?.kind === 'agent' ? t('来自 {0}', task.origin.name) : '', when(task.updatedAt)].filter(Boolean).join(' · '),
-      valueCode: code,
-      hint: several ? task.hostIds.map(id => nameOf(ctx, id)).join(t('、')) : t('↵ 打开 · → 加主机、撤销、清理、归档或删除'),
+      group: short(key), gap: i === 0,
+      label,
+      ...(step ? {} : { parts: [[code, state], [codes.muted, ' · ' + use + (timed ? ' · ' + when(task.updatedAt) : '')]] }),
+      hint: [label !== title ? title : '', several ? task.hostIds.map(id => nameOf(ctx, id)).join(t('、')) : '', step ? use : '', timed && !step ? '' : when(task.updatedAt)].filter(Boolean).join(' · ') || t('↵ 打开 · → 加主机、撤销、清理、归档或删除'),
       run: () => open(ctx, panel, { hostIds: hostsOf(task), id: task.id }),
       more: () => manage(ctx, panel, task),
     };
