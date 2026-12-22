@@ -19,7 +19,7 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const atomicFile = require('./atomic-file.cjs');
+const { readJson, writeJson } = require('./json-file.cjs');
 const footprint = require('./agent/footprint.cjs');
 const { FileTransfers } = require('./delegate-files.cjs');
 
@@ -130,7 +130,7 @@ class Delegation {
   writeConfig() {
     const { enabled, port, token, clients } = this.config;
     const stored = this.vault?.isEncryptionAvailable() ? { encryptedToken: this.vault.encryptString(token).toString('base64') } : { token };
-    writeJson(this.file, { enabled, port, ...stored, clients });
+    writeJson(this.file, { enabled, port, ...stored, clients }, { indent: 2 });
   }
 
   info() {
@@ -864,7 +864,7 @@ class Delegation {
     const drop = new Set(done.slice(0, this.tickets.length - MAX_TICKETS));
     this.tickets = this.tickets.filter(t => !drop.has(t));
   }
-  save() { writeJson(this.ticketFile, this.tickets); }
+  save() { writeJson(this.ticketFile, this.tickets, { indent: 2 }); }
 
   // ---- the MCP endpoint ---------------------------------------------------------------------------
   async listen() {
@@ -1182,11 +1182,4 @@ function lastAssistant(task) {
   return '';
 }
 function newToken() { return crypto.randomBytes(24).toString('base64url'); }
-function readJson(file, fallback) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; } }
-function writeJson(file, data) {
-  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
-  try { fs.writeFileSync(temporary, JSON.stringify(data, null, 2), { mode: 0o600 }); atomicFile.renameSync(temporary, file); }
-  finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
-}
-
 module.exports = { Delegation, clientLabel, ACTIVE, DEFAULT_PORT, CLEAN_REQUEST, MAX_WAIT_SECONDS };

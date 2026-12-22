@@ -113,6 +113,16 @@ function networkError(error, url) {
 }
 
 // Parses an SSE byte stream into JSON payloads. Returns a feed(chunk) function.
+// Settles once however the answer ends: in full, or cut off half way (the connection dropped, a proxy gave
+// up), when 'end' never comes. cut(true) for the latter.
+function whenOver(response, over) {
+  let called = false;
+  const once = cut => { if (!called) { called = true; over(cut); } };
+  response.on('end', () => once(false));
+  response.on('error', () => once(true));
+  response.on('close', () => once(!response.complete));
+}
+
 function sseParser(onData) {
   let buffer = '';
   return chunk => {
@@ -349,7 +359,7 @@ function request({ baseUrl, apiKey, signal }, { body: payload, accumulator: { st
         let text = '';
         response.setEncoding('utf8');
         response.on('data', chunk => { if (text.length < 2000) text += chunk; });
-        response.on('end', () => {
+        whenOver(response, () => {   // cut off or not, the status says what went wrong
           let detail = '';
           try { detail = JSON.parse(text).error?.message || ''; } catch { detail = text.slice(0, 200); }
           fail(httpError(status, detail, url));
@@ -383,9 +393,11 @@ function request({ baseUrl, apiKey, signal }, { body: payload, accumulator: { st
       response.on('error', error => fail(new ModelError(tr('模型连接中断：') + error.message, { retryable: true })));
     });
 
-    const idle = setTimeout(() => req.destroy(new ModelError(tr('模型接口长时间无响应'), { retryable: true })), IDLE_TIMEOUT_MS);
-    const total = setTimeout(() => req.destroy(new ModelError(tr('模型请求超时'), { retryable: true })), TOTAL_TIMEOUT_MS);
-    const abort = () => req.destroy(new ModelError(tr('已取消')));
+    // Settled here, not by the request's own error event: once an answer has begun, that may never come.
+    const stop = error => { fail(error); req.destroy(error); };
+    const idle = setTimeout(() => stop(new ModelError(tr('模型接口长时间无响应'), { retryable: true })), IDLE_TIMEOUT_MS);
+    const total = setTimeout(() => stop(new ModelError(tr('模型请求超时'), { retryable: true })), TOTAL_TIMEOUT_MS);
+    const abort = () => stop(new ModelError(tr('已取消')));
     function cleanup() { clearTimeout(idle); clearTimeout(total); signal?.removeEventListener('abort', abort); }
 
     if (signal?.aborted) return fail(new ModelError(tr('已取消')));
@@ -416,13 +428,15 @@ function probe({ baseUrl, model, apiKey, signal }) {
       let text = '';
       response.setEncoding('utf8');
       response.on('data', chunk => { if (text.length < 64 * 1024) text += chunk; });
-      response.on('end', () => {
+      whenOver(response, cut => {
+        if (signal?.aborted) return reject(new ModelError(tr('连接 {0} 超时', url.host)));
         if (status >= 300 && status < 400) return reject(new ModelError(tr('模型接口发生重定向，请填写最终 API 地址'), { status }));
         if (status < 200 || status >= 300) {
           let detail = '';
           try { detail = JSON.parse(text).error?.message || ''; } catch { detail = text.slice(0, 200); }
           return reject(httpError(status, detail, url));
         }
+        if (cut) return reject(new ModelError(tr('模型连接中断：') + url.host, { retryable: true }));
         let json;
         // A native address that answers with something else (a web page, another format) does not offer it.
         const other = { unsupported: protocol !== 'chat' };
@@ -460,7 +474,8 @@ function listModels({ baseUrl, apiKey, signal }) {
       let text = '';
       response.setEncoding('utf8');
       response.on('data', chunk => { if ((text += chunk).length > 16 * 1024 * 1024) req.destroy(new ModelError(tr('模型响应过大'))); });
-      response.on('end', () => {
+      whenOver(response, cut => {
+        if (cut) return reject(signal?.aborted ? signal.reason : new ModelError(tr('模型连接中断：') + url.host, { retryable: true }));
         let json;
         try { json = JSON.parse(text); } catch { return reject(new ModelError(tr('模型接口未返回有效数据'))); }
         const list = Array.isArray(json) ? json : Array.isArray(json?.data) ? json.data : null;

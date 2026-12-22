@@ -383,7 +383,7 @@ async function scanTree(adapter, root, signal) {
 //   onProgress        ({ bytesDone, bytesTotal, filesDone, filesTotal, currentFile, done })
 //   signal            AbortSignal
 //   concurrency       files copied in parallel (default 4)
-//   onFileDone        (destination) after each file is in place
+//   onFileDone        (destination) after each file is in place; waited for
 //   partialName       (destination) => name of its partial file (default: a random one)
 //   keepPartial       (entry) => true to keep that file's partial on error or abort, and to
 //                     continue an existing partial (same partialName) from where it stopped
@@ -531,7 +531,7 @@ async function transferTree({
         state.currentFile = entry.source;
         report(true);
         const written = await copyFile({ from, to, entry, destination, overwrite, state, report, signal: jobSignal, partialName, keep: keepPartial(entry) });
-        onFileDone?.(destination);
+        await onFileDone?.(destination);
         result.files++;
         result.bytes += written;
         state.filesDone++;

@@ -22,6 +22,7 @@ const { Delegation } = require('./delegate.cjs');
 const { migrate } = require('./migrate.cjs');
 const { identityKey, probeInventory } = require('./host-os.cjs');
 const atomicFile = require('./atomic-file.cjs');
+const { readJson, writeJson } = require('./json-file.cjs');
 const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir } = require('./app-icon.cjs');
 const { macMenu } = require('./app-menu.cjs');
 const { isPinName, pinKind, validSaved, pinWindowOptions, inside, dockEdge, stripBounds, dockedWindow, cardBounds, PIN_MIN, PIN_STRIP, PIN_PAD } = require('./pin.cjs');
@@ -107,10 +108,7 @@ const uiLanguage = () => (['zh', 'en'].includes(preferences.language) ? preferen
 let windowLanguage = null;
 
 function loadPreferences() {
-  try {
-    return { ...PREFERENCE_DEFAULTS, ...JSON.parse(fs.readFileSync(path.join(dataPath, 'preferences.json'), 'utf8')) };
-  }
-  catch { return { ...PREFERENCE_DEFAULTS }; }
+  return { ...PREFERENCE_DEFAULTS, ...readJson(path.join(dataPath, 'preferences.json'), {}) };
 }
 function savePreferences(input) {
   const next = { ...preferences };
@@ -140,10 +138,7 @@ function savePreferences(input) {
   if (typeof input.updateSeen === 'string' && /^[\w.-]{1,40}$/.test(input.updateSeen)) next.updateSeen = input.updateSeen;
   // Card order the user dragged into place: host ids only; unknown ids are harmless and skipped.
   if (Array.isArray(input.hostOrder) && input.hostOrder.length <= 2000 && input.hostOrder.every(id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id))) next.hostOrder = [...new Set(input.hostOrder)];
-  const file = path.join(dataPath, 'preferences.json');
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
-  atomicFile.renameSync(temporary, file);
+  writeJson(path.join(dataPath, 'preferences.json'), next, { indent: 2 });
   preferences = next;
   return preferences;
 }

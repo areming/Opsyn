@@ -855,4 +855,10 @@ module.exports = {
   "{0}；同一服务的 OpenAI 兼容地址 {1} 可用，可以请用户在 Opsyn 的设置 → 模型里测试这个通道并改用": "{0}; the same service's OpenAI-compatible address {1} works: ask your user to test this channel in Opsyn's Settings → Model and switch to it",
   "模型地址的格式不受支持，要不要改用兼容地址，等你决定": "The model address's format isn't offered; waiting for you to decide whether to switch to the compatible address",
   "改用兼容地址接着做：decide allow；保持停止：decide deny。": "Switch to the compatible address and go on: decide allow; stay stopped: decide deny.",
+  "同一条命令里先写入再运行，无法事先读取将要运行的内容": "written and run by the same command, so what will run can't be read beforehand",
+  "不是 UTF-8 文本（可能是 GBK、Latin-1 等），看不懂的字符显示为 �。不能用 write_file 或 edit_file 改它，会损坏原有内容；请用 run 配合 iconv、sed 处理": "Not UTF-8 text (perhaps GBK or Latin-1); characters that can't be read are shown as �. Don't change it with write_file or edit_file, which would damage it; use run with iconv and sed",
+  "这个文件不是 UTF-8 文本，要写入的内容里有无法还原的字符（�），写入会损坏原有内容。请用 run 配合 iconv、sed 处理": "This file isn't UTF-8 text, and the content to write holds characters that can't be restored (�): writing it would damage the file. Use run with iconv and sed",
+  "登录账号无权保留原来的属主，文件现在属于登录账号；依赖它的服务可能读不到，请检查属主和权限。": "The login isn't allowed to keep the original owner, so the file now belongs to the login; a service that depends on it may not be able to read it. Check its owner and mode.",
+  "不是这次传输放的（或无法确认），没有删除": "not put there by this transfer (or that can't be confirmed), not deleted",
+  "{0} 读取失败，为避免覆盖原有内容没有保存。请关闭占用它的程序后重启 Opsyn": "{0} couldn't be read, so nothing was saved over it. Close the program that is using it, then restart Opsyn",
 };

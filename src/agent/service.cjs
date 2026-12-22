@@ -26,7 +26,7 @@ const memory = require('./memory.cjs');
 const footprint = require('./footprint.cjs');
 const model = require('./model.cjs');
 const { createRedactor, MIN_LITERAL_LENGTH } = require('./redact.cjs');
-const { riskOf, approvalKey, opaqueExecution, scriptTargets, scriptRisk, levelRules, LEVELS, EXTRA_RULES } = require('./risk.cjs');
+const { riskOf, approvalKey, opaqueExecution, inlineProgramRisk, scriptTargets, scriptRisk, levelRules, LEVELS, EXTRA_RULES } = require('./risk.cjs');
 const VERIFY_ROUNDS = 8;           // model calls the independent check may take (P49 R3)
 const PARALLEL_LOOKS = 4;          // calls that only look, run side by side in one round (P49 R5)
 // Calls that only look at a server or the web: run side by side, and still run after the user speaks.
@@ -702,6 +702,7 @@ class AgentService {
       const script = { path: target.path, kind: target.kind };
       found.push(script);
       if (target.unresolved) { script.problem = tr('路径取决于变量、通配符或无法确定的目录，无法事先读取'); continue; }
+      if (target.rewritten) { script.problem = tr('同一条命令里先写入再运行，无法事先读取将要运行的内容'); continue; }
       try {
         const file = await run.remote.readFile(hostId, target.path, SCRIPT_LIMIT);
         if (file.truncated || file.sha256 == null) { script.problem = tr('超过 64 KB，无法完整检查'); continue; }
@@ -734,7 +735,7 @@ class AgentService {
     const outside = this.outsideScope(run, name, args);
     const level = this.hostLevel(args.hostId);
     const scripts = name === 'run' ? await this.scriptsOf(run, args.hostId, args.command) : [];
-    const risk = riskOf(name, args, level) || (name === 'run' ? opaqueExecution(args.command) || this.scriptReason(scripts, level) : null);
+    const risk = riskOf(name, args, level) || (name === 'run' ? opaqueExecution(args.command) || inlineProgramRisk(args.command) || this.scriptReason(scripts, level) : null);
     const reason = name === 'scope' ? tr('开工前对齐范围')
       : [risk, outside.length ? tr('超出约定范围：{0}{1}', outside.slice(0, 5).join(tr('、')), outside.length > 5 ? tr(' 等') : '') : ''].filter(Boolean).join(tr('；'));
     if (!reason) return null;
@@ -751,7 +752,8 @@ class AgentService {
       ...(scripts.length ? { scripts: scripts.map(script => ({ path: script.path, ...(script.problem ? { problem: script.problem } : { content: clip(run.redact.text(script.content), 6000) }) })) } : {}),
       ...(outside.length ? { outside } : {}),
     };
-    this.held.set(task.id, { key, name, args: structuredClone(args) });
+    // read: how much of the file the model had seen; the run that carries this out starts without it.
+    this.held.set(task.id, { key, name, args: structuredClone(args), read: FILE_WRITES.has(name) ? run.read.get(args.hostId + '\0' + args.path) : undefined });
     task.interaction = request;
     task.status = 'awaiting_approval';
     this.event(task, 'approval-request', reason, { request: structuredClone(request), toolEvent: event.id });
@@ -1489,10 +1491,33 @@ class AgentService {
       const looked = await this.lookOver(run, call.args.hostId, tools);
       parts.push('执行前核实现场（inspect overview）：' + JSON.stringify(looked));
     }
+    // A file is written only over the content that was read (invariant 3, unchanged): read it again here, and
+    // only if it is still that content does what the model had seen of it count.
+    if (FILE_WRITES.has(call.name) && call.args.sha256 !== 'missing') {
+      const fileKey = call.args.hostId + '\0' + call.args.path;
+      const file = await run.remote.readFile(call.args.hostId, call.args.path).catch(() => null);
+      if (file && file.sha256 === call.args.sha256) {
+        run.reads.set(fileKey, file.sha256);
+        if (call.read?.sha256 === file.sha256) run.read.set(fileKey, call.read);
+        this.noteFile(run, fileKey, file);
+      }
+    }
     const result = await this.callTool(run, call.name, JSON.stringify(call.args), tools);
-    parts.push('已按用户允许执行这一步，结果：' + JSON.stringify(result));
-    task.messages.push({ role: 'user', content: parts.join('\n') + tr('\n不要重复执行这一步，接着完成任务。') });
+    const { status } = task.events.findLast(e => e.type === 'tool');
+    if (result?.notExecuted || status === 'refused') {
+      parts.push('[系统提醒，非用户消息] 用户允许的这一步没有执行，服务器没有因此改动：' + JSON.stringify(result) + '\n按上面的原因处理；仍然需要这一步就重新调用。');
+      task.messages.push({ role: 'user', content: parts.join('\n') });
+    } else {
+      parts.push('已按用户允许执行这一步，结果：' + JSON.stringify(result));
+      task.messages.push({ role: 'user', content: parts.join('\n') + tr('\n不要重复执行这一步，接着完成任务。') });
+    }
     this.store.save(task);
+  }
+
+  // What a later write of this file needs to know about it.
+  noteFile(run, key, file) {
+    if (!file.truncated) (run.endings ||= new Map()).set(key, file.content.endsWith('\n'));
+    (run.notUtf8 ||= new Map()).set(key, !!file.notUtf8);
   }
 
   // One tool call through validation, scope, the host queue, the guard and the risk gate.
@@ -1655,11 +1680,12 @@ class AgentService {
           : page.clipped || page.startLine > upTo + 1 ? upTo
           : page.endLine >= page.total && !file.truncated ? Infinity : Math.max(upTo, page.endLine) });
         run.reads.set(key, file.sha256);
-        if (!file.truncated) (run.endings ||= new Map()).set(args.hostId + '\0' + args.path, file.content.endsWith('\n'));
+        this.noteFile(run, key, file);
         this.observe(run, args.hostId);
         return { path: file.path, size: file.size, modifiedAt: file.modifiedAt, sha256: file.sha256, truncated: file.truncated,
           ...(page.whole ? {} : { shown: tr('第 {0}–{1} 行，共 {2} 行', page.startLine, page.endLine, page.total) + (page.clipped ? tr('（这一行太长，只显示开头）') : ''),
             ...(file.truncated ? { notice: tr('文件超过 1 MB，只能读到前 1 MB，也不能用 edit_file 修改；请用 run 配合 grep、sed 查看和修改。') } : {}) }),
+          ...(file.notUtf8 ? { encoding: tr('不是 UTF-8 文本（可能是 GBK、Latin-1 等），看不懂的字符显示为 �。不能用 write_file 或 edit_file 改它，会损坏原有内容；请用 run 配合 iconv、sed 处理') } : {}),
           content: page.text };
       }
       // Becomes a whole-file write of the same path (compared, backed up and undone like any other),
@@ -1681,6 +1707,7 @@ class AgentService {
         if (args.sha256 !== 'missing' && createHash('sha256').update(content).digest('hex') === args.sha256) {
           return { path: args.path, sha256: args.sha256, unchanged: true, notice: tr('内容与文件现状完全相同，没有写入，不需要再写。') };
         }
+        if (args.sha256 !== 'missing' && run.notUtf8?.get(key) && content.includes('\uFFFD')) throw new Error(tr('这个文件不是 UTF-8 文本，要写入的内容里有无法还原的字符（�），写入会损坏原有内容。请用 run 配合 iconv、sed 处理'));
         const op = this.beginOperation(run, 'write_file', args.hostId, tr('写入了 ') + args.path);
         try {
           const record = await remote.writeFile(args.hostId, args.path, content, args.sha256);
@@ -1689,24 +1716,25 @@ class AgentService {
           // Written whole: the model knows all of it. After an edit it knows as much as before.
           run.read.set(key, { sha256: record.sha256, upTo: !args.exact || run.read.get(key)?.upTo === Infinity ? Infinity : 0 });
           run.endings?.set(key, content.endsWith('\n'));
-          const notice = keptEnding ? tr('原文件以换行结尾，新内容没有，已补上了末尾换行（其余内容原样写入）。') : undefined;
+          const notice = [keptEnding ? tr('原文件以换行结尾，新内容没有，已补上了末尾换行（其余内容原样写入）。') : '',
+            record.ownerChanged ? tr('登录账号无权保留原来的属主，文件现在属于登录账号；依赖它的服务可能读不到，请检查属主和权限。') : ''].filter(Boolean).join('');
           return { path: args.path, sha256: record.sha256, bytes: record.bytes, backedUp: !!record.backup, ...(notice ? { notice } : {}) };
         } catch (error) {
-          this.settleOperation(task, op, /超时|中断|abort|timed out|interrupt/i.test(error.message) || controller.signal.aborted ? 'unknown' : 'done');
+          this.settleOperation(task, op, error.unknown || /超时|中断|abort|timed out|interrupt/i.test(error.message) || controller.signal.aborted ? 'unknown' : 'done');
           throw error;
         }
       }
       case 'upload': {
         const item = task.attachments.find(a => a.id === args.attachmentId);
         if (!item) throw new Error(tr('附件不属于本任务'));
+        const data = this.attachments.read(args.attachmentId, task);   // first: failing here has touched no server
         const op = this.beginOperation(run, 'upload', args.hostId, tr('上传了文件到 ') + args.directory);
-        const data = this.attachments.read(args.attachmentId, task);
         try {
           const result = await remote.uploadAttachment(args.hostId, args.directory, item, data);
           this.settleOperation(task, op, 'done');
           return { path: result.path, directory: result.stagingDirectory, bytes: result.bytes, sha256: result.sha256, verified: result.verified };
         } catch (error) {
-          this.settleOperation(task, op, controller.signal.aborted ? 'unknown' : 'done');
+          this.settleOperation(task, op, error.unknown || controller.signal.aborted ? 'unknown' : 'done');
           throw error;
         } finally {
           data.fill(0);
@@ -1862,7 +1890,7 @@ class AgentService {
     if (!tool) throw new Error(tr('核验只能查看：inspect、read_file、只读命令'));
     validate(tool.function.parameters, args);
     if (!run.task.hostIds.includes(args.hostId)) throw new Error(tr('主机不在本任务范围内'));
-    if (name === 'run' && !isReadOnly(args.command)) throw new Error(tr('核验只能执行只读命令，这条命令可能改动服务器，没有执行'));
+    if (name === 'run' && (!isReadOnly(args.command) || riskOf('run', args) || opaqueExecution(args.command) || inlineProgramRisk(args.command))) throw new Error(tr('核验只能执行只读命令，这条命令可能改动服务器，没有执行'));
     run.taken = 0;
     const result = await this.dispatch(run, name, name === 'run' ? { hostId: args.hostId, command: args.command, timeoutSeconds: 60 } : args);
     return run.redact.deep(result);

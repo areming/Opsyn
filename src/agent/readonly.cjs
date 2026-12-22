@@ -6,7 +6,9 @@
 // Users: completion needs an observation after the last change on each host (invariant 6), read-only
 // calls may run side by side, and read-only calls planned before the user spoke still run (invariant 5).
 
-// Programs that never change anything, whatever their arguments.
+const { parse, afterOptions } = require('./shell.cjs');
+
+// Programs that never change anything, whatever their arguments (the few options that do: WRITING below).
 const ALWAYS = new Set([
   'cat', 'head', 'tail', 'grep', 'egrep', 'fgrep', 'zgrep', 'zcat', 'wc', 'ls', 'stat', 'file', 'du', 'df',
   'free', 'uptime', 'uname', 'id', 'whoami', 'groups', 'ps', 'pgrep', 'ss', 'netstat', 'lsof', 'lsblk', 'findmnt',
@@ -47,13 +49,140 @@ const NESTED = {
   system: /^(?:df|info)$/,
 };
 
-const words = segment => segment.match(/'[^']*'|"(?:[^"\\]|\\.)*"|\S+/g) || [];
-const unquote = word => word.replace(/^'(.*)'$/s, '$1').replace(/^"(.*)"$/s, '$1');
-const flags = args => args.filter(a => a.startsWith('-'));
+// The words of one simple command as the program gets them, quotes removed.
+function words(segment) {
+  const commands = parse(segment);
+  return commands.length > 1 ? null : commands[0]?.words || [];
+}
+// Words of the segment the shell puts a variable into ($x outside single quotes): what they will hold is not known.
+const variable = segment => new Set((segment.match(/(?:'[^']*'|"(?:[^"\\]|\\.)*"|\\.|[^\s'"\\])+/g) || []).filter(raw => /\$[\w{@*]/.test(raw.replace(/'[^']*'/g, ''))).map(raw => words(raw)?.[0]));
 const positional = args => args.filter(a => !a.startsWith('-'));
 const hasFlag = (args, ...names) => args.some(a => names.some(n => a === n || a.startsWith(n + '=')));
 // A short-option cluster such as -sSo holds the letter.
 const cluster = (args, letter) => args.some(a => /^-[a-zA-Z]+$/.test(a) && a.includes(letter));
+
+// Options with which an otherwise harmless program writes, runs something or changes state.
+const WRITING = {
+  date: args => args.some((a, i) => !/^[-+]/.test(a) && !/^(?:-[a-zA-Z]*[dfr]|--date|--file|--reference)$/.test(args[i - 1] || '')),
+  xxd: args => cluster(args, 'r') || afterOptions(args, 'cglsonRm').length > 1,
+  tree: args => args.some(a => /^-[a-zA-Z]*[oR]|^--output/.test(a)),
+  ss: args => args.some(a => /^-[a-zA-Z]*K|^--kill/.test(a)),
+  file: args => args.some(a => /^-[a-zA-Z]*C|^--comp/.test(a)),
+  lastlog: args => args.some(a => /^-[a-zA-Z]*[CS]|^--(?:clear|set)/.test(a)),
+  sort: args => args.some(a => /^-[a-zA-Z]*o|^--(?:o|comp)/.test(a)),
+  git: args => args.some(a => /^--(?:outp|ext-diff|exec-path|config-env)/.test(a)),
+  hostname: args => args.some(a => /^-[a-zA-Z]*[Fb]|^--(?:file|boot)/.test(a)),
+  rpm: args => args.some(a => /^--(?:pipe|define|eval|load|initdb|rebuilddb)|^-[DE]/.test(a)),
+  docker: args => args.includes('config') && args.some(a => /^-[a-zA-Z]*o|^--(?:output|lock)/.test(a)),
+  dnf: args => positional(args)[0] === 'history' && !/^(?:list|info)?$/.test(positional(args)[1] || ''),
+  nft: args => args.some(a => /[;\n{]/.test(a)) || args.some(a => /^-[a-zA-Z]*[fi]|^--(?:file|inter)/.test(a)),
+  nc: args => args.some(a => /^-[a-zA-Z]*[ecl]|^--(?:exec|sh-exec|lua-exec|listen)/.test(a)),
+  openssl: args => args.some(a => /^--?(?:sess_out|writerand|CAcreateserial|CAserial|CAkey|signkey|msgfile|keylogfile|config|engine|provider|provider-path)$/.test(a)),
+  apachectl: args => args.some(a => /^(?:-k|start|stop|restart|graceful|graceful-stop)$/.test(a)),
+};
+Object.assign(WRITING, { podman: WRITING.docker, yum: WRITING.dnf, ncat: WRITING.nc, apache2ctl: WRITING.apachectl });
+// Variables that change which program runs, or make it run another.
+const STEERING = /^(?:PATH|LD_\w+|IFS|ENV|BASH_\w+|SHELLOPTS|LESSOPEN|PAGER(?!=cat$)|GIT_(?:EXTERNAL_DIFF|SSH\w*|CONFIG\w*|EXEC_PATH|PAGER(?!=cat$)))\+?=/;
+
+// sed: every command of the script must be one that only prints or edits the text passing through.
+function sedLooks(args, vars) {
+  const scripts = [];
+  let given = false;
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (/^-[nErsuz]+$|^--(?:quiet|silent|regexp-extended|separate|unbuffered|null-data|posix|debug)$/.test(a)) continue;
+    if (/^-[nErsuz]*e$|^--expression$/.test(a)) { scripts.push(args[++i] ?? ''); given = true; continue; }
+    if (/^--expression=/.test(a)) { scripts.push(a.slice(13)); given = true; continue; }
+    if (/^-./.test(a)) return false;
+    if (!given) { scripts.push(a); given = true; }
+  }
+  return scripts.length > 0 && scripts.every(s => !vars.has(s) && sedScript(s));
+}
+function sedScript(s) {
+  let i = 0;
+  const skip = pattern => { pattern.lastIndex = i; const m = pattern.exec(s); if (m) i += m[0].length; return m; };
+  const until = d => { while (i < s.length && s[i] !== d) i += s[i] === '\\' ? 2 : 1; return i++ < s.length; };
+  const address = () => {
+    if (skip(/\d+(?:~\d+)?|\$|[+~]\d+/y)) return true;
+    if (s[i] === '/') { i++; if (!until('/')) return false; } else if (s[i] === '\\') { const d = s[i + 1]; i += 2; if (!d || !until(d)) return false; } else return true;
+    skip(/[IM]+/y);
+    return true;
+  };
+  for (;;) {
+    skip(/[\s;]+/y);
+    if (i >= s.length) return true;
+    if (!address()) return false;
+    if (skip(/\s*,\s*/y) && !address()) return false;
+    skip(/[\s!]+/y);
+    const command = s[i++];
+    if (command === undefined || !'{}pPdDnNgGhHxlz=FqQsybtT:aicrR#'.includes(command)) return false;   // w, W, e and anything unknown
+    if (command === 's' || command === 'y') {
+      const d = s[i++];
+      if (!d || /[\s\\]/.test(d) || !until(d) || !until(d)) return false;
+      if (command === 's') skip(/[gpiIMm0-9]+/y);
+    } else if ('lqQ'.includes(command)) skip(/\s*\d+/y);
+    else if ('btT:'.includes(command)) skip(/[^;\n}]*/y);
+    else if ('aicrR#'.includes(command)) skip(/(?:\\[\s\S]|[^\n\\])*/y);
+    if (!'{}'.includes(command) && !/^\s*(?:[;}#\n]|$)/.test(s.slice(i))) return false;
+  }
+}
+
+// curl and wget: only options known to leave no file behind and send no data.
+const CURL_LONG = /^--(?:silent|show-error|fail|fail-with-body|location|head|include|insecure|verbose|compressed|max-time|connect-timeout|retry|retry-delay|retry-max-time|retry-connrefused|retry-all-errors|user|header|user-agent|referer|proxy|noproxy|resolve|connect-to|interface|unix-socket|abstract-unix-socket|http[\d.]+|http2-prior-knowledge|ipv4|ipv6|tlsv[\d.]+|tls-max|cacert|capath|cert|key|ciphers|write-out|request|output|url|range|no-progress-meter|progress-bar|no-buffer|no-keepalive|max-redirs|max-filesize|speed-limit|speed-time|limit-rate|socks5|socks5-hostname|path-as-is|globoff|cookie|parallel|version|help)(?:=|$)/;
+function curlLooks(args) {
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (/%output\{/.test(a)) return false;
+    if (!/^-./.test(a)) continue;
+    let option = '', value = '';
+    if (a.startsWith('--')) {
+      if (!CURL_LONG.test(a)) return false;
+      const m = /^--(request|output)(?:=([\s\S]*))?$/.exec(a);
+      if (m) { option = m[1] === 'request' ? 'X' : 'o'; value = m[2] ?? args[++i] ?? ''; }
+    } else {
+      const m = /^-[#0-9fgGiIjkLlnNpqRsSvZBaVh]*([AbCeEHmPrtuUwxyYzXo])?([\s\S]*)$/.exec(a);
+      if (!m || !m[1] && m[2]) return false;
+      if (m[1]) { option = m[1]; value = m[2] || (args[++i] ?? ''); }
+      if (/%output\{/.test(value)) return false;
+    }
+    if (option === 'X' && !/^(?:GET|HEAD)$/i.test(value)) return false;
+    if (option === 'o' && value !== '/dev/null' && value !== '-') return false;
+  }
+  return true;
+}
+function wgetLooks(args) {
+  let quiet = args.includes('--spider');
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (!/^-./.test(a)) continue;
+    const m = /^(?:-[qSvd46]*O|--output-document(?=[=]|$)=?)([\s\S]*)$/.exec(a);
+    if (m) { if (!/^(?:-|\/dev\/null)$/.test(m[1] || (args[++i] ?? ''))) return false; quiet = true; continue; }
+    if (!/^(?:-nv|-[qSvd46]+|-[qSvd46]*[TtUw].*|--(?:spider|quiet|no-verbose|verbose|server-response|timeout|tries|no-check-certificate|user-agent|header|max-redirect|no-proxy|no-cache|connect-timeout|read-timeout|dns-timeout|wait|waitretry|inet4-only|inet6-only|content-on-error|retry-connrefused)(?:=.*)?)$/s.test(a)) return false;
+  }
+  return quiet;
+}
+
+// tar: listing, or extracting to standard output only.
+function tarLooks(args) {
+  const list = args.map((a, i) => (i === 0 && /^[a-zA-Z]+$/.test(a) ? '-' + a : a));
+  if (list.some(a => a.startsWith('--') && !/^--(?:list|extract|get|to-stdout|file|gzip|gunzip|ungzip|bzip2|xz|zstd|verbose|wildcards|no-wildcards|strip-components|directory|exclude|auto-compress|full-time|numeric-owner|occurrence)(?:=|$)/.test(a))) return false;
+  const letters = list.filter(a => /^-[^-]/.test(a)).map(a => a.slice(1).replace(/([fCTX]).*$/s, '$1')).join('');
+  if (!/^[tzjJavpxOfCTXkPhi]*$/.test(letters)) return false;
+  const extracts = letters.includes('x') || list.some(a => /^--(?:extract|get)$/.test(a));
+  return extracts ? letters.includes('O') || list.includes('--to-stdout') : letters.includes('t') || list.includes('--list');
+}
+
+// ip: what is asked of an object must be to show it (a prefix such as "s" means set for a link).
+function ipLooks(args) {
+  let w = args;
+  while (/^-./.test(w[0] || '')) {
+    if (/^-(?:b|force)/.test(w[0]) && !/^-br/.test(w[0])) return false;
+    w = w.slice(/^-(?:n|netns|f|family|rc|rcvbuf|l|loops)$/.test(w[0]) ? 2 : 1);
+  }
+  const [object = '', verb = ''] = w;
+  if (/^netns$/.test(object)) return verb === 'exec' ? w.length > 3 && looks(w.slice(3)) : /^(?:|list|ls|show|identify|pids)$/.test(verb);
+  return /^(?:|sh|sho|show|l|li|ls|lst|lis|list|get)$/.test(verb) || verb === 's' && /^(?:a|r)/.test(object);
+}
 
 function subcommandLooks(name, args) {
   const rest = positional(args);
@@ -66,11 +195,12 @@ function subcommandLooks(name, args) {
   return pattern.test(first);
 }
 
-// One simple command (no separators left), already split into words.
-function looks(list) {
-  let w = list.map(unquote);
+// One simple command (no separators left), already split into words. vars: the words holding a shell variable.
+function looks(list, vars = new Set()) {
+  let w = list;
   // Wrappers that run the rest unchanged.
   for (;;) {
+    if (STEERING.test(w[0] || '')) return false;
     if (/^\w+=/.test(w[0] || '')) { w = w.slice(1); continue; }
     if (w[0] === 'sudo' && !/^-/.test(w[1] || '')) { w = w.slice(1); continue; }
     if (w[0] === 'sudo' && w[1] === '-n') { w = w.slice(2); continue; }
@@ -84,8 +214,12 @@ function looks(list) {
   while (/^(?:do|then|else|elif|if|while|until|!|\{|\}|time)$/.test(w[0])) { w = w.slice(1); if (!w.length) return true; }
   if (/^(?:done|fi|\})$/.test(w[0]) && w.length === 1) return true;
   if (w[0] === 'for') return w[2] === 'in' || w.length === 2;
+  // Known by name only where the system keeps its programs: /srv/x/cat may be anything.
+  if (w[0].includes('/') && !/^\/(?:usr\/(?:local\/)?)?s?bin\/[^/]+$/.test(w[0])) return false;
   const name = w[0].replace(/^.*\//, '');
   const args = w.slice(1);
+
+  if (Object.hasOwn(WRITING, name) && WRITING[name](args)) return false;
 
   if (ALWAYS.has(name)) return true;
   if (LOOKING[name]) return subcommandLooks(name, args);
@@ -96,28 +230,15 @@ function looks(list) {
     case 'sort': return !hasFlag(args, '-o', '--output') && !cluster(args, 'o');
     case 'uniq': return positional(args).length <= 1;
     case 'find': return !args.some(a => /^-(?:delete|exec|execdir|ok|okdir|fprint|fprint0|fprintf|fls)$/.test(a));
-    case 'journalctl': return !args.some(a => /^--(?:rotate|vacuum-\w+|flush|sync|relinquish-var|setup-keys|update-catalog)/.test(a));
-    case 'sed': {
-      if (args.some(a => /^-[a-zA-Z]*i|^--in-place/.test(a))) return false;
-      return !args.some(a => /(?:^|[;{}\n])\s*[we]\b|\/[gpiImM0-9]*w\s|\/[gpiImM0-9]*e\b/.test(a));
-    }
+    case 'journalctl': return !args.some(a => /^--(?:rot|vac|fl|syn|rel|smart|setup|upd|cursor-f)/.test(a));
+    case 'sed': return sedLooks(args, vars);
     case 'awk': case 'gawk': case 'mawk':
-      return !args.some(a => /system\s*\(|>|\||getline|fflush|close\s*\(/.test(a));
-    case 'curl': {
-      if (args.some(a => /^-[a-zA-Z]*[dFTO]/.test(a) && /^-[a-zA-Z]+$/.test(a))) return false;
-      if (hasFlag(args, '--data', '--data-raw', '--data-binary', '--data-urlencode', '--form', '--upload-file', '--remote-name', '--remote-name-all', '--json')) return false;
-      for (let i = 0; i < args.length; i++) {
-        const a = args[i];
-        if (/^-[a-zA-Z]*X$/.test(a) || a === '--request') { if (!/^(?:GET|HEAD)$/i.test(args[i + 1] || '')) return false; }
-        else if (/^-[a-zA-Z]*X./.test(a)) { if (!/X(?:GET|HEAD)$/i.test(a)) return false; }
-        else if (/^--request=/.test(a) && !/=(?:GET|HEAD)$/i.test(a)) return false;
-        if (/^-[a-zA-Z]*o$/.test(a) || a === '--output') { if (args[i + 1] !== '/dev/null') return false; }
-        else if (/^-[a-zA-Z]*o./.test(a) && !/o\/dev\/null$/.test(a)) return false;
-        else if (/^--output=/.test(a) && a !== '--output=/dev/null') return false;
+      for (let i = 0; i < args.length && /^-/.test(args[i]); i++) {   // -f, -i, -p, -o … load or write files
+        if (/^-[Fv]$/.test(args[i])) i++; else if (!/^-[Fv]|^--(?:posix|traditional|re-interval|version)$/.test(args[i])) return false;
       }
-      return true;
-    }
-    case 'wget': return hasFlag(args, '--spider') || args.some((a, i) => (/^-[a-zA-Z]*O$/.test(a) || a === '--output-document') && args[i + 1] === '-') || args.some(a => /^-[a-zA-Z]*O-$/.test(a) || a === '--output-document=-');
+      return !args.some(a => vars.has(a) && /[{(]/.test(a) || /system\s*\(|>|\||getline|fflush|close\s*\(|@/.test(a));
+    case 'curl': return curlLooks(args);
+    case 'wget': return wgetLooks(args);
     case 'nginx': return args.length > 0 && args.every((a, i) => /^-(?:t|T|v|V|q)+$/.test(a) || (args[i - 1] === '-c' || a === '-c')) && args.some(a => /^-[tTvVq]*[tTvV]/.test(a));
     case 'sshd': return args.some(a => a === '-t' || a === '-T') && !args.some(a => !/^-[tTf]$/.test(a) && args[args.indexOf(a) - 1] !== '-f');
     case 'apachectl': case 'apache2ctl': return /^(?:-t|configtest|-S|-M|-v|-V)$/.test(args[0] || '');
@@ -125,7 +246,7 @@ function looks(list) {
     case 'crontab': return args.length === 1 && args[0] === '-l' || args.length === 3 && args[0] === '-l' && args[1] === '-u' || args.length === 3 && args[0] === '-u' && args[2] === '-l';
     case 'dpkg': return /^(?:-l|-L|-s|-S|--list|--listfiles|--status|--search|--get-selections|--print-architecture)$/.test(args[0] || '') || args[0] === '-l' ;
     case 'rpm': return /^-q[a-zA-Z]*$/.test(args[0] || '');
-    case 'ip': return !args.some(a => /^(?:add|del|delete|set|flush|change|replace|append|prepend|save|restore|monitor)$/.test(a));
+    case 'ip': return ipLooks(args);
     case 'iptables': case 'ip6tables':
       return args.some(a => /^-[a-zA-Z]*[SL]/.test(a) || a === '--list' || a === '--list-rules') && !args.some(a => /^-[a-zA-Z]*[AIDRFXPNZE]/.test(a) || /^--(?:append|insert|delete|replace|flush|delete-chain|policy|new-chain|zero|rename-chain)/.test(a));
     case 'nft': return /^(?:list|describe)$/.test(positional(args)[0] || '');
@@ -135,17 +256,9 @@ function looks(list) {
     case 'traceroute': case 'tracepath': case 'mtr': return true;
     case 'nc': case 'ncat': return cluster(args, 'z');
     case 'dmesg': return !args.some(a => /^-[a-zA-Z]*[cCDEn]|^--(?:clear|read-clear|console-off|console-on|console-level)/.test(a));
-    case 'sysctl': return !args.some(a => /^-[a-zA-Z]*w|^--write|=|^-p|^--load|^--system/.test(a));
+    case 'sysctl': return !args.some(a => /^-[a-zA-Z]*[wpf]|^--write|=|^--load|^--system/.test(a));
     case 'top': return cluster(args, 'b');
-    case 'tar': {
-      // Listing, or extracting to standard output only.
-      const modes = (args[0] || '').replace(/^-/, '');
-      const letters = /^[a-zA-Z]+$/.test(modes) ? modes : '';
-      if (/[cruA]/.test(letters) || hasFlag(args, '--create', '--append', '--update', '--delete', '--concatenate')) return false;
-      const list = letters.includes('t') || hasFlag(args, '--list');
-      const toStdout = letters.includes('x') && letters.includes('O') || hasFlag(args, '--to-stdout') || args.includes('-O');
-      return list || toStdout;
-    }
+    case 'tar': return tarLooks(args);
     default: return false;
   }
 }
@@ -191,7 +304,7 @@ function isReadOnly(command) {
   if (/\$\(|`/.test(text)) return false;                             // command substitution, even quoted
   const parts = segments(text);
   if (!parts) return false;
-  return parts.every(part => looks(words(part)));
+  return parts.every(part => { const list = words(part); return !!list && looks(list, variable(part)); });
 }
 
 module.exports = { isReadOnly };

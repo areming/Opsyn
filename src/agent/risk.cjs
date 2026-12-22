@@ -3,6 +3,7 @@
 // A false positive costs one click; a false negative can cost a server, so patterns are broad.
 const { createHash } = require('node:crypto');
 const { tr, N_ } = require('../i18n.cjs');
+const { SHELLS, INTERPRETERS, commandsOf } = require('./shell.cjs');
 
 // Cleaning up its own scratch files in /tmp is routine and needs no click.
 const TMP_CLEANUP = /^\s*rm\s+-[a-zA-Z]+(?:\s+\/tmp\/(?!\.\.)[^\s;&|*`$()<>]+)+\s*$/;
@@ -55,6 +56,46 @@ const COMMAND_RULES = [
   [/\bgit\s+(?:reset\s+--hard|clean\s+-\w*f|push\s+[^;&|]*(?:--force|-f\b))/, N_('丢弃或强制覆盖代码')],
   [/\bcrontab\s+-r\b/, N_('清空定时任务')],
 ];
+
+// The same actions read word by word (shell.cjs), for what the patterns above miss: options in
+// another place (rm data -rf, docker compose -f x.yml down, git -C dir reset --hard), quoted or split
+// words, and commands inside others (bash -c, xargs, find -exec, docker exec). Only ever adds to them.
+const DELETES = N_('删除文件或目录');
+const flag = (args, letters) => args.slice(0, args.includes('--') ? args.indexOf('--') : undefined).some(a => new RegExp('^-[a-zA-Z]*[' + letters + ']').test(a));
+// The subcommand, past options and their values: risky if it comes before a harmless one.
+const verb = (args, risky, harmless) => { const found = args.find(a => risky.test(a) || harmless.test(a)); return !!found && risky.test(found); };
+function commandRisk({ name, args, words, bulk }) {
+  if (/^\/etc\/(?:rc\.d\/)?init\.d\//.test(words[0] || '')) return /^(?:stop|restart|force-stop)$/.test(args[0] || '') ? N_('停止或重启服务') : null;
+  switch (name) {
+    case 'rm': return bulk || flag(args, 'rRf') || args.some(a => /^--(?:r|f)/.test(a)) ? DELETES : null;
+    case 'unlink': case 'rmdir': return bulk ? DELETES : null;
+    case 'find': return args.includes('-delete') ? DELETES : null;
+    case 'rsync': return args.some(a => /^--(?:del|delete(?:-[\w-]+)?|remove-source-files)$/.test(a)) ? DELETES : null;
+    case 'git': {
+      if (args.includes('reset') && args.includes('--hard') || args.includes('clean') && (flag(args, 'f') || args.includes('--force'))
+        || args.includes('push') && (flag(args.slice(args.indexOf('push')), 'f') || args.some(a => /^--force|^\+./.test(a)))) return N_('丢弃或强制覆盖代码');
+      return null;
+    }
+    case 'docker': case 'podman': case 'nerdctl': case 'docker-compose':
+      return verb(args, /^(?:rm|rmi|kill|stop|restart|down|prune)$/, /^(?:exec|run|logs|ps|inspect|images|build|pull|push|create|start|up|cp|top|stats|events|tag|history|port|diff|login|search|info|version|config|ls|list)$/) ? N_('停止或删除容器、镜像、卷') : null;
+    case 'kubectl': case 'oc': case 'helm':
+      return verb(args, /^(?:delete|uninstall|drain|scale)$/, /^(?:exec|get|describe|logs|apply|top|version|explain|list|status|install|upgrade|template|repo|show|search|create|run|cp)$/) ? N_('删除或缩容集群资源') : null;
+    case 'systemctl': {
+      const harmless = /^(?:status|show|cat|is-[\w-]+|list-[\w-]+|start|enable|unmask|reload|daemon-reload|edit|get-default|reset-failed)$/;
+      if (verb(args, /^(?:reboot|poweroff|halt|kexec)$/, harmless)) return N_('重启或关闭机器');
+      return verb(args, /^(?:stop|disable|mask|kill|isolate|(?:try-|cond|reload-or-|try-reload-or-)?restart)$/, harmless) ? N_('停止、重启或禁用服务') : null;
+    }
+    case 'service': return args.slice(1).some(a => /^(?:stop|restart|force-stop|--full-restart)$/.test(a)) || args[0] === '--full-restart' ? N_('停止或重启服务') : null;
+    case 'nginx': return args.some((a, i) => /^(?:stop|quit)$/.test(a) && args[i - 1] === '-s' || /^-s(?:stop|quit)$/.test(a)) ? N_('停止或重启服务') : null;
+    case 'crontab': return flag(args, 'r') ? N_('清空定时任务') : null;
+    case 'apt': case 'apt-get': case 'aptitude': case 'yum': case 'dnf': case 'zypper': case 'apk': case 'snap': case 'pacman':
+      return verb(args, /^(?:remove|purge|autoremove|autopurge|erase|del)$/, /^(?:install|list|show|search|info|update|upgrade|download)$/) || name === 'pacman' && args.some(a => /^-R/.test(a)) ? N_('卸载软件') : null;
+    case 'dpkg': return flag(args, 'rP') || args.some(a => /^--(?:remove|purge)$/.test(a)) ? N_('卸载软件') : null;
+    case 'rpm': return args.some(a => /^-e|^--erase$/.test(a)) ? N_('卸载软件') : null;
+    case 'chmod': case 'chown': case 'chgrp': return flag(args, 'R') || args.includes('--recursive') ? N_('批量改动权限或属主') : null;
+    default: return null;
+  }
+}
 
 const SENSITIVE_FILES = [
   [/(?:^|\/)(?:sshd_config|authorized_keys)$|^\/etc\/ssh\//, N_('改动 SSH 登录配置')],
@@ -113,7 +154,10 @@ function riskOf(name, args, extra = null) {
   if (name === 'run') {
     const command = String(args.command || '');
     const tmpCleanup = TMP_CLEANUP.test(command) && !/\/\.\.(?:\/|\s|$)/.test(command);
-    if (!tmpCleanup) for (const [pattern, reason] of COMMAND_RULES) if (pattern.test(command)) return tr(reason);
+    if (!tmpCleanup) {
+      for (const [pattern, reason] of COMMAND_RULES) if (pattern.test(command)) return tr(reason);
+      for (const unit of commandsOf(command).commands) { const reason = commandRisk(unit); if (reason) return tr(reason); }
+    }
   }
   const writes = name === 'write_file' || name === 'edit_file';
   if (writes) {
@@ -137,112 +181,65 @@ function riskOf(name, args, extra = null) {
 // wrapped. Script files are read from the server (service.cjs) and judged here by their content;
 // forms whose content cannot be known beforehand always need approval.
 
-const SHELLS = /^(?:ba|da|z|k|a)?sh$/;
-const INTERPRETERS = /^(?:python[\d.]*|perl|ruby|node|nodejs|php[\d.]*|lua)$/;
-// Flags after which the program is given inline (its text is in the command) or is a module, not a file.
-const INLINE = { shell: /^-[a-zA-Z]*c[a-zA-Z]*$/, other: /^-(?:c|e|E|m|r|p|pe|ne|-eval|-print|-check)$/ };
-
-// Words of one simple command, quotes removed, wrappers (VAR=, sudo, env, timeout…) skipped.
-function words(segment) {
-  let w = (segment.match(/'[^']*'|"[^"]*"|\S+/g) || []).map(x => x.replace(/^(['"])(.*)\1$/s, '$2'));
-  // Redirections (2>/dev/null, >out, < in) and their targets are not words of the command.
-  w = w.filter((x, i) => !/^\d*(?:[<>]|&>)/.test(x) && !/^\d*(?:[<>]{1,2}|&>|>&)$/.test(w[i - 1] || ''));
-  for (;;) {
-    if (/^(?:[{}!]|then|do|else|elif|if|while|until|time)$/.test(w[0] || '')) { w = w.slice(1); continue; }
-    if (/^\w+=/.test(w[0] || '')) { w = w.slice(1); continue; }
-    if (w[0] === 'sudo') { w = w.slice(1); while (/^-/.test(w[0] || '')) w = w.slice(/^-[ugCDhpTr]$/.test(w[0]) ? 2 : 1); continue; }
-    if (w[0] === 'timeout') { w = w.slice(1); while (/^-/.test(w[0] || '')) w = w.slice(1); w = w.slice(1); continue; }
-    if (/^(?:env|nohup|time|nice|ionice|setsid|stdbuf|exec|command)$/.test((w[0] || '').replace(/^\/(?:usr\/)?bin\//, ''))) { w = w.slice(1); while (/^-/.test(w[0] || '')) w = w.slice(1); continue; }
-    return w;
-  }
-}
-// Simple commands with the operator before each: [{ after, text }]. Separators inside quotes are text.
-function segments(command) {
-  const out = [], text = String(command || '');
-  let after = '', current = '', quote = '';
-  const flush = op => { if (current.trim()) out.push({ after, text: current.trim() }); current = ''; after = op; };
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i];
-    if (quote) { current += c; if (c === quote) quote = ''; else if (c === '\\' && quote === '"') current += text[++i] || ''; continue; }
-    if (c === '\\') { current += c + (text[++i] || ''); continue; }
-    if (c === "'" || c === '"') { quote = c; current += c; continue; }
-    const two = text.slice(i, i + 2);
-    if (two === '&&' || two === '||') { flush(two); i++; continue; }
-    if (c === '>' || c === '<') { current += c; if (text[i + 1] === '&') current += text[++i]; continue; }   // 2>&1 is no separator
-    if (';|&\n()'.includes(c)) { flush(c); continue; }
-    current += c;
-  }
-  flush('');
-  return out;
-}
 const DECODE_EXEC = /\b(?:exec|eval)\s*\([^\n]*(?:b64decode|\.decode\(|fromhex|decompress|atob\(|Buffer\.from)/;
 // The program run here does not appear in the command: text piped into a shell or an interpreter
 // reading its program from standard input, eval, command substitution run as a command, a shell
 // given a substituted or variable script, or code decoded and executed.
 function opaqueExecution(command) {
-  const text = String(command || '').replace(ECHOED, 'echo');
-  // What a substitution runs, also inside double quotes, is a command of its own.
-  for (const [, paren, tick] of text.matchAll(/\$\(([^()]*)\)|`([^`]*)`/g)) { const inner = paren ?? tick; if (inner && inner !== text && opaqueExecution(inner)) return opaqueExecution(inner); }
-  const opaque = DECODE_EXEC.test(text) || /(?:^|[;&|\n]|&&|\|\|)\s*(?:\$\(|`)/.test(text) || /\b(?:(?:ba|da|z|k)?sh|source|\.)\s+<\(/.test(text)
-    || segments(text).some(({ after, text: seg }) => {
-      if (/^(?:\$\(|`)/.test(seg)) return true;
-      const w = words(seg); const name = (w[0] || '').replace(/^.*\//, '');
-      if (name === 'eval') return true;
-      if (SHELLS.test(name) && w.slice(1).some((a, i, rest) => INLINE.shell.test(a) && /[$`]/.test(rest[i + 1] || ''))) return true;
-      if (after !== '|' || !(SHELLS.test(name) || INTERPRETERS.test(name))) return false;
-      const args = w.slice(1);
-      const kind = SHELLS.test(name) ? 'shell' : 'other';
-      if (args.some(a => INLINE[kind].test(a))) return false;                  // the program is in the command
-      const end = args.indexOf('--');
-      const before = end < 0 ? args : args.slice(0, end);
-      if (before.includes('-s') || before.includes('-')) return true;
-      return !before.some(a => !a.startsWith('-'));                            // no script file: it reads the pipe
-    });
+  const text = String(command || '');
+  const opaque = DECODE_EXEC.test(text.replace(ECHOED, 'echo')) || commandsOf(text).commands.some(({ after, words, name, call, procsub, bulk, remoteShell, tooDeep }) => {
+    if (tooDeep || name === 'eval' || /^(?:\$\(|`)/.test(words[0] || '')) return true;
+    if (procsub && (SHELLS.test(name) || name === 'source' || words[0] === '.')) return true;
+    if (SHELLS.test(name) && /[$`]/.test(call.program || '')) return true;
+    if (remoteShell && after === '|') return true;                             // piped into a shell on another host
+    if (!call || after !== '|') return false;
+    return !!call.stdin && (!call.program || bulk);                            // no script file: it reads the pipe
+  });
   return opaque ? tr(N_('执行无法事先看到内容的命令（解码后执行、eval、管道交给解释器或执行命令替换）')) : null;
 }
 
 // Installed programs run by full path are judged by their names, not read.
 const SYSTEM = /^\/(?:usr\/(?:s?bin|lib\d*|libexec)|s?bin|snap\/bin)\//;
 
-// Script files a command runs: [{ path, kind: 'shell' | 'other' | 'direct', unresolved }]. Commands
+// Programs for other languages written into the command (inline with -c / -e, or as a heredoc):
+// what they delete or stop is held as it is in a script file. The command's own rules already see them as text.
+function inlineProgramRisk(command) {
+  const programs = commandsOf(command).commands.flatMap(({ name, call, program }) => [INTERPRETERS.test(name) && call?.program, program]).filter(Boolean);
+  for (const program of programs) for (const [pattern, reason] of CODE_RULES) if (pattern.test(program)) return tr(reason);
+  return null;
+}
+
+// Script files a command runs: [{ path, kind: 'shell' | 'other' | 'direct', unresolved, rewritten }]. Commands
 // start in the login's home folder, where SFTP resolves relative paths too; a cd earlier in the same
-// command moves that. A path that depends on a variable, a glob or a cd we cannot follow is unresolved.
+// command moves that. A path that depends on a variable, a glob or a cd we cannot follow is unresolved;
+// one written earlier in the same command is rewritten: what is on the server now is not what will run.
+// Scripts inside a container or on another host cannot be read from here and are not listed.
 function scriptTargets(command) {
-  const { posix } = require('node:path');
   const out = [];
-  let cwd = '';                                              // '' = home; null = not known
-  const home = p => p === '~' ? '' : p.startsWith('~/') ? p.slice(2) : p;
-  for (const { text } of segments(command)) {
-    const w = words(text);
-    if (!w.length) continue;
-    if (w[0] === 'cd' || w[0] === 'pushd') {
-      const to = home(w[1] && w[1] !== '--' ? w[1] : '~');
-      cwd = /[$`~*?]/.test(to) || to === '-' || cwd === null && !to.startsWith('/') ? null : to.startsWith('/') ? to : posix.join(cwd, to);
-      continue;
-    }
-    const name = w[0].replace(/^.*\//, '');
-    const args = w.slice(1);
+  const { commands, resolve } = commandsOf(command);
+  for (const { words, name, args, call, stdin, cwd, elsewhere, rewrites } of commands) {
+    if (elsewhere || !words.length) continue;
     let path = '', kind = '';
-    if (SHELLS.test(name) || name === 'source' || w[0] === '.') {
-      if (args.some(a => INLINE.shell.test(a) || a === '-s' || a.startsWith('<') || /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))) continue;   // -n: syntax check, nothing runs
+    if (call) {
+      kind = SHELLS.test(name) ? 'shell' : 'other';
+      path = call.check ? '' : call.file || (call.stdin && !call.program ? stdin : '');
+    } else if (name === 'source' || words[0] === '.') {
       path = args.find(a => !a.startsWith('-')) || ''; kind = 'shell';
-    } else if (INTERPRETERS.test(name)) {
-      if (args.some(a => INLINE.other.test(a) || a.startsWith('<'))) continue;
-      path = args.find(a => !a.startsWith('-')) || ''; kind = 'other';
-    } else if (w[0].includes('/')) {
-      path = w[0]; kind = 'direct';
+    } else if (words[0].includes('/')) {
+      path = words[0]; kind = 'direct';
     }
-    if (!path || path === '-' || kind === 'direct' && SYSTEM.test(path)) continue;
-    path = home(path);
-    if (/[$`*?~]/.test(path) || !path.startsWith('/') && cwd === null) { out.push({ path, kind, unresolved: true }); continue; }
-    out.push({ path: path.startsWith('/') ? path : posix.join(cwd, path), kind, unresolved: false });
+    if (!path || path === '-' || /^(?:\$\(|`|[<>]\()/.test(path) && kind === 'direct' || kind === 'direct' && SYSTEM.test(path)) continue;
+    const at = path.replace(/^~(?=\/|$)/, '');
+    const full = /[$`*?~]/.test(at) ? null : resolve(path, cwd);
+    if (full === null) { out.push({ path: path.replace(/^~\//, ''), kind, unresolved: true }); continue; }
+    out.push({ path: full, kind, unresolved: false, ...(rewrites.has(full) ? { rewritten: true } : {}) });
   }
   return out;
 }
 
 // Programs in other languages: the shell commands they hold, and calls that delete or stop things.
 const CODE_RULES = [
-  [/\bshutil\.rmtree\b|\bos\.(?:remove|unlink|rmdir|removedirs)\s*\(|\.unlink\(\s*\)|\.rmdir\(\s*\)|\bfs\.(?:rmSync|rm|unlinkSync|unlink|rmdirSync|rmdir)\s*\(|\bFileUtils\.rm(?:_rf|_r)?\b|\b(?:unlink|rmtree)\s*\(/, N_('删除文件或目录')],
+  [/\bshutil\.rmtree\b|\bos\.(?:remove|unlink|rmdir|removedirs)\s*\(|\.unlink\(\s*\)|\.rmdir\(\s*\)|\bfs\.(?:rm|unlink|rmdir)\s*\(|\b(?:rmSync|unlinkSync|rmdirSync)\s*\(|\bFileUtils\.rm(?:_rf|_r)?\b|\b(?:unlink|rmtree)\s*\(/, N_('删除文件或目录')],
   [/["']rm["']\s*,\s*["']-[a-zA-Z]*[rRf]/, N_('删除文件或目录')],
   [/["']systemctl["']\s*,\s*["'](?:stop|restart|disable|mask|kill|isolate|reboot|poweroff|halt)["']/, N_('停止、重启或禁用服务')],
   [/["'](?:shutdown|reboot|poweroff|halt)["']/, N_('重启或关闭机器')],
@@ -272,4 +269,4 @@ function approvalKey(name, args, scripts = []) {
   return JSON.stringify([name, args.hostId || '', what, ...(ran.length ? [ran] : [])]);
 }
 
-module.exports = { riskOf, approvalKey, opaqueExecution, scriptTargets, scriptRisk, LEVELS, EXTRA_RULES, DEFAULT_LEVELS, levelRules };
+module.exports = { riskOf, approvalKey, opaqueExecution, scriptTargets, scriptRisk, inlineProgramRisk, LEVELS, EXTRA_RULES, DEFAULT_LEVELS, levelRules };

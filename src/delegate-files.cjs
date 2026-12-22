@@ -27,11 +27,13 @@ const crypto = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 const { localAdapter, remoteAdapter, transferTree, mkdirp, scanTree, replaceRemote } = require('./sftp-ops.cjs');
 const { riskOf } = require('./agent/risk.cjs');
-const atomicFile = require('./atomic-file.cjs');
+const { readJson, writeJson } = require('./json-file.cjs');
 
 const LIMITS = { items: 20, files: 10000, bytes: 20 * 1024 ** 3 };
 const RESUMABLE = 16 * 1024 * 1024;   // files this large keep their partial when a transfer is cut
 const MAX_RECORDS = 200;
+const SAVE_EVERY_MS = 2000;           // what is in place already is noted this often while files move
+const HASH_AT_ONCE = 8;               // local files read side by side for their sha256
 // Files that hold keys or credentials: reading them is the requester's call to make, knowingly.
 const SECRET_FILES = [
   /(?:^|\/)id_(?:rsa|dsa|ecdsa|ed25519)(?:_sk)?$/,
@@ -69,7 +71,7 @@ class FileTransfers {
     this.reported = new Map();
     this.controllers = new Map();
     this.waiters = new Set();
-    this.records = read(this.file).filter(r => r && typeof r.id === 'string');
+    this.records = readJson(this.file, []).filter(r => r && typeof r.id === 'string');
     let stale = false;
     for (const record of this.records) {
       // Records from 3.1.9 predate sync, copy and resume.
@@ -354,11 +356,6 @@ class FileTransfers {
       await call(sftp, 'setstat', original.path, { mode: original.mode }).catch(() => {});
       if (Number.isInteger(original.uid)) await call(sftp, 'setstat', original.path, { uid: original.uid, gid: original.gid }).catch(() => {});
     }
-    // What we put there, as it is now: undo leaves alone anything changed after this.
-    for (const placed of [...record.newFiles, ...record.overwrites]) {
-      const now = await remote.stat(placed.path);
-      if (now) placed.after = { size: now.size, modified: now.modified };
-    }
     record.verified = await this.verify(record, ends);
   }
 
@@ -380,6 +377,7 @@ class FileTransfers {
   // skipped; large files keep their partial, so a resume continues them.
   async moveAll(record, ends, where, signal) {
     const overwrites = new Set(record.overwrites.map(o => o.path)), done = new Set(record.done);
+    const placed = new Map(writesServer(record) ? [...record.newFiles, ...record.overwrites].map(p => [p.path, p]) : []);
     for (const item of record.items) {
       const [targetDirectory, name] = where(item);
       const base = { ...record.progress };
@@ -394,7 +392,13 @@ class FileTransfers {
         },
         partialName: destination => `${destination}.opsyn-${record.id.slice(2, 10)}.part`,
         keepPartial: entry => entry.size >= RESUMABLE,
-        onFileDone: destination => record.done.push(destination),
+        onFileDone: async destination => {
+          record.done.push(destination);
+          // What we put there, as it is now: undo leaves alone anything changed after this.
+          const ours = placed.get(destination);
+          if (ours) { const now = await ends.to.stat(destination).catch(() => null); if (now) ours.after = { size: now.size, modified: now.modified }; }
+          if (Date.now() - (this.savedAt || 0) > SAVE_EVERY_MS) this.save();   // a crash must not forget what is ours
+        },
         onProgress: p => {
           record.progress = { ...record.progress, files_done: base.files_done + p.filesDone, bytes_done: base.bytes_done + p.bytesDone };
           if (Date.now() - (this.reported.get(record.id) || 0) > 250) { this.reported.set(record.id, Date.now()); this.onUpdate(this.view(record)); }
@@ -408,7 +412,11 @@ class FileTransfers {
   async verify(record, ends) {
     const files = record.items.flatMap(i => i.files);
     const sums = async (side, list) => {
-      if (!side) return new Map(await Promise.all(list.map(async p => [p, await sha256(p)])));
+      if (!side) {
+        const found = new Map(), rest = [...list];   // a few at a time: thousands of open files at once are refused
+        await Promise.all(Array.from({ length: HASH_AT_ONCE }, async () => { for (let p; (p = rest.shift()) !== undefined;) found.set(p, await sha256(p)); }));
+        return found;
+      }
       try { return await remoteSums(side.ssh, list); } catch { return new Map(); }
     };
     const read = await sums(ends.source, files.map(f => f.source));
@@ -446,15 +454,19 @@ class FileTransfers {
     try {
       const sftp = await ssh.sftp();
       const remote = remoteAdapter(sftp);
+      // Is what is there now still what this transfer put there (null: nothing is there)? A file it is not
+      // known to have placed is never taken for its own: the transfer may have stopped because of it.
+      const done = new Set(record.done), sizes = new Map(record.items.flatMap(i => i.files).map(f => [f.target, f.size]));
       const unchanged = async placed => {
         const now = await remote.stat(placed.path);
         if (!now) return null;
-        return !placed.after || (now.size === placed.after.size && now.modified === placed.after.modified);
+        if (placed.after) return now.size === placed.after.size && now.modified === placed.after.modified;
+        return done.has(placed.path) && now.size === sizes.get(placed.path);
       };
       for (const placed of record.newFiles) {
         const state = await unchanged(placed);
         if (state === null) continue;
-        if (!state) { report.kept.push({ path: placed.path, why: tr('之后被改过，没有删除') }); continue; }
+        if (!state) { report.kept.push({ path: placed.path, why: placed.after || done.has(placed.path) ? tr('之后被改过，没有删除') : tr('不是这次传输放的（或无法确认），没有删除') }); continue; }
         await call(sftp, 'unlink', placed.path);
         report.removed.push(placed.path);
       }
@@ -464,6 +476,11 @@ class FileTransfers {
         const original = record.overwrites.find(o => o.path === target) || record.deletes.find(d => d.path === target);
         const wasDeleted = record.deletes.includes(original);
         if (wasDeleted && !record.deleted.includes(target)) { await call(sftp, 'unlink', backup).catch(() => {}); continue; }   // never deleted
+        // Never overwritten: the original is still in place, there is nothing to bring back.
+        if (!wasDeleted && !original.after && !done.has(target)) {
+          const now = await remote.stat(target);
+          if (now && now.size === original.size && now.modified === original.modified) { await call(sftp, 'unlink', backup).catch(() => {}); continue; }
+        }
         const state = await unchanged(wasDeleted ? { path: target } : { path: target, after: original.after });
         if (wasDeleted ? state !== null : state === false) {
           report.kept.push({ path: target, why: (wasDeleted ? tr('删除之后又有了同名文件') : tr('之后被改过')) + tr('，没有恢复（原文件备份在 ') + backup + tr('）') });
@@ -581,7 +598,7 @@ class FileTransfers {
     for (const waiter of [...this.waiters]) if (waiter.record.state !== waiter.before) waiter.resolve();
     this.onChange();
   }
-  save() { write(this.file, this.records); }
+  save() { this.savedAt = Date.now(); writeJson(this.file, this.records); }
 }
 
 // How an item reads to the requester: local / remote for transfers with this computer, from / to
@@ -660,13 +677,6 @@ function realish(target) {
 // compared without it; on Linux they are different files.
 function comparable(target, platform = process.platform) {
   return platform === 'win32' || platform === 'darwin' ? target.normalize('NFC').toLowerCase() : target;
-}
-
-function read(file) { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return []; } }
-function write(file, data) {
-  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
-  try { fs.writeFileSync(temporary, JSON.stringify(data), { mode: 0o600 }); atomicFile.renameSync(temporary, file); }
-  finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
 }
 
 module.exports = { FileTransfers, comparable, SECRET_FILES, LIMITS };

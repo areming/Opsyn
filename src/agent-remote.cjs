@@ -12,6 +12,18 @@ const call = (object, method, ...args) => new Promise((resolve,reject) => object
 // The largest text file the assistant reads or writes whole.
 const FILE_LIMIT = 1024 * 1024;
 
+// A replaced file is a new one: give it the owner and mode the old one had. False when the login may not
+// (it is not root and the file belongs to someone else). chown first: it clears set-id bits.
+async function keepOwner(sftp, file, { uid, gid, mode }) {
+  let kept = true;
+  if (Number.isInteger(uid) && Number.isInteger(gid) && typeof sftp.chown === 'function') {
+    try { const now = await call(sftp,'lstat',file); if (now.uid !== uid || now.gid !== gid) await call(sftp,'chown',file,uid,gid); }
+    catch { kept = false; }
+  }
+  await call(sftp,'chmod',file,mode).catch(() => {});
+  return kept;
+}
+
 class AgentRemote {
   constructor({ routes, credentials, verify, signal, recoveryId=null, onFileChange=()=>{}, onStagingChange=()=>{}, onOutput = ()=>{} }) { this.routes = routes; this.credentials = credentials; this.verify = verify; this.signal = signal; this.onOutput=onOutput; this.onFileChange=onFileChange;this.onStagingChange=onStagingChange;this.connections = new Map(); this.jobs = new Map(); this.connecting = new Map();this.recoveryId=/^[a-f0-9-]{36}$/.test(recoveryId||'')?recoveryId:null; }
   async connection(hostId) {
@@ -80,7 +92,7 @@ class AgentRemote {
     const ssh = await this.connection(hostId);
     let timer;
     const cancel = () => ssh.close(); this.signal.addEventListener('abort',cancel,{ once:true });
-    try { return await Promise.race([action(), new Promise((_,reject) => { timer = setTimeout(() => { ssh.close(); reject(new Error(tr('远程文件操作超时，需核对实际状态'))); },timeout); })]); }
+    try { return await Promise.race([action(), new Promise((_,reject) => { timer = setTimeout(() => { ssh.close(); reject(Object.assign(new Error(tr('远程文件操作超时，需核对实际状态')),{ unknown:true })); },timeout); })]); }
     finally { clearTimeout(timer); this.signal.removeEventListener('abort',cancel); }
   }
   async uploadAttachment(hostId,directory,item,data,onProgress=()=>{}) {
@@ -108,47 +120,62 @@ class AgentRemote {
     },120000);
   }
   async readFile(hostId, filename, limit = FILE_LIMIT) {
+    const { data, ...file } = await this.readBytes(hostId,filename,limit);
+    return file;
+  }
+  // With the bytes as they are (data): a copy of the file must be made from these, never from the decoded
+  // text, which loses whatever is not UTF-8 (GBK, Latin-1 …).
+  async readBytes(hostId, filename, limit = FILE_LIMIT) {
     return this.bounded(hostId, async () => {
       const { sftp } = await this.file(hostId,filename), stat = await call(sftp,'stat',filename);
       if (!stat.isFile()) throw new Error(tr('只能读取普通文件'));
       const chunks = []; let bytes = 0;
       await new Promise((resolve,reject) => { const stream = sftp.createReadStream(filename,{ start:0, end:limit-1 }); stream.on('data',chunk => { chunks.push(chunk); bytes += chunk.length; if (bytes > limit) stream.destroy(new Error(tr('文件读取超限'))); }); stream.on('end',resolve); stream.on('error',reject); });
       const data = Buffer.concat(chunks); if (data.includes(0)) throw Object.assign(new Error(tr('文件似乎是二进制，请通过终端工具选择合适的检查方式')), { binary: true });
-      return { hostId, path: filename, size: stat.size, modifiedAt: new Date(stat.mtime*1000).toISOString(), content: data.toString('utf8'), truncated: stat.size > data.length, sha256: stat.size > data.length ? null : hash(data) };
+      const truncated = stat.size > data.length, content = data.toString('utf8');
+      // (Cut at the limit, the last character may be half there: that says nothing about the encoding.)
+      const notUtf8 = truncated ? content.slice(0,-4).includes('\uFFFD') : !Buffer.from(content,'utf8').equals(data);
+      return { hostId, path: filename, size: stat.size, modifiedAt: new Date(stat.mtime*1000).toISOString(), content, truncated, sha256: truncated ? null : hash(data), ...(notUtf8 ? { notUtf8 } : {}), data };
     });
   }
   async writeFile(hostId, filename, content, expectedSha256) {
     if (typeof content !== 'string' || Buffer.byteLength(content) > FILE_LIMIT) throw new Error(tr('文件内容上限 1 MB'));
     if (typeof expectedSha256 !== 'string' || !/^(missing|[a-f0-9]{64})$/.test(expectedSha256)) throw new Error(tr('需先读取文件并提供 sha256；新文件填写 missing'));
     return this.bounded(hostId, async () => {
-      const { sftp } = await this.file(hostId,filename); let previous, mode = 0o600;
-      try { const stat = await call(sftp,'lstat',filename); if (!stat.isFile()) throw new Error(tr('不替换目录或符号链接')); mode = stat.mode & 0o777; previous = await this.readFile(hostId,filename); }
+      const { sftp } = await this.file(hostId,filename); let previous, owner = {}, mode = 0o600;
+      try { const stat = await call(sftp,'lstat',filename); if (!stat.isFile()) throw new Error(tr('不替换目录或符号链接')); mode = stat.mode & 0o777; owner = { uid:stat.uid,gid:stat.gid }; previous = await this.readBytes(hostId,filename); }
       catch (error) { if (error.code !== 2) throw error; }
       if (previous ? previous.sha256 !== expectedSha256 : expectedSha256 !== 'missing') throw new Error(tr('文件内容已变化或过大，请重新读取，不能按旧内容覆盖'));
       const write = (file,text,flags) => new Promise((resolve,reject) => { const stream = sftp.createWriteStream(file,{ flags, mode }); stream.on('error',reject); stream.on('close',resolve); stream.end(text); });
       const recoveryDirectory=this.recoveryId?'/tmp/opsyn-recovery-'+this.recoveryId:null;
       if(recoveryDirectory){try{await call(sftp,'mkdir',recoveryDirectory,{mode:0o700});}catch(e){const stat=await call(sftp,'lstat',recoveryDirectory);if(!stat.isDirectory())throw new Error(tr('任务恢复目录不安全'));}await call(sftp,'chmod',recoveryDirectory,0o700);}
       const backup = previous ? recoveryDirectory?posix.join(recoveryDirectory,hash(filename)+'-'+randomUUID()+'.original'):filename+'.opsyn-backup-'+randomUUID() : null;
-      if (backup) await write(backup,previous.content,'wx');
-      const record={id:randomUUID(),hostId,path:filename,backup,sha256:hash(content),bytes:Buffer.byteLength(content),recovery:recoveryDirectory?{directory:recoveryDirectory,backup,existed:!!previous,originalSha256:previous?.sha256||null,mode}:undefined};
+      if (backup) await write(backup,previous.data,'wx');
+      const record={id:randomUUID(),hostId,path:filename,backup,sha256:hash(content),bytes:Buffer.byteLength(content),recovery:recoveryDirectory?{directory:recoveryDirectory,backup,existed:!!previous,originalSha256:previous?.sha256||null,mode,...owner}:undefined};
       if(recoveryDirectory)this.onFileChange({...record,state:'prepared'});
       // Exclusive temporary file; standard SFTP rename is used after a checked read.
       const temporary = filename+'.opsyn-'+randomUUID()+'.tmp';
+      let replacing = false;
       try {
         await write(temporary,content,'wx');
+        const kept = !previous || await keepOwner(sftp,temporary,{ ...owner,mode });
+        replacing = true;
         if (previous && typeof sftp.ext_openssh_rename === 'function') {
           try { await call(sftp,'ext_openssh_rename',temporary,filename); }
-          catch (error) { if (error.code !== 8 && !/not supported|does not support/i.test(error.message)) throw error; throw new Error(tr('服务器不支持原子替换，原文件保持不变；可由命令工具明确完成替换。备份：')+backup); }
+          catch (error) { if (error.code !== 8 && !/not supported|does not support/i.test(error.message)) throw error; throw Object.assign(new Error(tr('服务器不支持原子替换，原文件保持不变；可由命令工具明确完成替换。备份：')+backup),{ refused:true }); }
         } else await call(sftp,'rename',temporary,filename);
-        if(recoveryDirectory)this.onFileChange({...record,state:'applied'});return record;
-      } catch(error){if(recoveryDirectory)this.onFileChange({...record,state:'unknown'});throw error;
+        if(recoveryDirectory)this.onFileChange({...record,state:'applied'});return kept?record:{...record,ownerChanged:true};
+      } catch(error){
+        // No answer to the rename (the connection dropped): it may have been carried out.
+        if(replacing&&typeof error.code!=='number'&&!error.refused)error.unknown=true;
+        if(recoveryDirectory)this.onFileChange({...record,state:'unknown'});throw error;
       } finally { await call(sftp,'unlink',temporary).catch(() => {}); }
     });
   }
   ownRecoveryDirectory(directory){return !!this.recoveryId&&directory==='/tmp/opsyn-recovery-'+this.recoveryId;}
   async undoWrite(record){
     const {hostId,path:filename,sha256,recovery:r}=record;if(!this.recoveryId||!this.ownRecoveryDirectory(r?.directory)||r.backup&&!r.backup.startsWith(r.directory+'/'))throw new Error(tr('撤销记录无效'));
-    return this.bounded(hostId,async()=>{const {sftp}=await this.file(hostId,filename);let current;try{current=await this.readFile(hostId,filename);}catch(error){if(error.code===2&&!r.existed)return {hostId,path:filename,restored:true,verified:true};throw error;}if(r.existed&&current.sha256===r.originalSha256)return {hostId,path:filename,restored:true,verified:true};if(current.sha256!==sha256)throw new Error(tr('文件在任务之后发生变化，未覆盖：')+filename);if(r.existed){const original=await this.readFile(hostId,r.backup);if(original.sha256!==r.originalSha256)throw new Error(tr('原文件材料校验失败'));const temporary=filename+'.opsyn-undo-'+randomUUID()+'.tmp';try{await new Promise((resolve,reject)=>{const stream=sftp.createWriteStream(temporary,{flags:'wx',mode:r.mode});stream.on('error',reject);stream.on('close',resolve);stream.end(original.content);});if(typeof sftp.ext_openssh_rename!=='function')throw new Error(tr('服务器不支持原子恢复'));await call(sftp,'ext_openssh_rename',temporary,filename);await call(sftp,'chmod',filename,r.mode);}finally{await call(sftp,'unlink',temporary).catch(()=>{});}const verified=await this.readFile(hostId,filename);if(verified.sha256!==r.originalSha256)throw new Error(tr('恢复后文件哈希校验失败'));}else{await call(sftp,'unlink',filename);try{await call(sftp,'lstat',filename);throw new Error(tr('撤销后文件仍存在'));}catch(error){if(error.code!==2)throw error;}}return {hostId,path:filename,restored:true,verified:true};});
+    return this.bounded(hostId,async()=>{const {sftp}=await this.file(hostId,filename);let current;try{current=await this.readFile(hostId,filename);}catch(error){if(error.code===2&&!r.existed)return {hostId,path:filename,restored:true,verified:true};throw error;}if(r.existed&&current.sha256===r.originalSha256)return {hostId,path:filename,restored:true,verified:true};if(current.sha256!==sha256)throw new Error(tr('文件在任务之后发生变化，未覆盖：')+filename);if(r.existed){const original=await this.readBytes(hostId,r.backup);if(original.sha256!==r.originalSha256)throw new Error(tr('原文件材料校验失败'));const temporary=filename+'.opsyn-undo-'+randomUUID()+'.tmp';try{await new Promise((resolve,reject)=>{const stream=sftp.createWriteStream(temporary,{flags:'wx',mode:r.mode});stream.on('error',reject);stream.on('close',resolve);stream.end(original.data);});await keepOwner(sftp,temporary,r);if(typeof sftp.ext_openssh_rename!=='function')throw new Error(tr('服务器不支持原子恢复'));await call(sftp,'ext_openssh_rename',temporary,filename);await call(sftp,'chmod',filename,r.mode);}finally{await call(sftp,'unlink',temporary).catch(()=>{});}const verified=await this.readFile(hostId,filename);if(verified.sha256!==r.originalSha256)throw new Error(tr('恢复后文件哈希校验失败'));}else{await call(sftp,'unlink',filename);try{await call(sftp,'lstat',filename);throw new Error(tr('撤销后文件仍存在'));}catch(error){if(error.code!==2)throw error;}}return {hostId,path:filename,restored:true,verified:true};});
   }
   async cleanRecovery(records){for(const record of records){const r=record.recovery;if(!r||!this.recoveryId||!this.ownRecoveryDirectory(r.directory))throw new Error(tr('清理记录无效'));await this.bounded(record.hostId,async()=>{const {sftp}=await this.file(record.hostId,r.directory);if(r.backup){if(posix.dirname(r.backup)!==r.directory)throw new Error(tr('清理路径不属于本任务'));await call(sftp,'unlink',r.backup).catch(e=>{if(e.code!==2)throw e;});}await call(sftp,'rmdir',r.directory).catch(e=>{if(e.code!==2&&e.code!==4)throw e;});});}return {cleaned:true};}
   async cleanStaging(record){

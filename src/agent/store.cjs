@@ -5,25 +5,11 @@ const { DEFAULT_LEVELS, EXTRA_RULES } = require('./risk.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const atomicFile = require('../atomic-file.cjs');
+const { readJson, writeJson } = require('../json-file.cjs');
 
 const MAX_TASKS = 200;
 const COALESCE_MS = 300;
 const now = () => new Date().toISOString();
-
-function writeJson(file, data) {
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    fs.writeFileSync(temporary, JSON.stringify(data), { mode: 0o600 });
-    atomicFile.renameSync(temporary, file);
-  } finally {
-    if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
-  }
-}
-
-function readJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
-}
 
 class TaskStore {
   constructor(directory, vault) {

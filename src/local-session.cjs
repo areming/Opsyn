@@ -36,6 +36,7 @@ const localFiles = {
     fs.mkdir(dir, { mode: attributes?.mode ?? 0o755 }, settle(callback));
   },
   chmod: (file, mode, callback) => fs.chmod(file, mode, settle(callback)),
+  chown: (file, uid, gid, callback) => fs.chown(file, uid, gid, settle(callback)),
   unlink: (file, callback) => fs.unlink(file, settle(callback)),
   rmdir: (dir, callback) => fs.rmdir(dir, settle(callback)),
   // SFTP rename never replaces an existing file: link the new name (fails if it exists), drop the old.

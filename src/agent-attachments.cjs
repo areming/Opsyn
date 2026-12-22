@@ -13,7 +13,7 @@ class AgentAttachments {
     const owners=new Map(store.tasks.flatMap(t=>(t.attachments||[]).map(a=>[a.id,t.id])));
     for(const item of this.items) item.taskId=owners.get(item.id)||null;
     for(const item of [...this.items]) if(!item.taskId)this.drop(item.id);
-    this.save();
+    if(this.items.length)this.save();
   }
   save(){this.store.write('attachments.json',this.items);}
   get(id){const item=this.items.find(a=>a.id===id);if(!item)throw new Error(tr('附件不存在，请重新添加'));return item;}
