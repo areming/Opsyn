@@ -76,7 +76,7 @@ class LocalClient extends EventEmitter {
     // Like closing an SSH channel: the command loses its terminal side (hang-up) if still running.
     stream.close = () => { if (child.exitCode === null && child.signalCode === null) group('SIGHUP'); };
     child.stdout.on('data', chunk => stream.emit('data', chunk));
-    child.on('error', error => stream.emit('error', error));
+    child.on('error', error => setImmediate(() => stream.emit('error', error)));   // after the callback, when someone listens
     child.on('close', (code, signal) => {
       this.children.delete(child);
       stream.emit('exit', signal ? null : code, signal || undefined);

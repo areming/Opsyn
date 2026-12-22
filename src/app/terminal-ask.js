@@ -9,7 +9,7 @@
 // reply prompt hands the shell back. The conversation also shows on the assistant page.
 import { tr } from './i18n.mjs';
 import { api } from './ui.js';
-import { cellWidth, row, hang, questionOnScreen, editLine, inputWindow, waitLabel, themePaint, LONG_WAIT } from './term-text.mjs';
+import { cellWidth, row, hang, questionOnScreen, editLine, inputWindow, waitLabel, themePaint, tidy, LONG_WAIT } from './term-text.mjs';
 import { createPanel, panelKey, panelRows, answersOf, answerText } from './ask-panel.mjs';
 
 // ---- the shell line -------------------------------------------------------------------
@@ -200,7 +200,7 @@ class Session {
     this.credentials = await this.app.credentials(this.tab.hostId);
     const id = this.tab.aiTask?.id;
     let task = null;
-    try { task = id && await api.agentTask(id); } catch { /* deleted meanwhile */ }
+    try { task = id && tidy(await api.agentTask(id)); } catch { /* deleted meanwhile */ }
     if (!task) { this.tab.aiTask = null; return this.askFirst(); }
     // Continued: your last message and the last thing said are shown again, the rest is in the record.
     if (seen) this.printed = new Set(seen);
@@ -453,7 +453,8 @@ class Session {
     this.fetching = true;
     const epoch = this.epoch;
     try {
-      const [task, state] = await Promise.all([api.agentTask(this.taskId), api.agentState()]);
+      const [found, state] = await Promise.all([api.agentTask(this.taskId), api.agentState()]);
+      const task = tidy(found);
       if (this.phase !== 'ended' && !this.busy && epoch === this.epoch) this.sync(task, state.runningIds?.includes(this.taskId));
       else this.again = true;
     } catch { /* the next event retries */ }

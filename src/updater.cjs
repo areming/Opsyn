@@ -84,6 +84,10 @@ async function download({ fetch, installer, dir, onProgress, signal, alive }) {
   const hash = crypto.createHash(expected.algorithm);
   const out = fs.createWriteStream(partial);
   let received = 0, last = 0;
+  // A write that fails (the disk is full) stops the download with its reason; without a listener it
+  // would end the whole program, and the wait below would never be over.
+  const broken = new Promise((_, reject) => out.once('error', reject));
+  broken.catch(() => {});
   try {
     for await (const chunk of response.body) {
       const buffer = Buffer.from(chunk);
@@ -91,11 +95,11 @@ async function download({ fetch, installer, dir, onProgress, signal, alive }) {
       alive();
       if (received > installer.size) throw new Error(tr('下载的文件比发布页上的大，已停止'));
       hash.update(buffer);
-      if (!out.write(buffer)) await new Promise(resolve => out.once('drain', resolve));
+      if (!out.write(buffer)) await Promise.race([broken, new Promise(resolve => out.once('drain', resolve))]);
       const now = Date.now();
       if (now - last > 250) { last = now; onProgress({ received, total: installer.size }); }
     }
-    await new Promise((resolve, reject) => out.end(error => error ? reject(error) : resolve()));
+    await Promise.race([broken, new Promise((resolve, reject) => out.end(error => error ? reject(error) : resolve()))]);
   } catch (error) {
     out.destroy();
     fs.rmSync(partial, { force: true });
@@ -306,7 +310,7 @@ async function prepareMac({ file, bundle, version, dir, execFile }) {
 const SWAP_SCRIPT = `
 pid=$1 app=$2 staged=$3 reopen=$4 log=$5 open=$6
 i=0; while kill -0 "$pid" 2>/dev/null && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
-old="$app.old-$"
+old="$app.old-$$"
 if mv "$app" "$old" 2>>"$log"; then
   if mv "$staged" "$app" 2>>"$log"; then rm -rf "$old"; echo updated >>"$log"
   else mv "$old" "$app"; rm -rf "$staged"; echo "restored the old version" >>"$log"; fi

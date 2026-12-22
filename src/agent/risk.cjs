@@ -33,44 +33,94 @@ function changesFirewall(command) {
   return false;
 }
 
-const LOGIN_FILES = /sshd_config|authorized_keys|\/etc\/sudoers|\/etc\/shadow|\/etc\/passwd|\/etc\/fstab/;
-const SED_LOGIN_FILES = new RegExp('\\bsed\\s+(?:-\\S+\\s+)*-i[^;&|]*(?:' + LOGIN_FILES.source + ')');
-// One of those files named after something that writes, before the next ; & or |. Each stretch is read
-// once: as one pattern this took seconds on a long row of ">".
-function writesLoginFiles(command) {
-  const writer = />>?|\b(?:tee|cp|mv|rm|ln|install|truncate|chmod|chown)\b/g;
-  let read = 0;
-  for (let m; (m = writer.exec(command));) {
-    if (writer.lastIndex <= read) continue;   // in a stretch already read
-    const rest = command.slice(writer.lastIndex), end = rest.search(/[;&|]/);
-    const stretch = end < 0 ? rest : rest.slice(0, end);
-    if (LOGIN_FILES.test(stretch)) return true;
-    read = writer.lastIndex + stretch.length;
+// ---- patterns with a gap in them ---------------------------------------------------------------
+// "A, anything but ; & |, then B" as one regular expression starts over at every A and reads to the end
+// each time: seconds, on a long command made of nothing but A. These read the text once.
+
+// A tail found after one of the ends with none of stop in between. ends: ascending; stop, tail: global.
+function reaches(command, ends, stop, tail) {
+  let limit = -1, found = -1;
+  for (const end of ends) {
+    if (end <= limit) continue;   // in a stretch already read, from its start
+    stop.lastIndex = end;
+    limit = stop.exec(command)?.index ?? command.length;
+    if (found < end) { tail.lastIndex = end; found = tail.exec(command)?.index ?? Infinity; }
+    if (found <= limit) return true;
   }
-  return SED_LOGIN_FILES.test(command);
+  return false;
 }
+const endsOf = (command, head) => Array.from(command.matchAll(head), m => m.index + m[0].length);
+const gap = (head, stop, tail) => ({ test: command => reaches(command, endsOf(command, head), stop, tail) });
+
+// Where a program's options may end: after its name, then after each word starting with "-".
+function pastOptions(command, head) {
+  const out = [], option = /-\S+\s+/y;
+  let read = -1;
+  for (let at of endsOf(command, head)) {
+    if (at <= read) continue;   // among the options of one already followed
+    for (;;) {
+      out.push(at);
+      option.lastIndex = at;
+      if (!option.test(command)) break;
+      at = option.lastIndex;
+    }
+    read = at;
+  }
+  return out;
+}
+const startsAt = (command, at, word) => { word.lastIndex = at; return word.test(command); };
+// Name, options, then the word (sticky).
+const optioned = (head, word) => ({ test: command => pastOptions(command, head).some(at => startsAt(command, at, word)) });
+
+// Name (with the space after it), any plain words, then the verb (with the space before it).
+const worded = (head, verb) => ({ test: command => (command.match(/[\w\s-]+/g) || []).some(run => {
+  const m = head.exec(run);
+  if (!m) return false;
+  verb.lastIndex = m.index + m[0].length - 1;
+  return verb.test(run);
+}) });
+
+// Where something that writes a file has been named: what follows, up to the next ; & or |, is written to.
+const writerEnds = command => [
+  ...endsOf(command, />>?|\b(?:tee|cp|mv|rm|ln|install|truncate|chmod|chown)\b/g),
+  ...pastOptions(command, /\bsed\s+/g).filter(at => command.startsWith('-i', at)).map(at => at + 2),
+].sort((a, b) => a - b);
+const written = (stop, tail) => ({ test: command => reaches(command, writerEnds(command), stop, tail) });
+
+const LOGIN_FILES = /sshd_config|authorized_keys|\/etc\/sudoers|\/etc\/shadow|\/etc\/passwd|\/etc\/fstab/g;
+const LOGIN_FILE = new RegExp(LOGIN_FILES.source);
+const ACCOUNT = '(?:useradd|userdel|usermod|groupdel|passwd|chpasswd|visudo)\\b';
+const ACCOUNT_FIRST = new RegExp('(?:^|[;&|(]\\s*)' + ACCOUNT), AFTER_SUDO = optioned(/\bsudo\s+/g, new RegExp(ACCOUNT, 'y'));
+const PIPED_SHELL = /\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/g;
+function downloadsIntoShell(command) {
+  for (const { index } of command.matchAll(PIPED_SHELL)) {
+    if (/\b(?:curl|wget)\b/.test(command.slice(command.lastIndexOf('|', index - 1) + 1, index)) && index) return true;
+  }
+  return false;
+}
+const FORCE_PUSH = gap(/\bgit\s+push\s/g, /[;&|]/g, /--force|-f\b/g);
 
 const COMMAND_RULES = [
   [/\brm\s+(?:-[a-zA-Z]*[rRf]|--recursive|--force)/, N_('删除文件或目录')],
   [/\b(?:shred|wipefs|mkfs(?:\.\w+)?|fdisk|sfdisk|parted|lvremove|vgremove|pvremove)\b/, N_('改动磁盘或文件系统')],
-  [/\bdd\b[^|;&]*\bof=/, N_('直接写入设备或文件')],
+  [gap(/\bdd\b/g, /[|;&]/g, /\bof=/g), N_('直接写入设备或文件')],
   [/>\s*\/dev\/(?:sd|nvme|vd|xvd|hd|mmcblk)/, N_('直接写入磁盘设备')],
   [/\b(?:shutdown|reboot|poweroff|halt)\b|\binit\s+[06]\b|systemctl\s+(?:reboot|poweroff|halt|kexec)/, N_('重启或关闭机器')],
-  [/\bsystemctl\s+(?:[\w-]+\s+)*(?:stop|restart|disable|mask|kill|isolate)\b/, N_('停止、重启或禁用服务')],
+  [worded(/\bsystemctl\s/, /\s(?:stop|restart|disable|mask|kill|isolate)\b/g), N_('停止、重启或禁用服务')],
   [/\bservice\s+\S+\s+(?:stop|restart)\b/, N_('停止或重启服务')],
   [/\b(?:kill|pkill|killall)\b/, N_('结束进程')],
-  [/\bdocker(?:-compose|\s+compose)?\s+(?:[\w-]+\s+)*(?:rm|rmi|kill|stop|restart|down|prune)\b/, N_('停止或删除容器、镜像、卷')],
-  [/\b(?:kubectl|helm)\s+(?:[\w-]+\s+)*(?:delete|uninstall|drain|scale)\b/, N_('删除或缩容集群资源')],
+  [worded(/\bdocker(?:-compose)?\s/, /\s(?:rm|rmi|kill|stop|restart|down|prune)\b/g), N_('停止或删除容器、镜像、卷')],
+  [worded(/\b(?:kubectl|helm)\s/, /\s(?:delete|uninstall|drain|scale)\b/g), N_('删除或缩容集群资源')],
   [/\b(?:drop\s+(?:database|schema|table|user)|truncate\s+(?:table\s+)?\w|delete\s+from\s+\w)/i, N_('删除数据库数据')],
   [/\b(?:flushall|flushdb)\b/i, N_('清空缓存数据')],
   [{ test: changesFirewall }, N_('改动防火墙')],
-  [/(?:^|[;&|(]\s*|\bsudo\s+(?:-\S+\s+)*)(?:useradd|userdel|usermod|groupdel|passwd|chpasswd|visudo)\b/, N_('改动系统账户或权限')],
+  [{ test: command => ACCOUNT_FIRST.test(command) || AFTER_SUDO.test(command) }, N_('改动系统账户或权限')],
   // Writing (not reading) login, permission or mount configuration.
-  [{ test: writesLoginFiles }, N_('改动登录、权限或挂载配置')],
-  [/\b(?:apt|apt-get|yum|dnf|zypper|apk|pacman|snap)\s+(?:[\w-]+\s+)*(?:remove|purge|autoremove|erase|del|-R\w*)\b/, N_('卸载软件')],
+  [written(/[;&|]/g, LOGIN_FILES), N_('改动登录、权限或挂载配置')],
+  [worded(/\b(?:apt|apt-get|yum|dnf|zypper|apk|pacman|snap)\s/, /\s(?:remove|purge|autoremove|erase|del|-R\w*)\b/g), N_('卸载软件')],
   [/\b(?:chmod|chown|chgrp)\s+(?:-\w*R|--recursive)/, N_('批量改动权限或属主')],
-  [/\b(?:curl|wget)\b[^|]*\|\s*(?:sudo\s+)?(?:ba|z|da)?sh\b/, N_('下载脚本并直接执行')],
-  [/\bgit\s+(?:reset\s+--hard|clean\s+-\w*f|push\s+[^;&|]*(?:--force|-f\b))/, N_('丢弃或强制覆盖代码')],
+  [{ test: downloadsIntoShell }, N_('下载脚本并直接执行')],
+  [{ test: command => /\bgit\s+(?:reset\s+--hard|clean\s+-\w*f)/.test(command) || FORCE_PUSH.test(command) }, N_('丢弃或强制覆盖代码')],
   [/\bcrontab\s+-r\b/, N_('清空定时任务')],
 ];
 
@@ -86,6 +136,7 @@ function commandRisk({ name, args, words, bulk }) {
   switch (name) {
     case 'rm': return bulk || flag(args, 'rRf') || args.some(a => /^--(?:r|f)/.test(a)) ? DELETES : null;
     case 'unlink': case 'rmdir': return bulk ? DELETES : null;
+    case 'sed': return (flag(args, 'i') || args.some(a => /^--in-place/.test(a))) && args.some(a => LOGIN_FILE.test(a)) ? N_('改动登录、权限或挂载配置') : null;
     case 'find': return args.includes('-delete') ? DELETES : null;
     case 'rsync': return args.some(a => /^--(?:del|delete(?:-[\w-]+)?|remove-source-files)$/.test(a)) ? DELETES : null;
     case 'git': {
@@ -107,6 +158,7 @@ function commandRisk({ name, args, words, bulk }) {
     case 'crontab': return flag(args, 'r') ? N_('清空定时任务') : null;
     case 'apt': case 'apt-get': case 'aptitude': case 'yum': case 'dnf': case 'zypper': case 'apk': case 'snap': case 'pacman':
       return verb(args, /^(?:remove|purge|autoremove|autopurge|erase|del)$/, /^(?:install|list|show|search|info|update|upgrade|download)$/) || name === 'pacman' && args.some(a => /^-R/.test(a)) ? N_('卸载软件') : null;
+    case 'useradd': case 'adduser': case 'userdel': case 'deluser': case 'usermod': case 'groupdel': case 'passwd': case 'chpasswd': case 'visudo': return N_('改动系统账户或权限');
     case 'dpkg': return flag(args, 'rP') || args.some(a => /^--(?:remove|purge)$/.test(a)) ? N_('卸载软件') : null;
     case 'rpm': return args.some(a => /^-e|^--erase$/.test(a)) ? N_('卸载软件') : null;
     case 'chmod': case 'chown': case 'chgrp': return flag(args, 'R') || args.includes('--recursive') ? N_('批量改动权限或属主') : null;
@@ -126,32 +178,31 @@ const SENSITIVE_FILES = [
 // A host is 标准 (the rules above only), 谨慎 or 严格. The two stricter levels add rules the user
 // chooses in Settings. They only ever add confirmations: the rules above apply at every level.
 const LEVELS = { standard: N_('标准'), careful: N_('谨慎'), strict: N_('严格') };
-const WRITES = String.raw`(?:>>?|\btee\b|\bsed\s+(?:-\S+\s+)*-i|\b(?:cp|mv|ln|install|truncate|chmod|chown|rm)\b)[^;&|\n]*`;
 const EXTRA_RULES = {
   install: {
     label: N_('安装软件或拉取镜像'),
     run: [
-      /\b(?:apt|apt-get|aptitude|yum|dnf|zypper|apk|pacman|snap|brew)\s+(?:-\S+\s+)*(?:install|add|reinstall|-S\w*)\b/,
-      /\b(?:dpkg\s+(?:-\S+\s+)*-i|rpm\s+(?:-\S+\s+)*-[iU]\w*)\b/,
+      optioned(/\b(?:apt|apt-get|aptitude|yum|dnf|zypper|apk|pacman|snap|brew)\s+/g, /(?:install|add|reinstall|-S\w*)\b/y),
+      optioned(/\bdpkg\s+/g, /-i\b/y), optioned(/\brpm\s+/g, /-[iU]\w*\b/y),
       /\bpip[\d.]*\s+install\b|\bpython[\d.]*\s+-m\s+pip\s+install\b|\bpipx\s+install\b|\buv\s+(?:pip\s+install|tool\s+install)\b/,
-      /\b(?:npm|pnpm|yarn)\s+(?:-\S+\s+)*(?:i|install|add)\b|\bnpx\s|\bbunx?\s+(?:add|install|x)\b/,
+      optioned(/\b(?:npm|pnpm|yarn)\s+/g, /(?:i|install|add)\b/y), /\bnpx\s|\bbunx?\s+(?:add|install|x)\b/,
       /\b(?:gem|cargo|go)\s+install\b/,
-      /\bdocker(?:-compose|\s+compose)?\s+(?:[\w-]+\s+)*(?:pull|run|create|up)\b/,
+      worded(/\bdocker(?:-compose)?\s/, /\s(?:pull|run|create|up)\b/g),
     ],
   },
   enable: {
     label: N_('新建服务或设为开机自启'),
-    run: [/\bsystemctl\s+(?:[\w-]+\s+)*(?:enable|unmask|link|reenable|preset)\b/, /\bupdate-rc\.d\b|\bchkconfig\s+\S+\s+on\b/, new RegExp(WRITES + String.raw`\/(?:etc|lib|usr\/lib)\/systemd\/system\/`)],
+    run: [worded(/\bsystemctl\s/, /\s(?:enable|unmask|link|reenable|preset)\b/g), /\bupdate-rc\.d\b|\bchkconfig\s+\S+\s+on\b/, written(/[;&|\n]/g, /\/(?:etc|lib|usr\/lib)\/systemd\/system\//g)],
     file: [/^\/(?:etc|lib|usr\/lib)\/systemd\/system\//, /^\/etc\/init\.d\//],
   },
   cron: {
     label: N_('添加或修改定时任务'),
-    run: [/\bcrontab\b(?!\s+-l\b)/, /\bsystemd-run\b[^;&|\n]*--on-/, new RegExp(WRITES + String.raw`\/(?:etc\/cron|var\/spool\/cron)`)],
+    run: [/\bcrontab\b(?!\s+-l\b)/, gap(/\bsystemd-run\b/g, /[;&|\n]/g, /--on-/g), written(/[;&|\n]/g, /\/(?:etc\/cron|var\/spool\/cron)/g)],
     file: [/^\/etc\/cron|^\/var\/spool\/cron\//, /^\/etc\/anacrontab$/],
   },
   config: {
     label: N_('改动 /etc 下的配置'),
-    run: [new RegExp(WRITES + String.raw`(?:^|[\s'"=])\/etc\/`)],
+    run: [written(/[;&|\n]/g, /[\s'"=]\/etc\//g)],
     file: [/^\/etc\//],
   },
   any: { label: N_('执行命令、写文件或上传'), all: true },
@@ -198,7 +249,7 @@ function riskOf(name, args, extra = null) {
 // wrapped. Script files are read from the server (service.cjs) and judged here by their content;
 // forms whose content cannot be known beforehand always need approval.
 
-const DECODE_EXEC = /\b(?:exec|eval)\s*\([^\n]*(?:b64decode|\.decode\(|fromhex|decompress|atob\(|Buffer\.from)/;
+const DECODE_EXEC = gap(/\b(?:exec|eval)\s*\(/g, /\n/g, /b64decode|\.decode\(|fromhex|decompress|atob\(|Buffer\.from/g);
 // The program run here does not appear in the command: text piped into a shell or an interpreter
 // reading its program from standard input, eval, command substitution run as a command, a shell
 // given a substituted or variable script, or code decoded and executed.

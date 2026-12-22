@@ -20,7 +20,7 @@ function foreground(bashPid, { proc = '/proc' } = {}) {
 // ssh's options that take a value (OpenSSH 9).
 const WITH_VALUE = new Set('BbcDEeFIiJLlmOoPpQRSWw');
 
-// { user, host, port, jump, command } from ssh's argv, or null when it is not ssh to a host.
+// { user, host, port, jump, custom, command } from ssh's argv, or null when it is not ssh to a host.
 function sshTarget(argv) {
   if (!argv || path.basename(argv[0]) !== 'ssh') return null;
   const options = {};
@@ -50,6 +50,8 @@ function sshTarget(argv) {
   return {
     user, host, port: port ? Number(port) : 0,
     jump: options.J || options.proxyjump || '',
+    // Options that lead the same name somewhere else than ~/.ssh/config says.
+    custom: [['F', '-F'], ['hostname', '-o HostName'], ['proxycommand', '-o ProxyCommand']].find(([key]) => options[key])?.[1] || '',
     command: argv.slice(i + 1).join(' '),
   };
 }

@@ -38,7 +38,9 @@ function writeTargets(command) {
   for (const m of text.matchAll(/(?:^|[^<>&\d])\d*>>?\s*(?!&)(['"]?\/[^\s'";&|<>()`]+['"]?)/g)) add(m[1]);
   for (const part of text.split(SEGMENTS)) {
     let w = words(part);
-    while (w.length && (/^(?:sudo|env|nohup|time|nice|ionice|command|exec|xargs)$/.test(w[0]) || /^-/.test(w[0]) || /^\w+=/.test(w[0]))) w = w.slice(1);
+    let from = 0;
+    while (from < w.length && (/^(?:sudo|env|nohup|time|nice|ionice|command|exec|xargs)$/.test(w[from]) || /^-/.test(w[from]) || /^\w+=/.test(w[from]))) from++;
+    if (from) w = w.slice(from);
     if (!w.length) continue;
     const name = w[0].replace(/^.*\//, '');
     const args = w.slice(1).filter(a => !/^-/.test(a));

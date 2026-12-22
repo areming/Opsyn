@@ -3,7 +3,7 @@
 // question, approval (risk gate), recovery, result. Everything else is one line.
 import { tr, LOCALE } from './i18n.mjs';
 import { api, html, raw, ico, render, $, on, dialog, confirm, toast, fail, menu, contextMenu, duration, when, escape, sectionRows, bytes, copied, selectable, uid } from './ui.js';
-import { LONG_WAIT } from './term-text.mjs';
+import { LONG_WAIT, visible } from './term-text.mjs';
 import { groupHosts } from './host-order.mjs';
 import { openPin } from './pin.js';
 import { quickTasks, moveQuickTask, DEFAULT_QUICK_TASKS, QUICK_TASK_ICONS, QUICK_TASK_LIMITS } from './quick-tasks.mjs';
@@ -131,6 +131,7 @@ export function createAssistantPage(element, app) {
   // Each is a second view of the conversation, drawn by the same code as the page.
   const pins = new Map();
   let draft = '';
+  let streamOf = null;        // the conversation drawn last: another one opens at its newest
   let imeComposing = false;   // an input method is composing in the message box (see draw)
 
   render(element, html`<div class="assistant-page" id="assistant-root"></div>`);
@@ -140,8 +141,11 @@ export function createAssistantPage(element, app) {
   async function refresh() {
     try {
       state = await api.agentState();
-      if (currentId && state.tasks.some(t => t.id === currentId)) task = await api.agentTask(currentId);
-      else if (currentId) { currentId = null; task = null; }
+      if (currentId && state.tasks.some(t => t.id === currentId)) {
+        const id = currentId, detail = await api.agentTask(id);
+        if (currentId !== id) return;   // another conversation was opened meanwhile: its own refresh draws it
+        task = detail;
+      } else if (currentId) { currentId = null; task = null; }
       // A wrong password typed for this session must be asked again next time.
       if (task?.status === 'failed' && /认证|登录|authentication/i.test(task.notice || '')) app.forgetCredentials(task.hostIds);
       for (const [id, p] of pins) {
@@ -169,6 +173,8 @@ export function createAssistantPage(element, app) {
     if (element.hidden && root.childElementCount) return;
     const keepFocus = document.activeElement?.id === 'assistant-input';
     const caret = keepFocus ? [document.activeElement.selectionStart, document.activeElement.selectionEnd] : null;
+    const before = $('.stream', root);
+    const atEnd = !before || before.scrollHeight - before.scrollTop - before.clientHeight < 48;
     let main;
     if (!state.settings.baseUrl || !state.settings.model || state.settings.keyBroken) main = setupView();
     // A task is being opened but its detail has not arrived yet: don't fall back to the
@@ -179,8 +185,10 @@ export function createAssistantPage(element, app) {
     const ready = state.settings.baseUrl && state.settings.model && !state.settings.keyBroken;
     render(root, html`${ready ? sidebar() : ''}<section class="assistant-main" aria-label="${tr('对话')}">${main}</section>`);
     root.dataset.sidebar = String(!!ready);
+    // The newest in sight, except for someone who scrolled back to read: new steps do not pull them down.
     const stream = $('.stream', root);
-    if (stream) stream.scrollTop = stream.scrollHeight;
+    if (stream && (atEnd || stream !== before || streamOf !== task?.id)) stream.scrollTop = stream.scrollHeight;
+    streamOf = stream ? task?.id : null;
     const input = $('#assistant-input', root);
     // The page redraws on every streamed update. The box the user is typing in is left alone: its
     // text is only set when it differs, never during an input-method composition (setting it then
@@ -621,7 +629,7 @@ export function createAssistantPage(element, app) {
     const live = task.interaction?.id === r.id && task.interaction.status === 'pending' && task.status === 'awaiting_approval';
     if (!live) return '';
     if (r.tool === 'scope') return scopeCard(r);
-    const target = r.command || r.path;
+    const target = visible(r.command || r.path);   // what is approved is shown as it is, nothing hidden in it
     const lines = String(target).split('\n').length;
     const fold = r.purpose && r.command && (lines > 1 || target.length > 100);
     const code = html`<pre class="code" translate="no"><code>${target}</code></pre>`;
@@ -631,10 +639,10 @@ export function createAssistantPage(element, app) {
         <div class="decision-body">
           <p class="approval-target">${ico('host', 'sm')}${app.hostLabel(r.hostId)}${r.purpose ? html`<span class="badge badge-warning" data-tip="${tr('由命令内容判定')}">${r.reason}</span>` : ''}<span class="text-muted">${r.command ? tr('将执行') : tr('将改写')}</span></p>
           ${fold ? html`<details class="disclosure approval-command"><summary>${tr('查看命令（{0} 行）', lines)}</summary>${code}</details>` : code}
-          ${r.changes ? html`<pre class="code" translate="no" aria-label="${tr('改动内容')}"><code>${r.changes}</code></pre>` : ''}
+          ${r.changes ? html`<pre class="code" translate="no" aria-label="${tr('改动内容')}"><code>${visible(r.changes)}</code></pre>` : ''}
           ${(r.scripts || []).map(s => html`
             <p class="approval-script">${ico('file', 'sm')}<span translate="no">${s.path}</span></p>
-            ${s.problem ? html`<p class="field-help">${s.problem}</p>` : html`<pre class="code" translate="no" aria-label="${tr('脚本 {0} 的内容', s.path)}"><code>${s.content}</code></pre>`}`)}
+            ${s.problem ? html`<p class="field-help">${s.problem}</p>` : html`<pre class="code" translate="no" aria-label="${tr('脚本 {0} 的内容', s.path)}"><code>${visible(s.content)}</code></pre>`}`)}
         </div>
         <footer class="decision-footer">
           <span class="hint">${tr('只允许这一次')}</span>
@@ -850,6 +858,7 @@ export function createAssistantPage(element, app) {
         if (!credentials) return false;
         await api.agentResume({ id: t.id, message: text, credentials });
       }
+      if (t.id === currentId) streamOf = null;   // your own message is shown, wherever you had scrolled to
       scheduleRefresh();
       return true;
     } catch (error) { fail(error); return false; }

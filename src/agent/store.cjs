@@ -11,22 +11,77 @@ const MAX_TASKS = 200;
 const COALESCE_MS = 300;
 const now = () => new Date().toISOString();
 
+// This process, as the owner of the conversations it runs: its pid and when it started (a pid is
+// used again later). Only Linux tells the start time; elsewhere the pid alone has to do.
+function startOf(pid) {
+  try { const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8'); return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] || ''; }
+  catch { return ''; }
+}
+const ME = { pid: process.pid, started: startOf(process.pid) };
+const isMe = owner => owner?.pid === ME.pid && owner.started === ME.started;
+function alive(owner) {
+  if (!Number.isInteger(owner?.pid) || owner.pid <= 1) return false;
+  try { process.kill(owner.pid, 0); } catch (error) { if (error.code !== 'EPERM') return false; }
+  return startOf(owner.pid) === (owner.started || '');
+}
+
+// shared: several processes may use this directory at once (the terminal edition: an opsyn in each
+// terminal, `opsyn -p` in a script). Each writes the conversations it works on; refresh() takes in
+// what the others wrote. The desktop app is a single instance and never needs it.
 class TaskStore {
-  constructor(directory, vault) {
+  constructor(directory, vault, { shared = false } = {}) {
+    this.shared = shared;
+    this.seen = new Map();   // file name -> its version on disk as last read or written here
     this.vault = vault;
     this.directory = path.join(directory, 'agent');
     this.taskDirectory = path.join(this.directory, 'tasks');
     fs.mkdirSync(this.taskDirectory, { recursive: true });
     this.settingsFile = path.join(this.directory, 'settings.json');
     this.config = channelsFrom(readJson(this.settingsFile, {}));
+    this.note(this.settingsFile);
     this.tasks = [];
     this.dirty = new Set();
     this.timer = null;
     for (const name of fs.readdirSync(this.taskDirectory)) {
       if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
+      this.note(path.join(this.taskDirectory, name));
       const task = readJson(path.join(this.taskDirectory, name), null);
       if (task?.id) this.tasks.push(task);
     }
+    this.tasks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  // ---- shared use ------------------------------------------------------------
+  version(file) { try { const s = fs.statSync(file); return `${s.ino}:${s.mtimeMs}:${s.size}`; } catch { return ''; } }
+  note(file) { if (this.shared) this.seen.set(file, this.version(file)); }
+
+  // The conversation is running in another process that is still there.
+  elsewhere(task) { return this.shared && task.status === 'running' && !!task.owner && !isMe(task.owner) && alive(task.owner); }
+  // It was running in a process that has ended without finishing it.
+  orphaned(task) { return this.shared && task.status === 'running' && !!task.owner && !isMe(task.owner) && !alive(task.owner); }
+
+  // Takes in what other processes wrote since: settings, new, changed and deleted conversations.
+  // mine(id): one this process is working on; its copy here is the newer one.
+  refresh(mine = () => false) {
+    if (!this.shared) return;
+    const changed = file => { const now = this.version(file); if (now === (this.seen.get(file) || '')) return false; this.seen.set(file, now); return !!now; };
+    if (changed(this.settingsFile)) this.config = channelsFrom(readJson(this.settingsFile, this.config));
+    const there = new Set();
+    for (const name of fs.readdirSync(this.taskDirectory)) {
+      if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
+      const id = name.slice(0, -5);
+      there.add(id);
+      if (mine(id) || this.dirty.has(id) || !changed(path.join(this.taskDirectory, name))) continue;
+      const read = readJson(path.join(this.taskDirectory, name), null);
+      if (read?.id !== id) continue;
+      const known = this.tasks.find(t => t.id === id);
+      if (!known) this.tasks.push(read);
+      else {   // the same object: others here hold it
+        for (const key of Object.keys(known)) delete known[key];
+        Object.assign(known, read);
+      }
+    }
+    this.tasks = this.tasks.filter(t => there.has(t.id) || mine(t.id) || this.dirty.has(t.id));
     this.tasks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
@@ -74,6 +129,7 @@ class TaskStore {
   // op: save (add or edit a channel; a new one is put in use) · use · remove · options (fallback).
   // Without op: the 2.x form { baseUrl, model, apiKey, fallbackModel } edits the channel in use.
   configure(input = {}) {
+    this.refresh(() => true);   // on top of what another process saved
     const config = structuredClone(this.config);
     const find = id => config.channels.find(c => c.id === id) || fail(tr('通道不存在'));
     switch (input.op) {
@@ -133,6 +189,7 @@ class TaskStore {
       default: fail(tr('未知的设置操作'));
     }
     writeJson(this.settingsFile, config);
+    this.note(this.settingsFile);
     this.config = config;
     return this.publicSettings();
   }
@@ -206,7 +263,11 @@ class TaskStore {
     this.timer = null;
     for (const id of this.dirty) {
       const task = this.tasks.find(t => t.id === id);
-      if (task) writeJson(path.join(this.taskDirectory, `${id}.json`), task);
+      if (!task) continue;
+      const file = path.join(this.taskDirectory, `${id}.json`);
+      if (this.shared) { if (task.status === 'running') task.owner = ME; else delete task.owner; }
+      writeJson(file, task);
+      this.note(file);
     }
     this.dirty.clear();
   }

@@ -50,6 +50,14 @@ function sshAuthMethods(host, { env = process.env, home = require('node:os').hom
   return methods;
 }
 
+// A server usually has several host keys. The one recorded is asked for first, as ssh does: another
+// kind would look like a changed key. (Which key is accepted is not touched: verifyHost decides.)
+const HOST_KEYS = { 'ssh-ed25519': ['ssh-ed25519'], 'ecdsa-sha2-nistp256': ['ecdsa-sha2-nistp256'], 'ecdsa-sha2-nistp384': ['ecdsa-sha2-nistp384'], 'ecdsa-sha2-nistp521': ['ecdsa-sha2-nistp521'], 'ssh-rsa': ['rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa'] };
+function hostKeyOrder(types) {
+  const first = (types || []).flatMap(type => HOST_KEYS[type] || []);
+  return first.length ? [...new Set([...first, ...Object.values(HOST_KEYS).flat()])] : null;
+}
+
 class SSHSession extends EventEmitter {
   constructor() {
     super(); this.client = new Client(); this.closed = false; this.connected = false; this.transferring = false; this.hops = [];
@@ -102,6 +110,7 @@ class SSHSession extends EventEmitter {
       host: host.address, port: host.port, username: host.username,
       readyTimeout: 120000, keepaliveInterval: 15000, keepaliveCountMax: 3,
       ...(socket ? { sock: socket } : {}),
+      ...(hostKeyOrder(host.hostKeyTypes) ? { algorithms: { serverHostKey: hostKeyOrder(host.hostKeyTypes) } } : {}),
       hostVerifier: (key, callback) => {
         const fingerprint = 'SHA256:' + createHash('sha256').update(key).digest('base64').replace(/=+$/, '');
         // A verifier that throws refuses the key and says why (the connection fails with its message).
@@ -123,7 +132,8 @@ class SSHSession extends EventEmitter {
     await new Promise((resolve, reject) => {
       const fail = error => { cleanup(); reject(refusal instanceof Error ? refusal : noKey && error.level === 'client-authentication' ? noKey : withNetworkHint(error)); };
       const close = () => fail(new Error(tr('连接在认证完成前已关闭')));
-      const ready = () => { cleanup(); this.connected = true; resolve(); };
+      // Small packets (a keystroke, a file request) leave at once, as OpenSSH does: ssh2 does not ask for it.
+      const ready = () => { cleanup(); this.connected = true; this.client.setNoDelay(true); resolve(); };
       const cleanup = () => { client.off('error', fail); client.off('close', close); client.off('ready', ready); };
       client.once('error', fail); client.once('close', close); client.once('ready', ready);
       try { client.connect(options); } catch (error) { fail(error); }

@@ -350,6 +350,7 @@ export function createHostsPage(element, app) {
     try {
       const hosts = await api.saveHost(input);
       store.set({ hosts });
+      if (host) app.forgetCredentials([host.id]);   // a password typed for the old settings
       if (!host) toast(tr('已添加 {0}', input.name), { tone: 'success' });   // an edit shows on the card itself
     } catch (error) {
       fail(error);
@@ -433,7 +434,7 @@ export function createHostsPage(element, app) {
   async function importConfig() {
     let preview;
     try { preview = await api.previewSshConfig(); } catch (error) { return fail(error); }
-    const candidates = preview.hosts.filter(h => !/ \((?:经|via) /.test(h.id));
+    const candidates = preview.hosts.filter(h => !h.id.includes('|via:'));   // a jump host reached through another: comes along with the host using it
     if (!candidates.length) {
       return dialog({ icon: 'import', title: tr('导入 ~/.ssh/config'), body: html`<p>${tr('没有在 ~/.ssh/config 里找到可以导入的主机。')}</p>`, actions: [{ label: tr('知道了'), value: 'ok', tone: 'primary' }] });
     }

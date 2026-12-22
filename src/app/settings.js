@@ -390,7 +390,7 @@ export function createSettingsPage(element, app) {
     modelNote([]);
     const apiKey = ($('#m-key', element)?.value || '').trim();
     const request = api.agentModels({ baseUrl: base, apiKey, id: editing && editing !== 'new' ? editing : undefined })
-      .catch(error => ({ models: [], error: error?.message }))
+      .catch(error => ({ models: [], error: message(error) }))
       .then(({ models: list = [], error } = {}) => {
         loading.delete(base);
         if (list.length) modelLists.set(base, list);

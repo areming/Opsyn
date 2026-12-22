@@ -71,6 +71,10 @@ class FileTransfers {
     this.reported = new Map();
     this.controllers = new Map();
     this.waiters = new Set();
+    this.load();
+  }
+
+  load() {
     this.records = readJson(this.file, []).filter(r => r && typeof r.id === 'string');
     let stale = false;
     for (const record of this.records) {

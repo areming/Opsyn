@@ -124,8 +124,9 @@ export function when(value) {
 export function duration(ms) {
   if (!Number.isFinite(ms) || ms < 0) return '';
   if (ms < 1000) return tr('{0} 秒', (ms / 1000).toFixed(1));
-  if (ms < 60000) return tr('{0} 秒', Math.round(ms / 1000));
-  return tr('{0} 分 {1} 秒', Math.floor(ms / 60000), Math.round((ms % 60000) / 1000));
+  const seconds = Math.round(ms / 1000);   // rounded first, so 119.6 s is 2 min 0 s, not 1 min 60 s
+  if (seconds < 60) return tr('{0} 秒', seconds);
+  return tr('{0} 分 {1} 秒', Math.floor(seconds / 60), seconds % 60);
 }
 
 export const message = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
@@ -179,7 +180,7 @@ export const fail = error => toast(message(error), { tone: 'danger' });
 // ---- dialogs ----------------------------------------------------------------------
 // dialog({ title, icon, tone, body, actions: [{ label, value, tone }], form }) -> Promise<{ value, data }>
 // icon (with tone: accent, danger, warning) says what the dialog is about, before the title.
-export function dialog({ title, icon = '', tone = 'accent', body = '', actions = [{ label: '确定', value: 'ok', tone: 'primary' }], wide = false, onOpen }) {
+export function dialog({ title, icon = '', tone = 'accent', body = '', actions = [{ label: tr('确定'), value: 'ok', tone: 'primary' }], wide = false, onOpen }) {
   return new Promise(resolve => {
     const element = document.createElement('dialog');
     // Three choices or more get the wide dialog: in English their labels do not fit one row of the narrow one.
@@ -204,6 +205,15 @@ export function dialog({ title, icon = '', tone = 'accent', body = '', actions =
       const value = event.submitter?.value || 'ok';
       if (value !== 'cancel' && !form.checkValidity()) { event.preventDefault(); form.reportValidity(); return; }
       element.returnValue = value;
+    });
+    // Enter in a field presses the main button. Left to the browser it presses the form's first one:
+    // the ✕ in the header, so a password typed and confirmed with Enter was a cancel.
+    form.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.target.tagName !== 'INPUT') return;
+      event.preventDefault();
+      if (['checkbox', 'radio'].includes(event.target.type)) return;   // a choice, not the end of typing
+      const main = form.querySelector('.dialog-footer .btn-primary, .dialog-footer .btn-danger');
+      if (main) form.requestSubmit(main);
     });
     element.addEventListener('close', () => {
       const data = Object.fromEntries(new FormData(form));

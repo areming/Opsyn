@@ -70,4 +70,7 @@ function check(host, fingerprint, options) {
 // Whether ssh has been to this host before (any key recorded): checked before the assistant starts.
 const known = (host, options) => entriesFor(host, options).some(e => !e.marker);
 
-module.exports = { check, known, entriesFor, lookupName, matches, FILES };
+// The key types recorded for a host, as known_hosts names them.
+const types = (host, options) => [...new Set(entriesFor(host, options).filter(e => !e.marker).map(e => e.type))];
+
+module.exports = { check, known, types, entriesFor, lookupName, matches, FILES };

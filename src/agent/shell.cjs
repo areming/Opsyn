@@ -12,6 +12,9 @@ const INTERPRETERS = /^(?:python[\d.]*|perl|ruby|node|nodejs|php[\d.]*|lua[\d.]*
 const DATA_READERS = /^(?:cat|tee|mysql|mariadb|psql|sqlite3|redis-cli|mongo|mongosh|clickhouse-client|crontab|wc|grep|egrep|fgrep|sed|awk|gawk|sort|uniq|head|tail|cut|tr|jq|yq|base64|gpg|openssl|curl|diff|column|chpasswd|tac|nl|md5sum|sha256sum)$/;
 const MAX_DEPTH = 6;      // commands inside commands followed this far, then given up as unknown
 const MAX_NESTING = 40;   // the same for brackets within one text
+const MAX_WRAPPED = 40;   // and for programs that run another (xargs xargs …, find -exec find …)
+const MAX_INNER = 1000;   // commands run by other programs in one text: find -exec find -exec … doubles with each
+const MAX_PATH = 4096;    // a longer path does not exist on a server: not known from there on
 
 const base = word => String(word || '').replace(/^.*\//, '');
 const ANSI = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', f: '\f', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
@@ -157,8 +160,16 @@ function parse(source, level = 0) {
 
   // The body of a heredoc, from the line at i. One that never ends is left in place, to be read as commands.
   function heredoc({ cmd, strip, literal, delimiter }, nesting) {
-    lines ||= new Set(text.split(/\r?\n/).flatMap(line => [line, line.replace(/^\t+/, '')]));
-    if (!lines.has(delimiter)) return;
+    if (!lines) {   // where each line was last seen
+      lines = new Map();
+      for (let from = 0; from <= text.length;) {
+        const end = text.indexOf('\n', from), to = end < 0 ? text.length : end;
+        const line = text.slice(from, end > from && text[end - 1] === '\r' ? end - 1 : to);
+        lines.set(line, from); lines.set(line.replace(/^\t+/, ''), from);
+        from = to + 1;
+      }
+    }
+    if (!(lines.get(delimiter) >= i)) return;
     const body = [];
     for (let j = i; j < text.length;) {
       const end = text.indexOf('\n', j);
@@ -196,28 +207,32 @@ const WRAPPERS = {
 };
 const LONG_VALUES = /^--(?:user|group|chdir|host|prompt|role|type|chroot|close-from|command-timeout|other-user|signal|kill-after|adjustment|class|classdata|unset|unit|property|setenv|uid|gid|slice|description|working-directory|machine|format|output|input|error|workdir|env|env-file|detach-keys|index|container|namespace|context|kubeconfig|cluster|timeout|max-args|max-procs|max-chars|max-lines|delimiter|arg-file|eof|replace)$/;
 
-// Words after the options. value: the short options that take a value.
-function afterOptions(w, value = '') {
-  while (/^-./.test(w[0] || '')) {
-    const option = w[0];
-    if (option === '--') return w.slice(1);
-    if (option.startsWith('--')) { w = w.slice(LONG_VALUES.test(option) ? 2 : 1); continue; }
+// Where the words after the options begin, from word n. value: the short options that take a value.
+function pastOptions(w, value = '', n = 0) {
+  while (/^-./.test(w[n] || '')) {
+    const option = w[n];
+    if (option === '--') { n++; break; }
+    if (option.startsWith('--')) { n += LONG_VALUES.test(option) ? 2 : 1; continue; }
     const at = [...option].findIndex((c, i) => i > 0 && value.includes(c));
-    w = w.slice(at > 0 && at === option.length - 1 ? 2 : 1);
+    n += at > 0 && at === option.length - 1 ? 2 : 1;
   }
-  return w;
+  return n;
 }
+const afterOptions = (w, value) => w.slice(pastOptions(w, value));
 
 function unwrap(words) {
-  let w = words;
+  let w = words, n = 0;
   for (;;) {
-    if (/^(?:[{}!]|then|do|else|elif|if|while|until)$/.test(w[0] || '') || /^\w+\+?=/.test(w[0] || '')) { w = w.slice(1); continue; }
-    const name = /^(?:\/(?:usr\/)?s?bin\/)?[\w-]+$/.test(w[0] || '') ? base(w[0]) : '';
-    if (!Object.hasOwn(WRAPPERS, name)) return w;
-    if (name === 'command' && /^-[vV]$/.test(w[1] || '')) return [];                          // asks where a program is
-    if (name === 'env') { const at = w.findIndex(x => x === '-S' || x === '--split-string'); if (at > 0 && at < 4) { w = [...(parse(w[at + 1])[0]?.words || []), ...w.slice(at + 2)]; continue; } }
+    while (/^(?:[{}!]|then|do|else|elif|if|while|until)$/.test(w[n] || '') || /^\w+\+?=/.test(w[n] || '')) n++;
+    const name = /^(?:\/(?:usr\/)?s?bin\/)?[\w-]+$/.test(w[n] || '') ? base(w[n]) : '';
+    if (!Object.hasOwn(WRAPPERS, name)) return n ? w.slice(n) : w;
+    if (name === 'command' && /^-[vV]$/.test(w[n + 1] || '')) return [];                      // asks where a program is
+    if (name === 'env') {
+      const at = [1, 2, 3].find(k => w[n + k] === '-S' || w[n + k] === '--split-string');
+      if (at) { w = [...(parse(w[n + at + 1])[0]?.words || []), ...w.slice(n + at + 2)]; n = 0; continue; }
+    }
     const { value, skip = 0 } = WRAPPERS[name];
-    w = afterOptions(w.slice(1), value).slice(skip);
+    n = pastOptions(w, value, n + 1) + skip;
   }
 }
 
@@ -285,31 +300,41 @@ function interpreterCall(name, args) {
 //   program    heredoc text an interpreter reads         rewrites   files written earlier in the same text
 function commandsOf(source) {
   const { posix } = require('node:path');
-  const out = [], written = new Set();
+  let inner = 0;
+  const out = [], written = new Map();   // file -> how many were written before it
   const home = p => (p === '~' ? '' : p.startsWith('~/') ? p.slice(2) : p);
   const resolve = (p, cwd) => { const to = home(p); return to.startsWith('/') ? posix.normalize(to) : cwd === null ? null : posix.join(cwd, to); };
 
   function walk(commands, { cwd, elsewhere, depth }) {
     if (depth > MAX_DEPTH) { out.push({ after: '', words: [], name: '', args: [], cwd, tooDeep: true }); return; }
     let at = cwd;
+    // Whether every program further down the pipe only takes data: they see what a heredoc's reader passes on.
+    let dataBelow = null;
+    const passesData = index => {
+      if (!dataBelow) {
+        dataBelow = Array(commands.length).fill(true);
+        for (let j = commands.length - 2; j >= 0; j--) if (commands[j + 1].after === '|') dataBelow[j] = dataBelow[j + 1] && DATA_READERS.test(base(unwrap(commands[j + 1].words)[0]));
+      }
+      return dataBelow[index];
+    };
     commands.forEach((cmd, index) => {
       if (cmd.tooDeep) { out.push({ after: '', words: [], name: '', args: [], cwd, tooDeep: true }); return; }
       const inside = (list, more = {}) => walk(list, { cwd: at, elsewhere, depth: depth + 1, ...more });
       cmd.subs.forEach(sub => inside(sub));
-      // The programs further down the pipe see what a heredoc's reader passes on.
-      const downstream = [];
-      for (let j = index + 1; commands[j]?.after === '|'; j++) downstream.push(base(unwrap(commands[j].words)[0]));
       run(unwrap(cmd.words), { after: cmd.after, bulk: false, elsewhere });
 
       function run(w, ctx) {
+        if (ctx.wrapped && inner++ > MAX_INNER) { if (inner === MAX_INNER + 2) out.push({ after: '', words: [], name: '', args: [], cwd: at, tooDeep: true }); return; }
+        if (ctx.wrapped > MAX_WRAPPED) { out.push({ after: ctx.after, words: [], name: '', args: [], cwd: at, tooDeep: true }); return; }
         const name = base(w[0]), args = w.slice(1);
-        const nested = (words, more) => run(unwrap(words), { ...ctx, ...more });
+        const nested = (words, more) => run(unwrap(words), { ...ctx, wrapped: (ctx.wrapped || 0) + 1, ...more });
         const within = (string, more = {}) => {
           const list = parse(string);
           if (list[0]) list[0].after = ctx.after;   // it reads the same pipe
           inside(list, { elsewhere: ctx.elsewhere, ...more });
         };
-        const unit = { after: ctx.after, bulk: ctx.bulk, elsewhere: ctx.elsewhere, words: w, name, args, stdin: cmd.stdin, procsub: cmd.procsub, cwd: at, rewrites: new Set(written) };
+        const before = written.size;
+        const unit = { after: ctx.after, bulk: ctx.bulk, elsewhere: ctx.elsewhere, words: w, name, args, stdin: cmd.stdin, procsub: cmd.procsub, cwd: at, rewrites: { has: file => (written.get(file) ?? Infinity) < before } };
         if (SHELLS.test(name)) unit.call = shellCall(args);
         else if (INTERPRETERS.test(name)) unit.call = interpreterCall(name, args);
         if (w.length) out.push(unit);
@@ -317,6 +342,7 @@ function commandsOf(source) {
         if ((name === 'cd' || name === 'pushd') && !ctx.elsewhere) {
           const to = home(args[0] && args[0] !== '--' ? args[0] : args[1] || '~');
           at = /[$`~*?]/.test(to) || to === '-' || (at === null && !to.startsWith('/')) ? null : to.startsWith('/') ? to : posix.join(at, to);
+          if (at?.length > MAX_PATH) at = null;
           return;
         }
         // What it runs inside.
@@ -328,11 +354,12 @@ function commandsOf(source) {
           else if (name === 'runuser' && args.includes('--')) return nested(args.slice(args.indexOf('--') + 1));
         } else if (name === 'xargs') return nested(afterOptions(args, 'aEIdLnPs'), { bulk: true, after: '|' });
         else if (name === 'find') {
-          args.forEach((a, i) => {
-            if (!/^-(?:exec|execdir|ok|okdir)$/.test(a)) return;
-            const end = args.findIndex((x, j) => j > i && (x === ';' || x === '+'));
-            nested(args.slice(i + 1, end < 0 ? undefined : end), { bulk: true, after: '' });
-          });
+          let end = -1;
+          for (let i = 0; i < args.length && inner <= MAX_INNER + 1; i++) {
+            if (!/^-(?:exec|execdir|ok|okdir)$/.test(args[i])) continue;
+            if (end <= i) { end = i + 1; while (end < args.length && args[end] !== ';' && args[end] !== '+') end++; }
+            nested(args.slice(i + 1, end), { bulk: true, after: '' });
+          }
         } else if (name === 'ssh') {
           const [, ...remote] = afterOptions(args, 'BbcDEeFIiJLlmOoPpQRSWw');
           const command = afterOptions(remote);
@@ -354,7 +381,7 @@ function commandsOf(source) {
         for (const { content } of cmd.here) {
           if (INTERPRETERS.test(reader)) { unit.program = (unit.program || '') + content + '\n'; continue; }
           const data = DATA_READERS.test(reader) && !(/^(?:sed|awk|gawk)$/.test(reader) && args.some(a => /^-[a-zA-Z]*f/.test(a)))
-            && downstream.every(p => DATA_READERS.test(p));
+            && passesData(index);
           if (!data) inside(parse(content), { elsewhere: false });
         }
       }
@@ -369,7 +396,7 @@ function commandsOf(source) {
         else if (/^--output(?:-document)?=/.test(a)) targets.push(a.replace(/^[^=]*=/, ''));
         if (/^(?:https?|ftp):\/\//.test(a)) targets.push(base(a.replace(/[?#].*$/, '')));
       });
-      for (const target of targets) { const p = resolve(target, at); if (p) written.add(p); }
+      for (const target of targets) { const p = resolve(target, at); if (p && !written.has(p)) written.set(p, written.size); }
     });
   }
 

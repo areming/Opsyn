@@ -90,10 +90,17 @@ class AgentRemote {
   }
   async bounded(hostId, action, timeout=30000) {
     const ssh = await this.connection(hostId);
-    let timer;
+    let timer, lost;
     const cancel = () => ssh.close(); this.signal.addEventListener('abort',cancel,{ once:true });
-    try { return await Promise.race([action(), new Promise((_,reject) => { timer = setTimeout(() => { ssh.close(); reject(Object.assign(new Error(tr('远程文件操作超时，需核对实际状态')),{ unknown:true })); },timeout); })]); }
-    finally { clearTimeout(timer); this.signal.removeEventListener('abort',cancel); }
+    const unknown = message => Object.assign(new Error(message),{ unknown:true });
+    try {
+      return await Promise.race([action(), new Promise((_,reject) => {
+        timer = setTimeout(() => { reject(unknown(tr('远程文件操作超时，需核对实际状态'))); ssh.close(); },timeout);
+        // A request on a connection that is gone may never be answered. (Those already sent are, with their own error, first.)
+        lost = () => setImmediate(() => reject(unknown(tr('SSH 连接中断，操作结果未知，重连后请检查实际状态'))));
+        ssh.client.once('close',lost);
+      })]);
+    } finally { clearTimeout(timer); this.signal.removeEventListener('abort',cancel); ssh.client.off('close',lost); }
   }
   async uploadAttachment(hostId,directory,item,data,onProgress=()=>{}) {
     if(typeof directory!=='string'||!directory.startsWith('/')||directory.length>3500||/[\x00-\x1f\x7f]/.test(directory))throw new Error(tr('暂存父目录必须是有效绝对路径'));
@@ -141,6 +148,7 @@ class AgentRemote {
   async writeFile(hostId, filename, content, expectedSha256) {
     if (typeof content !== 'string' || Buffer.byteLength(content) > FILE_LIMIT) throw new Error(tr('文件内容上限 1 MB'));
     if (typeof expectedSha256 !== 'string' || !/^(missing|[a-f0-9]{64})$/.test(expectedSha256)) throw new Error(tr('需先读取文件并提供 sha256；新文件填写 missing'));
+    let open = null;   // the record of a replacement whose end is not known yet
     return this.bounded(hostId, async () => {
       const { sftp } = await this.file(hostId,filename); let previous, owner = {}, mode = 0o600;
       try { const stat = await call(sftp,'lstat',filename); if (!stat.isFile()) throw new Error(tr('不替换目录或符号链接')); mode = stat.mode & 0o777; owner = { uid:stat.uid,gid:stat.gid }; previous = await this.readBytes(hostId,filename); }
@@ -152,7 +160,7 @@ class AgentRemote {
       const backup = previous ? recoveryDirectory?posix.join(recoveryDirectory,hash(filename)+'-'+randomUUID()+'.original'):filename+'.opsyn-backup-'+randomUUID() : null;
       if (backup) await write(backup,previous.data,'wx');
       const record={id:randomUUID(),hostId,path:filename,backup,sha256:hash(content),bytes:Buffer.byteLength(content),recovery:recoveryDirectory?{directory:recoveryDirectory,backup,existed:!!previous,originalSha256:previous?.sha256||null,mode,...owner}:undefined};
-      if(recoveryDirectory)this.onFileChange({...record,state:'prepared'});
+      if(recoveryDirectory){open=record;this.onFileChange({...record,state:'prepared'});}
       // Exclusive temporary file; standard SFTP rename is used after a checked read.
       const temporary = filename+'.opsyn-'+randomUUID()+'.tmp';
       let replacing = false;
@@ -164,13 +172,13 @@ class AgentRemote {
           try { await call(sftp,'ext_openssh_rename',temporary,filename); }
           catch (error) { if (error.code !== 8 && !/not supported|does not support/i.test(error.message)) throw error; throw Object.assign(new Error(tr('服务器不支持原子替换，原文件保持不变；可由命令工具明确完成替换。备份：')+backup),{ refused:true }); }
         } else await call(sftp,'rename',temporary,filename);
-        if(recoveryDirectory)this.onFileChange({...record,state:'applied'});return kept?record:{...record,ownerChanged:true};
+        open=null;if(recoveryDirectory)this.onFileChange({...record,state:'applied'});return kept?record:{...record,ownerChanged:true};
       } catch(error){
         // No answer to the rename (the connection dropped): it may have been carried out.
         if(replacing&&typeof error.code!=='number'&&!error.refused)error.unknown=true;
-        if(recoveryDirectory)this.onFileChange({...record,state:'unknown'});throw error;
+        open=null;if(recoveryDirectory)this.onFileChange({...record,state:'unknown'});throw error;
       } finally { await call(sftp,'unlink',temporary).catch(() => {}); }
-    });
+    }).catch(error => { if(open)this.onFileChange({...open,state:'unknown'});throw error; });
   }
   ownRecoveryDirectory(directory){return !!this.recoveryId&&directory==='/tmp/opsyn-recovery-'+this.recoveryId;}
   async undoWrite(record){

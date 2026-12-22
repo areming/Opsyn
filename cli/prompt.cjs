@@ -41,7 +41,7 @@ function input(keys, { label, hint = '', initial = '', secret = false }) {
     };
     draw();
     keys.next(eachKey(data => {
-      if (data === '\r' || data === '\r\n') { done(state.text.trim()); return true; }
+      if (data === '\r' || data === '\r\n') { done(secret ? state.text : state.text.trim()); return true; }   // a password may begin or end with a space
       if (data === '\x1b' || data === '\x03') { done(null); return true; }
       const next = editLine(state, data, 2000);
       if (next.text !== state.text || next.cursor !== state.cursor) { state = next; draw(); }

@@ -83,7 +83,7 @@ class Delegation {
    * onHostAdded(host, by): tell the person a host waits for its password / first connection.
    * vault: safeStorage (the token is kept encrypted when it can be). onChange: the settings page redraws.
    */
-  constructor({ dataPath, agent, hosts, vault, onChange = () => {}, onHostAdded = () => {}, env = process.env, connect = null, protectedPaths = () => [], onTransfer = () => {} }) {
+  constructor({ dataPath, agent, hosts, vault, onChange = () => {}, onHostAdded = () => {}, env = process.env, connect = null, protectedPaths = () => [], onTransfer = () => {}, always = false }) {
     this.agent = agent;
     this.onHostAdded = onHostAdded;
     this.hosts = hosts;
@@ -92,8 +92,10 @@ class Delegation {
     this.file = path.join(dataPath, 'delegate.json');
     this.ticketFile = path.join(dataPath, 'delegate-tasks.json');
     this.portOverride = env.OPSYN_DELEGATE_PORT !== undefined ? Number(env.OPSYN_DELEGATE_PORT) : null;
+    // always: served by this process whatever the setting says (`opsyn mcp serve`); the setting stays as it is.
+    this.always = always;
     this.config = this.readConfig();
-    this.tickets = readJson(this.ticketFile, []).filter(t => t && typeof t.id === 'string');
+    this.tickets = this.readTickets();
     this.waiters = new Set();
     this.told = {};              // ticket id -> the outage its requester has heard of (news())
     this.sessions = new Map();   // MCP session id -> { transport, server, client, at }
@@ -115,8 +117,18 @@ class Delegation {
     });
   }
 
+  readTickets() { return readJson(this.ticketFile, []).filter(t => t && typeof t.id === 'string'); }
+  // The terminal edition: another opsyn served until now and this one takes over, with its records.
+  takeOver() {
+    this.tickets = this.readTickets();
+    if (!this.files.controllers.size) this.files.load();   // not while transfers of its own are under way
+    this.pump();
+  }
+
   // ---- settings ------------------------------------------------------------------------------
+  get on() { return this.always || this.config.enabled; }
   readConfig() {
+    this.configVersion = this.version();
     const saved = readJson(this.file, {});
     let token = '';
     try {
@@ -127,10 +139,25 @@ class Delegation {
     const clients = saved.clients && typeof saved.clients === 'object' ? Object.fromEntries(Object.entries(saved.clients).filter(([id, name]) => SESSION_ID.test(id) && typeof name === 'string').slice(-MAX_SESSIONS).map(([id, name]) => [id, name.slice(0, 80)])) : {};
     return { enabled: saved.enabled === true, port: Number.isInteger(saved.port) ? saved.port : DEFAULT_PORT, token: token || newToken(), clients };
   }
+  version() { try { const s = fs.statSync(this.file); return `${s.ino}:${s.mtimeMs}:${s.size}`; } catch { return ''; } }
+  // The setting or the token changed in another opsyn: both apply here from the next request on.
+  // False: turned off there.
+  current() {
+    if (this.version() === this.configVersion) return true;
+    const { token, enabled } = this.config;
+    this.config = this.readConfig();
+    if (this.config.token !== token) this.endSessions();
+    return this.on || !enabled;
+  }
+  endSessions() {
+    for (const { transport } of this.sessions.values()) transport.close?.().catch?.(() => {});
+    this.sessions.clear();
+  }
   writeConfig() {
     const { enabled, port, token, clients } = this.config;
     const stored = this.vault?.isEncryptionAvailable() ? { encryptedToken: this.vault.encryptString(token).toString('base64') } : { token };
     writeJson(this.file, { enabled, port, ...stored, clients }, { indent: 2 });
+    this.configVersion = this.version();
   }
 
   info() {
@@ -163,8 +190,7 @@ class Delegation {
   async rotate() {
     this.config.token = newToken();
     this.writeConfig();
-    for (const { transport } of this.sessions.values()) transport.close?.().catch?.(() => {});
-    this.sessions.clear();
+    this.endSessions();
     return this.info();
   }
 
@@ -363,9 +389,9 @@ class Delegation {
   view(h, busy = this.busyHosts()) {
     const blocked = this.blocked(h);
     const list = this.hosts.list();
-    return {
+    return {   // auth ssh: ssh-agent and key files, as OpenSSH signs in (terminal edition)
       id: h.id, name: h.name, address: h.address, port: Number(h.port) || 22, username: h.username,
-      auth: h.auth === 'key' ? 'key' : 'password', ...(h.auth === 'key' && h.keyPath && h.keyPath !== '__OPSYN_KEY_REQUIRED__' ? { key_path: h.keyPath } : {}),
+      auth: h.auth === 'key' ? 'key' : ['ssh', 'local'].includes(h.auth) ? h.auth : 'password', ...(h.auth === 'key' && h.keyPath && h.keyPath !== '__OPSYN_KEY_REQUIRED__' ? { key_path: h.keyPath } : {}),
       group: groupOut(h.group), security_level: levelName(h.securityLevel || 'standard'),
       ...(h.jumpHostId ? { jump_host: list.find(x => x.id === h.jumpHostId)?.name || h.jumpHostId } : {}),
       ...(h.operatingSystem?.name ? { os: h.operatingSystem.name } : {}),
@@ -576,7 +602,7 @@ class Delegation {
   // What the delegating agent sees: never addresses, passwords or keys (events are redacted by the run).
   describe(ticket) {
     if (ticket.state === 'queued') {
-      const ahead = this.tickets.filter(t => t.state === 'queued' && t.createdAt < ticket.createdAt).length;
+      const ahead = this.tickets.slice(0, this.tickets.indexOf(ticket)).filter(t => t.state === 'queued').length;   // in the order they start
       return { conversation_id: ticket.id, status: 'queued', status_text: tr(STATUS_TEXT.queued), queue_position: ahead + 1, next: tr(NEXT.queued) };
     }
     if (ticket.state !== 'started') return { conversation_id: ticket.id, status: ticket.state, status_text: STATUS_TEXT[ticket.state] ? tr(STATUS_TEXT[ticket.state]) : ticket.state, ...(ticket.error ? { error: ticket.error } : {}) };
@@ -868,7 +894,7 @@ class Delegation {
 
   // ---- the MCP endpoint ---------------------------------------------------------------------------
   async listen() {
-    if (this.server || !this.config.enabled) return;
+    if (this.server || !this.on) return;
     const port = this.portOverride ?? this.config.port;
     const server = http.createServer((req, res) => { this.serve(req, res).catch(error => { if (!res.headersSent) { res.writeHead(500); res.end(String(error.message)); } }); });
     for (let attempt = 1; ; attempt++) {
@@ -883,7 +909,7 @@ class Delegation {
         if (error.code !== 'EADDRINUSE' || attempt >= (this.listenTries ?? LISTEN_TRIES)) break;
         this.onChange();
         await new Promise(resolve => setTimeout(resolve, this.listenRetryMs ?? LISTEN_RETRY_MS));
-        if (!this.config.enabled || this.server) return;   // turned off, or listening already, meanwhile
+        if (!this.on || this.server) return;   // turned off, or listening already, meanwhile
       }
     }
     this.onChange();
@@ -911,6 +937,7 @@ class Delegation {
     // Local programs only: no browser pages (they send Origin), no other host names (DNS rebinding).
     if (req.headers.origin) return deny(403, 'browsers are not allowed');
     if (![`127.0.0.1:${this.port}`, `localhost:${this.port}`].includes(String(req.headers.host || '').toLowerCase())) return deny(403, 'bad host');
+    if (!this.current()) { deny(403, 'turned off'); this.close().catch(() => {}); return; }
     const given = Buffer.from(route[1] ?? String(req.headers.authorization || '').replace(/^Bearer\s+/i, ''));
     const want = Buffer.from(this.config.token);
     if (given.length !== want.length || !crypto.timingSafeEqual(given, want)) return deny(401, 'token required');

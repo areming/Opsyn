@@ -6,17 +6,21 @@ const MAX_FILE = 25 * 1024 * 1024, MAX_TOTAL = 100 * 1024 * 1024, MAX_COUNT = 10
 const publicFile = ({ id, name, size, sha256, project }) => ({ id, name, size, sha256, access:project?'project-read':'transfer-only' });
 class AgentAttachments {
   constructor(store) {
-    this.store=store; this.directory=path.join(store.directory,'attachments');
+    this.store=store; this.dropped=new Set(); this.directory=path.join(store.directory,'attachments');
     fs.mkdirSync(this.directory,{recursive:true});
     this.items=store.read('attachments.json',[]);
     // Recover ownership from the durable task record, including interrupted binds.
     const owners=new Map(store.tasks.flatMap(t=>(t.attachments||[]).map(a=>[a.id,t.id])));
     for(const item of this.items) item.taskId=owners.get(item.id)||null;
-    for(const item of [...this.items]) if(!item.taskId)this.drop(item.id);
+    for(const item of [...this.items]) if(!item.taskId&&!(store.shared&&this.recent(item)))this.drop(item.id);
     if(this.items.length)this.save();
   }
-  save(){this.store.write('attachments.json',this.items);}
-  get(id){const item=this.items.find(a=>a.id===id);if(!item)throw new Error(tr('附件不存在，请重新添加'));return item;}
+  // Another process on the same directory may hold a draft not sent yet; one left over is older.
+  recent(item){try{return Date.now()-fs.statSync(path.join(this.directory,item.id)).mtimeMs<24*60*60*1000;}catch{return false;}}
+  // Entries another process added since (its files are there, and it was not deleted here).
+  merge(){if(!this.store.shared)return;this.items=this.items.filter(a=>fs.existsSync(path.join(this.directory,a.id)));const known=new Set(this.items.map(a=>a.id));for(const item of this.store.read('attachments.json',[]))if(!known.has(item.id)&&!this.dropped.has(item.id)&&fs.existsSync(path.join(this.directory,item.id)))this.items.push(item);}
+  save(){this.merge();this.store.write('attachments.json',this.items);}
+  get(id){let item=this.items.find(a=>a.id===id);if(!item&&this.store.shared){this.merge();item=this.items.find(a=>a.id===id);}if(!item)throw new Error(tr('附件不存在，请重新添加'));return item;}
   async importFiles(paths,{project=false}={}){
     if(!Array.isArray(paths)||!paths.length||paths.length>MAX_COUNT)throw new Error(tr('每次最多添加 10 个文件'));
     if(!this.store.vault.isEncryptionAvailable())throw new Error(tr('系统加密不可用，无法保存附件'));
@@ -58,7 +62,7 @@ class AgentAttachments {
     const key=Buffer.from(this.store.vault.decryptString(Buffer.from(item.key,'base64')),'base64');
     try{const decipher=createDecipheriv('aes-256-gcm',key,Buffer.from(item.iv,'base64'));decipher.setAuthTag(Buffer.from(item.tag,'base64'));const data=Buffer.concat([decipher.update(fs.readFileSync(path.join(this.directory,item.id))),decipher.final()]);if(data.length!==item.size||createHash('sha256').update(data).digest('hex')!==item.sha256){data.fill(0);throw new Error(tr('附件校验失败'));}return data;}finally{key.fill(0);}
   }
-  drop(id){const item=this.get(id);if(item.taskId)throw new Error(tr('已发送附件随任务删除'));fs.rmSync(path.join(this.directory,item.id),{force:true});this.items=this.items.filter(a=>a.id!==id);this.save();}
+  drop(id){const item=this.get(id);if(item.taskId)throw new Error(tr('已发送附件随任务删除'));fs.rmSync(path.join(this.directory,item.id),{force:true});this.dropped.add(id);this.items=this.items.filter(a=>a.id!==id);this.save();}
   removeTask(id){for(const item of [...this.items])if(item.taskId===id){item.taskId=null;this.drop(item.id);}}
   clearDrafts(){for(const item of [...this.items])if(!item.taskId)this.drop(item.id);}
 }

@@ -14,6 +14,7 @@ const path = require('node:path');
 const { LOCAL } = require('../src/local-session.cjs');
 const { parseSshConfig, ID_PREFIX } = require('../src/ssh-config.cjs');
 const { connectionRoute } = require('../src/store.cjs');
+const knownHosts = require('./known-hosts.cjs');
 
 function systemName() {
   try { return fs.readFileSync('/etc/os-release', 'utf8').match(/^PRETTY_NAME="?([^"\n]*)"?/m)?.[1] || os.type(); }
@@ -32,9 +33,9 @@ const fromConfig = entry => ({
 // config: opsyn's settings, where each host's chosen security level is kept ("levels": { id: level });
 // without one a host keeps its default.
 const LEVELS = ['standard', 'careful', 'strict'];
-function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh', 'config'), config = null } = {}) {
+function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh', 'config'), config = null, keyTypes = knownHosts.types } = {}) {
   const chosen = () => config?.get('levels') || {};
-  const withLevel = host => { const level = chosen()[host.id]; if (LEVELS.includes(level)) host.securityLevel = level; return host; };
+  const withLevel = host => { const level = chosen()[host.id]; host.securityLevel = LEVELS.includes(level) ? level : host.local ? 'careful' : 'standard'; return host; };
   const localhost = {
     id: 'localhost', name: 'localhost', address: '127.0.0.1', port: 0, username: os.userInfo().username,
     auth: 'local', group: '', tags: '', color: '', keyPath: '', jumpHostId: '',
@@ -42,6 +43,7 @@ function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh',
   };
   withLevel(localhost);
   let configured = [];   // from ~/.ssh/config
+  let readAt = 0;
   const added = [];      // servers you went to that the config does not name
   const configText = () => { try { return fs.readFileSync(configFile, 'utf8'); } catch { return ''; } };
   const parse = (extra = '') => {
@@ -53,18 +55,20 @@ function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh',
   const get = id => {
     const host = all().find(h => h.id === id);
     if (!host) throw new Error(`no host ${id}`);
-    return host;
+    return withLevel(host);   // as chosen now, also in another opsyn
   };
 
   const hosts = {
     home,
     file: configFile,
     get,
-    list: () => all().map(h => ({ ...h, hasPassword: false })),
-    route: id => (id === 'localhost' ? [localhost] : connectionRoute(all(), id)),
+    list: () => all().map(h => ({ ...withLevel(h), hasPassword: false })),
+    // hostKeyTypes: the kinds of key known_hosts has for it, asked for first as ssh does (src/ssh.cjs).
+    route: id => (id === 'localhost' ? [localhost] : connectionRoute(all(), id).map(h => ({ ...h, hostKeyTypes: keyTypes(h) }))),
     password: () => '',
     configured: () => configured,
-    reload() { configured = parse(); },
+    reload() { readAt = Date.now(); configured = parse(); },
+    refresh() { if (Date.now() - readAt > 2000) hosts.reload(); },
     // A host's security level, kept in opsyn's settings; the kernel reads it at every step.
     setLevel(id, level) {
       if (!LEVELS.includes(level)) throw new Error(`bad level ${level}`);

@@ -78,6 +78,7 @@ async function open(ctx, panel, { hostIds, id = null }) {
   const hosts = hostIds.map(hostId => hostOf(ctx, hostId));
   const gone = hostIds.filter((_, i) => !hosts[i]);
   if (gone.length) { panel.view.message = { code: codes.warning, text: t('{0} 已不在 ~/.ssh/config 中，无法继续这个对话。', gone.join(t('、'))) }; return; }
+  if (id && ctx.agent.elsewhere?.(id)) { panel.view.message = { code: codes.warning, text: t('这个对话正在另一个 opsyn 中执行，请在那里查看，或等它结束。') }; return; }
   if (!await ctx.signin.prepare(ctx, panel, hosts, { lenient: !!id })) return;   // an old one can be read while a server is down
   panel.result.chat = { hostIds, id };
   panel.close();

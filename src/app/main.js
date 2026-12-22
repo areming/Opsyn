@@ -152,6 +152,7 @@ async function credentials(hostId, { force = false, reason = '' } = {}) {
       result[host.id] = { password: data.secret };
       if (!data.remember) sessionSecrets.set(host.id, result[host.id]);
       if (data.remember) {
+        sessionSecrets.delete(host.id);   // one typed before (and refused) would be used instead of the saved one
         try {
           const { hasPassword, ...saved } = host;
           const hosts = await api.saveHost({ ...saved, password: data.secret, rememberPassword: true });

@@ -172,11 +172,11 @@ function meter(task, { result, model, ms, kind = 'round', failed = false }) {
 
 class AgentService {
   // independentCheck: a separate read-only check before "completed" stands (P49 R3; on when the bench says so).
-  constructor({ directory, vault, hosts, verify, independentCheck = false, notify = () => {}, complete = model.complete, probe = model.probe, listModels = model.listModels, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY, maxRounds = MAX_ROUNDS }) {
+  constructor({ directory, vault, hosts, verify, independentCheck = false, notify = () => {}, complete = model.complete, probe = model.probe, listModels = model.listModels, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY, maxRounds = MAX_ROUNDS, shared = false }) {
     this.maxRounds = maxRounds;
     this.syncWaitSeconds = syncWaitSeconds;
     this.modelRetry = modelRetry;
-    this.store = new TaskStore(directory, vault);
+    this.store = new TaskStore(directory, vault, { shared });   // shared: other processes use the directory too
     this.attachments = new AgentAttachments(this.store);
     this.hosts = hosts;
     this.verify = verify;
@@ -199,12 +199,30 @@ class AgentService {
     this.sequence = 0;   // monotonic ordering for observations vs. changes (timestamps can tie)
     // A task that was running when the app stopped has operations of unknown outcome.
     for (const task of this.store.tasks) {
-      if (task.status !== 'running') continue;
-      this.markUnknown(task);
-      task.status = 'paused';
-      task.notice = tr('应用曾意外关闭。继续前会先核实服务器现场，未完成的操作不会自动重放。');
-      this.store.save(task, true);
+      if (task.status === 'running' && !this.store.elsewhere(task)) this.interrupted(task);
     }
+  }
+  interrupted(task) {
+    this.markUnknown(task);
+    task.status = 'paused';
+    task.notice = tr('应用曾意外关闭。继续前会先核实服务器现场，未完成的操作不会自动重放。');
+    this.store.save(task, true);
+  }
+
+  // With several processes on one directory: what the others did since, and conversations whose
+  // process ended in the middle.
+  refresh() {
+    if (!this.store.shared) return;
+    this.refreshedAt = Date.now();
+    this.store.refresh(id => this.runs.has(id) || this.scanning(id));
+    for (const task of this.store.tasks) if (!this.runs.has(task.id) && this.store.orphaned(task)) this.interrupted(task);
+  }
+  elsewhere(id) { this.refresh(); return this.store.elsewhere(this.store.get(id)); }
+  // Before a conversation is changed here: its latest state, and not while another process runs it.
+  ensureHere(id) {
+    if (!this.store.shared || this.runs.has(id)) return;
+    this.refresh();
+    if (this.store.elsewhere(this.store.get(id))) throw new Error(tr('这个对话正在另一个 opsyn 中执行，请在那里操作，或等它结束'));
   }
 
   // The most recently started run (tests and single-run callers).
@@ -215,6 +233,7 @@ class AgentService {
 
   // ---- public API -------------------------------------------------------------
   state() {
+    if (this.store.shared && Date.now() - (this.refreshedAt || 0) > 1000) this.refresh();
     return {
       settings: this.store.publicSettings(),
       activeId: this.active?.task.id || null,
@@ -301,6 +320,7 @@ class AgentService {
 
   // Go on with an offered OpenAI-compatible address (accept), or stay stopped.
   chooseFormat({ id, requestId, accept, credentials = {}, by = '', note = '' }) {
+    this.ensureHere(id);
     if (this.runs.has(id)) throw new Error(tr('这个对话还在执行，可以直接补充要求，或先暂停'));
     const task = this.store.get(id);
     const offer = task.formatOffer;
@@ -399,6 +419,7 @@ class AgentService {
 
   // Archived conversations leave the list; writing in one brings it back.
   archive({ id, archived }) {
+    this.ensureHere(id);
     if (this.runs.has(id)) throw new Error(tr('这个对话还在执行，先暂停再归档'));
     const task = this.store.get(id);
     task.archived = !!archived;
@@ -409,6 +430,7 @@ class AgentService {
   // Add hosts to a conversation (never remove: what was done on a host stays part of it). While it
   // runs, they join when its next run starts; the per-round state tells the model about them.
   addHosts({ id, hostIds }) {
+    this.ensureHere(id);
     const task = this.store.get(id);
     if (!Array.isArray(hostIds) || !hostIds.length || hostIds.some(h => typeof h !== 'string')) throw new Error(tr('请选择要加入的主机'));
     for (const hostId of hostIds) this.hosts.get(hostId);
@@ -431,6 +453,7 @@ class AgentService {
   // done stays; a run in progress goes on with it from its next call — at once when it is waiting for
   // a model that is down. by: who chose it, when it was not the person in this window.
   setChannel({ id, channelId = '', by = '' }) {
+    this.ensureHere(id);
     const task = this.store.get(id);
     if (typeof channelId !== 'string' || (channelId && !this.store.hasChannel(channelId))) throw new Error(tr('通道不存在'));
     const run = this.runs.get(id);
@@ -667,6 +690,7 @@ class AgentService {
   }
 
   declineCleanup({ id, requestId, by = '', note = '' }) {
+    this.ensureHere(id);
     if (this.runs.has(id)) throw new Error(tr('这个对话还在执行，可以直接补充要求，或先暂停'));
     const task = this.store.get(id);
     const offer = task.cleanupOffer;
@@ -789,6 +813,7 @@ class AgentService {
   // files it changed (the changes themselves stay) and attachment staging folders.
   // Nothing is deleted locally if cleaning fails, so the undo records are not lost.
   async remove(id, { clean = false, credentials = {} } = {}) {
+    this.ensureHere(id);
     if (this.runs.has(id)) throw new Error(tr('请先暂停这个对话'));
     this.held.delete(id); this.replays.delete(id);
     if (clean) this.ensureHostsQuiet(this.store.get(id));
@@ -905,6 +930,7 @@ class AgentService {
   // id: the conversation about to run (null for a new one). Different conversations run in
   // parallel, also on the same host; changes on one host are queued (withHostLock).
   ensureIdle(id) {
+    if (id) this.ensureHere(id);
     if (id && this.runs.has(id)) throw new Error(tr('这个对话还在执行，可以直接补充要求，或先暂停'));
     // code 'busy': try again later (MCP queues the conversation on it rather than reading the message).
     if (this.runs.size >= MAX_RUNS) throw Object.assign(new Error(tr('同时最多 {0} 个对话在执行，等其中一个完成或先暂停', MAX_RUNS)), { code: 'busy' });

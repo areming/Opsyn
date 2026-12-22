@@ -7,6 +7,25 @@ export function cellWidth(ch) {
     || (c >= 0xfe30 && c <= 0xfe4f) || (c >= 0xff00 && c <= 0xff60) || (c >= 0xffe0 && c <= 0xffe6) || (c >= 0x1f300 && c <= 0x1faff) || c >= 0x20000) ? 2 : 1;
 }
 
+// Text from a server or the model as it goes on the screen: control characters cannot act there, they
+// are shown (^[ ^M), and so are the marks that reorder text. A command waiting for approval must read
+// as what will run: with a bare CR or an escape sequence in it, it could draw over itself.
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+export const visible = text => String(text ?? '').replace(/\r\n/g, '\n').replace(CONTROL, ch => {
+  const c = ch.codePointAt(0);
+  return c < 0x20 ? '^' + String.fromCharCode(c + 64) : c === 0x7f ? '^?' : `<U+${c.toString(16).toUpperCase().padStart(4, '0')}>`;
+});
+// A command's output: its colours and cursor movements are left out, anything else is shown.
+const SEQUENCE = /(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b[\]PX^_]|[\x90\x98\x9d-\x9f])[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[ -/]*[0-Z\\^-~]/g;
+export const plain = text => visible(String(text ?? '').replace(SEQUENCE, '').replace(/\r+(?=\n|$)/g, '').replace(/[\x07\x08\r]/g, ''));
+// A whole conversation, ready to draw. In what is to be decided (request) nothing is left out.
+export function tidy(value, key, whole = false) {
+  if (typeof value === 'string') return !whole && ['output', 'content', 'error'].includes(key) ? plain(value) : visible(value);
+  if (Array.isArray(value)) return value.map(item => tidy(item, key, whole));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, tidy(item, name, whole || name === 'request')]));
+  return value;
+}
+
 // One live row: [style, text] parts cut to the terminal width, so the live region's height is
 // exactly its number of rows and can be redrawn in place.
 export function row(width, ...parts) {
@@ -37,7 +56,7 @@ export function tail(text, width) {
 const LEAD = /^(\s*(?:[●◆✔✕!⚠?❯›→$⎿]\s+|\d+\.\s+)?(?:⎿\s+|\$\s+)?)/;
 export function hang(text, width) {
   const max = Math.max(20, width) - 1;
-  return String(text).split('\r\n').map(line => {
+  return String(text).split(/\r?\n/).map(line => {
     const visible = line.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '');
     const lead = Math.min([...LEAD.exec(visible)[1]].reduce((n, ch) => n + cellWidth(ch), 0), Math.floor(max / 2));
     const pad = ' '.repeat(lead);

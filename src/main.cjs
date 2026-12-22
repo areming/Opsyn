@@ -190,6 +190,7 @@ async function openConnection(id, hostId, credentials, kind, size = {}) {
   const route = store.route(hostId);
   const ssh = new SSHSession();
   ssh.kind = kind;
+  ssh.hostId = hostId;   // from the start: a host being connected to cannot be deleted either
   connections.set(id, ssh);
   ssh.on('data', data => send({ type: 'data', id, data }));
   ssh.on('fault', message => send({ type: 'fault', id, message }));
@@ -223,6 +224,7 @@ async function runTransfer(id, direction, name, run) {
   const transferId = randomUUID();
   const controller = new AbortController();
   transfers.set(transferId, { controller });
+  let asked = null;   // the conflict waiting for an answer
   const notify = data => send({ type: 'transfer', id, transferId, direction, name, ...data });
   notify({ state: 'started' });
   try {
@@ -231,7 +233,7 @@ async function runTransfer(id, direction, name, run) {
       onProgress: progress => notify({ state: 'running', ...progress }),
       conflict: 'ask',
       resolveConflict: info => new Promise(resolve => {
-        const conflictId = randomUUID();
+        const conflictId = asked = randomUUID();
         conflicts.set(conflictId, resolve);
         notify({ state: 'conflict', conflictId, name: info.name, conflictType: info.type, incoming: info.incoming, existing: info.existing });
       }),
@@ -244,6 +246,7 @@ async function runTransfer(id, direction, name, run) {
     return { cancelled: true };
   } finally {
     transfers.delete(transferId);
+    conflicts.delete(asked);   // cancelled while it was being asked
   }
 }
 
@@ -562,8 +565,8 @@ function installHandlers() {
   });
 
   // terminals and files
-  handle('connect', (id, hostId, credentials, size) => openConnection(id, hostId, credentials, 'terminal', size).then(() => { connections.get(id).hostId = hostId; return true; }));
-  handle('connectFiles', (id, hostId, credentials) => openConnection(id, hostId, credentials, 'sftp').then(() => { connections.get(id).hostId = hostId; return true; }));
+  handle('connect', (id, hostId, credentials, size) => openConnection(id, hostId, credentials, 'terminal', size));
+  handle('connectFiles', (id, hostId, credentials) => openConnection(id, hostId, credentials, 'sftp'));
   handle('disconnect', id => { connections.get(id)?.close(); connections.delete(id); edits.dropConnection(id); });
   handle('resize', (id, cols, rows) => session(id).resize(cols, rows));
   // Read once by the preload, synchronously, so the page renders in its language from the first frame.
@@ -700,9 +703,11 @@ function installHandlers() {
       if (digest(back) !== digest(next)) throw new Error(tr('保存后读回的内容不一致，请重新打开文件检查'));
     } else {
       // This computer: write a temp file next to it and swap it in (keeps the old file intact on failure).
-      const temporary = `${edit.path}.opsyn-${randomUUID()}.tmp`;
-      const { mode } = await fs.promises.stat(edit.path);
-      try { await fs.promises.writeFile(temporary, next, { mode }); await atomicFile.rename(temporary, edit.path); }
+      // Through a link: the file it points to is replaced, the link stays.
+      const target = await fs.promises.realpath(edit.path);
+      const temporary = `${target}.opsyn-${randomUUID()}.tmp`;
+      const { mode } = await fs.promises.stat(target);
+      try { await fs.promises.writeFile(temporary, next, { mode }); await atomicFile.rename(temporary, target); }
       catch (error) { await fs.promises.unlink(temporary).catch(() => {}); throw error; }
     }
     edits.saved(editId, next);

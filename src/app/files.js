@@ -180,14 +180,15 @@ export function createFilesPage(element, app) {
   // closes. The main process refuses a save when the file changed since it was opened; then the
   // user decides whether to overwrite. Binary / non-UTF-8 / large files are refused up front.
   async function editFile(side, file) {
+    const mine = current;
     let opened;
-    try { opened = await api.openText(side, side === 'remote' ? current.id : null, file.path); }
+    try { opened = await api.openText(side, side === 'remote' ? mine.id : null, file.path); }
     catch (error) {
       const text = message(error);
       return toast(text, side === 'remote' && !/已失效|no longer valid/.test(text) ? { tone: 'warning', action: tr('下载'), onAction: () => download(file) } : { tone: 'warning' });
     }
     let saved = opened.text, saving = false;
-    const where = side === 'remote' ? `${app.hostLabel(current.hostId)}:${file.path}` : file.path;
+    const where = side === 'remote' ? `${app.hostLabel(mine.hostId)}:${file.path}` : file.path;
     await dialog({
       icon: 'file', title: tr('编辑 {0}', file.name),
       wide: true,
@@ -219,7 +220,7 @@ export function createFilesPage(element, app) {
             await api.saveText(opened.editId, area.value, { force });
             saved = area.value;
             show(tr('已保存'));
-            if (side === 'local' && local?.path) loadLocal(local.path); else if (side === 'remote' && current?.status === 'ready') work(tr('正在刷新…'), () => load(current.path));
+            if (side === 'local' && local?.path) loadLocal(local.path); else if (side === 'remote' && current?.status === 'ready') work(tr('正在刷新…'), on => load(on, on.path));
             return true;
           } catch (error) {
             const text = message(error);
@@ -254,48 +255,58 @@ export function createFilesPage(element, app) {
   async function open(hostId, options = {}) {
     if (current?.hostId === hostId && current.status === 'ready' && !options.force) return list(current.path);
     if (current) api.disconnect(current.id).catch(() => {});
-    current = { id: uid('f'), hostId, path: '', files: [], status: 'connecting' };
+    // Another host may be picked before this one is through: what comes back late is not its business.
+    const mine = current = { id: uid('f'), hostId, path: '', files: [], status: 'connecting' };
     draw(); publish();
     const credentials = await app.credentials(hostId, options);
+    if (mine !== current) return;
     if (!credentials) { current = null; publish(); return draw(); }
     try {
-      await api.connectFiles(current.id, hostId, credentials);
-      current.status = 'ready';
+      await api.connectFiles(mine.id, hostId, credentials);
+      if (mine !== current) return;
+      mine.status = 'ready';
       publish();
       await list('.');
     } catch (error) {
+      if (mine !== current) return;
       const text = message(error);
       if (AUTH_FAILURE.test(text)) return open(hostId, { force: true, reason: tr('登录失败，请检查后重试。') });
-      current.status = 'failed';
-      current.error = text;
+      mine.status = 'failed';
+      mine.error = text;
       publish(); draw();
     }
   }
 
-  // One operation at a time: shown in the toolbar, the list takes no clicks until it is done.
+  // One operation at a time: shown in the toolbar, the list takes no clicks until it is done. The
+  // action gets the connection it was started on (the user may switch hosts before it is over).
   async function work(label, action) {
     if (!current || current.status !== 'ready' || current.busy) return;
     const mine = current;
     mine.busy = label;
     draw();
-    try { return await action(); }
-    catch (error) { fail(error); }
+    try { return await action(mine); }
+    catch (error) { if (mine === current) fail(error); }
     finally { mine.busy = ''; if (mine === current && !element.hidden) draw(); }
   }
 
   async function list(path) {
-    return work(tr('正在打开…'), () => load(path));
+    return work(tr('正在打开…'), mine => load(mine, path));
   }
-  async function load(path) {
-    const result = await api.listRemote(current.id, path);
-    current.path = result.path;
-    current.files = result.files;
+  async function load(mine, path) {
+    const result = await api.listRemote(mine.id, path);
+    mine.path = result.path;
+    mine.files = result.files;
   }
 
   // Local pane. A failed folder keeps its path so "回到上一层" and the breadcrumb still work.
+  let localTurn = 0;
   async function loadLocal(path) {
-    try { local = await api.listLocal(path); }
-    catch (error) { local = { ...(local || { crumbs: [] }), files: [], parent: local?.parent ?? null, error: message(error), path: local?.path ?? '' }; }
+    const turn = ++localTurn;   // a slow folder (a network drive) does not replace the one opened after it
+    let next;
+    try { next = await api.listLocal(path); }
+    catch (error) { next = { ...(local || { crumbs: [] }), files: [], parent: local?.parent ?? null, error: message(error), path: local?.path ?? '' }; }
+    if (turn !== localTurn) return;
+    local = next;
     if (!element.hidden && current) draw();
   }
   // Where a download lands without asking: the folder open in the local pane (not the drive list).
@@ -309,15 +320,18 @@ export function createFilesPage(element, app) {
 
   // ---- actions -----------------------------------------------------------------------------
   async function upload(paths, directory = current?.path) {
-    if (!current) return;
-    try { await api.upload(current.id, directory, paths); }
+    const mine = current;
+    if (!mine) return;
+    try { await api.upload(mine.id, directory, paths); }
     catch (error) { fail(error); }
-    list(current.path);
+    if (mine === current) list(mine.path);
   }
 
   async function uploadFolder(directory = current?.path) {
-    try { await api.uploadFolder(current.id, directory); } catch (error) { fail(error); }
-    list(current.path);
+    const mine = current;
+    if (!mine) return;
+    try { await api.uploadFolder(mine.id, directory); } catch (error) { fail(error); }
+    if (mine === current) list(mine.path);
   }
 
   // ask: pick a folder now even when the local pane is open.
@@ -338,7 +352,7 @@ export function createFilesPage(element, app) {
       onOpen: el => { const input = $('#rename-input', el); const dot = file.name.lastIndexOf('.'); input.setSelectionRange(0, dot > 0 && !file.directory ? dot : file.name.length); },
     });
     if (value !== 'ok' || data.name === file.name) return;
-    await work(tr('正在重命名…'), async () => { await api.renameRemote(current.id, file.path, join(parent(file.path), data.name)); await load(current.path); });
+    await work(tr('正在重命名…'), async mine => { await api.renameRemote(mine.id, file.path, join(parent(file.path), data.name)); await load(mine, mine.path); });
   }
 
   // Drag a row onto a folder (or "..") to move it there. Moving never replaces an existing name.
@@ -346,7 +360,7 @@ export function createFilesPage(element, app) {
     const name = from.split('/').pop();
     const to = join(folder, name);
     if (to === from || folder === from || folder.startsWith(from + '/')) return;
-    await work(tr('正在移动…'), async () => { await api.renameRemote(current.id, from, to); toast(tr('已移动 {0} 到 {1}', name, folder)); await load(current.path); });
+    await work(tr('正在移动…'), async mine => { await api.renameRemote(mine.id, from, to); toast(tr('已移动 {0} 到 {1}', name, folder)); await load(mine, mine.path); });
   }
 
   // The keyboard way to move (dragging a row onto a folder does the same).
@@ -361,10 +375,10 @@ export function createFilesPage(element, app) {
 
   async function remove(file) {
     if (!file.directory && !(await confirm({ title: tr('删除 {0}？', file.name), text: tr('{0}\n删除后无法恢复。', file.path), action: tr('删除文件') }))) return;
-    await work(tr('正在删除…'), async () => {
-      const result = await api.removeRemote(current.id, file.path, file.directory);
+    await work(tr('正在删除…'), async mine => {
+      const result = await api.removeRemote(mine.id, file.path, file.directory);
       if (!result?.cancelled) toast(tr('已删除 {0}', file.name));
-      await load(current.path);
+      await load(mine, mine.path);
     });
   }
 
@@ -375,7 +389,7 @@ export function createFilesPage(element, app) {
       actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('新建'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return;
-    await work(tr('正在新建…'), async () => { await api.mkdirRemote(current.id, join(directory, data.name)); await load(current.path); });
+    await work(tr('正在新建…'), async mine => { await api.mkdirRemote(mine.id, join(directory, data.name)); await load(mine, mine.path); });
   }
 
   async function createFile(directory = current.path) {
@@ -385,7 +399,7 @@ export function createFilesPage(element, app) {
       actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('新建文件'), value: 'ok', tone: 'primary' }],
     });
     if (value !== 'ok') return;
-    await work(tr('正在新建…'), async () => { await api.createRemote(current.id, join(directory, data.name)); await load(current.path); });
+    await work(tr('正在新建…'), async mine => { await api.createRemote(mine.id, join(directory, data.name)); await load(mine, mine.path); });
   }
 
   function disconnect() {
@@ -604,7 +618,8 @@ export function createFilesPage(element, app) {
   });
 
   app.on('transfer', event => {
-    if (event.id !== current?.id) return;
+    // One begun on a host since left still says how it ended (it would stay "running" for good).
+    if (event.id !== current?.id && !transfers.has(event.transferId)) return;
     const entry = { ...(transfers.get(event.transferId) || {}), ...event };
     transfers.set(event.transferId, entry);
     if (event.state === 'conflict') resolveConflict(event);

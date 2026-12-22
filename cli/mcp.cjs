@@ -8,6 +8,7 @@
 //
 // Several opsyn processes at once are normal: the first one listens; the others see the port taken
 // by an Opsyn ("由另一个 opsyn 提供") and keep trying quietly, so one of them takes over when it ends.
+const fs = require('node:fs');
 const http = require('node:http');
 const { Delegation } = require('../src/delegate.cjs');
 const { SSHSession } = require('../src/ssh.cjs');
@@ -34,7 +35,7 @@ function createMcp({ dir, agent, hosts, verify, vault, onChange = () => {}, alwa
   const delegation = new Delegation({
     dataPath: dir, agent, vault,
     hosts: {
-      list: () => hosts.list(),
+      list: () => { hosts.refresh?.(); return hosts.list(); },   // edited since: ~/.ssh/config is the person's
       route: id => hosts.route(id),
       known: host => !!host.local || knownHosts.known(host),
       // The hosts are ~/.ssh/config: the person adds and changes them (主机 page or an editor).
@@ -50,20 +51,22 @@ function createMcp({ dir, agent, hosts, verify, vault, onChange = () => {}, alwa
       try { await ssh.connectRoute(hosts.route(hostId), {}, verify); return ssh; }
       catch (error) { ssh.close(); throw error; }
     },
-    onChange: changed,
+    onChange: changed, always,
   });
   delegation.listenTries = 1;   // retried here, for as long as it is on
 
   let other = false;   // the port is held by another Opsyn
   let timer = null;
-  const on = () => always || delegation.config.enabled;
+  const on = () => delegation.on;
 
   async function start() {
     clearTimeout(timer);
     if (!on() || delegation.server) return;
-    if (always) delegation.config.enabled = true;   // `opsyn mcp serve`: for this process only, not saved
+    if (always && !fs.existsSync(delegation.file)) delegation.writeConfig();   // the token printed at start stays the same next time
+    delegation.current();   // the token and the setting as another opsyn may have changed them
+    if (!on()) { other = false; changed(); return; }
     await delegation.listen();
-    if (delegation.server) { other = false; changed(); return; }
+    if (delegation.server) { other = false; delegation.takeOver(); changed(); return; }
     const port = delegation.portOverride ?? delegation.config.port;
     other = await opsynOn(port);
     changed();
@@ -74,7 +77,8 @@ function createMcp({ dir, agent, hosts, verify, vault, onChange = () => {}, alwa
   return {
     delegation,
     start,
-    changed: () => delegation.changed(),
+    // Only the one that serves works off the queue: the others read the same records.
+    changed: () => { if (delegation.server) delegation.changed(); },
     // { on, serving, other, port, link, error, commands, activity }
     info() {
       const info = delegation.info();
@@ -83,6 +87,7 @@ function createMcp({ dir, agent, hosts, verify, vault, onChange = () => {}, alwa
     async setEnabled(value) {
       clearTimeout(timer);
       await delegation.setEnabled(value);
+      if (value && delegation.server) delegation.takeOver();
       if (value) await start();
       else other = false;
       changed();

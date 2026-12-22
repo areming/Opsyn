@@ -253,7 +253,11 @@ export function createTerminalPage(element, app) {
   }
 
   async function connect(tab, { force = false, reason = '' } = {}) {
-    const credentials = await app.credentials(tab.hostId, { force, reason });
+    if (tab.dialing && !force) return;   // Enter pressed again while the password is being asked
+    tab.dialing = true;
+    let credentials;
+    try { credentials = await app.credentials(tab.hostId, { force, reason }); } finally { tab.dialing = false; }
+    if (!tabs.includes(tab)) return;   // closed while it was asked
     if (!credentials && unseen(tab)) return close(tab);
     if (!credentials) { tab.status = 'closed'; tab.term.writeln(tr('\r\n[2m已取消连接。按 Enter 重新连接。[0m')); drawTabs(); publish(); return; }
     tab.status = 'connecting';
@@ -262,12 +266,14 @@ export function createTerminalPage(element, app) {
     tab.pane.dataset.pane = tab.id;
     try {
       await api.connect(tab.id, tab.hostId, credentials, { cols: tab.term.cols, rows: tab.term.rows });
+      if (!tabs.includes(tab)) return;
       tab.status = 'ready';
       tab.line = '';
       tab.nested = false;
       drawTabs(); publish();
       fitTab(tab);
     } catch (error) {
+      if (!tabs.includes(tab)) return;   // closed while it connected
       const text = message(error);
       tab.status = 'failed';
       drawTabs(); publish();
@@ -509,6 +515,7 @@ export function createTerminalPage(element, app) {
   }
 
   function close(tab) {
+    if (!tabs.includes(tab)) return;
     if (tab.pin) { const handle = tab.pin; tab.pin = null; handle.close(); }
     ai.detach(tab);
     api.disconnect(tab.id).catch(() => {});

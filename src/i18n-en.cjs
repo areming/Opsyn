@@ -607,6 +607,7 @@ module.exports = {
   "任务模式无效": "Invalid task mode",
   "最多选择 20 台主机": "Choose up to 20 hosts",
   "智能体": "Agent",
+  "这个对话正在另一个 opsyn 中执行，请在那里操作，或等它结束": "This conversation is running in another opsyn; go on with it there, or wait until it ends",
   "这个对话还在执行，先暂停再归档": "This conversation is still working; pause it before archiving",
   "请选择要加入的主机": "Choose the hosts to add",
   "一个对话最多 20 台主机": "Up to 20 hosts per conversation",

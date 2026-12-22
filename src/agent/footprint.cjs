@@ -224,7 +224,9 @@ function madePaths(command) {
   const add = raw => { const m = PATH.exec(raw || ''); if (m) out.add(m[1].replace(/\/+$/, '') || '/'); };
   for (const part of text.split(/;|&&|\|\||\||\n|\$\(|`|\(|\)/)) {
     let w = part.trim().split(/\s+/).filter(Boolean);
-    while (w.length && (/^(?:sudo|env|nohup|time|nice|ionice|command|exec)$/.test(w[0]) || /^\w+=/.test(w[0]))) w = w.slice(1);
+    let from = 0;
+    while (from < w.length && (/^(?:sudo|env|nohup|time|nice|ionice|command|exec)$/.test(w[from]) || /^\w+=/.test(w[from]))) from++;
+    if (from) w = w.slice(from);
     const name = (w[0] || '').replace(/^.*\//, '');
     if (name === 'mkdir') w.slice(1).forEach(add);
     if (name === 'git' && w.includes('clone')) add(w.filter(a => !a.startsWith('-')).at(-1));

@@ -14,6 +14,7 @@
 // screen; then the shell's next prompt waits and follows when they are done.
 // Input: keys go to the shell, or to the assistant / the command that has the screen.
 const { EventEmitter } = require('node:events');
+const { StringDecoder } = require('node:string_decoder');
 const paths = require('./paths.cjs');
 const { createConfig } = require('./config.cjs');
 const { setLanguage, systemLanguage, t } = require('./i18n.cjs');
@@ -33,11 +34,12 @@ const USAGE = () => [
 // Plain text of recent output, for the assistant to see what you were looking at (redacted by the kernel).
 function screenMemory() {
   let text = '';
-  const plain = bytes => bytes.toString('utf8')
+  const plain = bytes => decoder.write(bytes)
     .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
     .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
     .replace(/\x1b[@-Z\\-_]/g, '')
     .replace(/\r/g, '');
+  const decoder = new StringDecoder('utf8');   // a character can be split between two chunks
   let alternate = false;   // a full-screen program (vim, less, top) has the terminal
   return {
     add(bytes) {
@@ -63,7 +65,7 @@ function serveMcp(args, dir) {
   const { createMcp } = require('./mcp.cjs');
   const hosts = createHosts({ config: require('./config.cjs').createConfig(dir) });
   let mcp = null, said = '';
-  const agent = new AgentService({ directory: dir, vault, hosts, verify: verifyHost, notify: () => mcp?.changed() });
+  const agent = new AgentService({ shared: true, directory: dir, vault, hosts, verify: verifyHost, notify: () => mcp?.changed() });
   const say = () => {
     const m = mcp.info();
     const text = m.serving ? t('MCP 已在 {0} 提供。接入 Claude Code：{1}', `127.0.0.1:${m.port}`, m.commands[0].command)
@@ -84,7 +86,7 @@ function printOnce(argv, dir) {
   const { vault } = require('./vault.cjs');
   const { verifyHost } = require('./target.cjs');
   const hosts = createHosts({ config: require('./config.cjs').createConfig(dir) });
-  const agent = new AgentService({ directory: dir, vault, hosts, verify: verifyHost, notify: () => {} });
+  const agent = new AgentService({ shared: true, directory: dir, vault, hosts, verify: verifyHost, notify: () => {} });
   const stop = () => { agent.close(); process.exit(130); };
   process.on('SIGINT', stop);
   require('./print.cjs').runOnce({ argv, agent, hosts })
@@ -131,7 +133,7 @@ function main(argv = process.argv.slice(2)) {
   const { questionOnScreen } = require('../src/app/term-text.mjs');
   // Host keys are checked against known_hosts (cli/target.cjs verifyHost); never taken on trust.
   let mcp = null;
-  const agent = new AgentService({ directory: dir, vault, hosts, verify: verifyHost, notify: message => { events.emit(message.type, message); mcp?.changed(); } });
+  const agent = new AgentService({ shared: true, directory: dir, vault, hosts, verify: verifyHost, notify: message => { events.emit(message.type, message); mcp?.changed(); } });
   // MCP (cli/mcp.cjs): served while this opsyn runs, once turned on.
   mcp = require('./mcp.cjs').createMcp({ dir, agent, hosts, verify: verifyHost, vault });
   const machine = require('node:os').hostname();
@@ -344,8 +346,9 @@ function main(argv = process.argv.slice(2)) {
   // ---- start ----
   process.stdin.setRawMode(true);
   process.stdin.resume();
+  const typedText = new StringDecoder('utf8');   // a long paste comes in chunks that can split a character
   const key = data => {
-    const text = stripLateReply(data.toString('utf8'));
+    const text = stripLateReply(typeof data === 'string' ? data : typedText.write(data));
     if (!text) return;
     // Key by key: a chunk can hold several (fast typing, or a slow link batching them), and an
     // Enter in the middle may hand the keys after it to the assistant or a command.

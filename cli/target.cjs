@@ -19,7 +19,7 @@ function createTarget({ hosts, shell, machine, system }) {
   function inSsh() {
     const target = sshTarget(foreground(shell.pid));
     if (!target || target.command) return null;   // `ssh web1 uptime` is a command, not a session
-    return { target, host: target.jump ? null : hosts.resolve(target) };
+    return { target, host: target.jump || target.custom ? null : hosts.resolve(target) };
   }
 
   return {
@@ -29,6 +29,7 @@ function createTarget({ hosts, shell, machine, system }) {
     now() {
       const ssh = inSsh();
       if (!ssh) return { host: hosts.get('localhost') };
+      if (ssh.target.custom) return { error: t('无法确定 {0} 对应的主机（使用了 {1} 参数）。请把它写进 ~/.ssh/config 后用 ssh 名称 连接。', ssh.target.host, ssh.target.custom) };
       if (!ssh.host) return { error: t('无法确定 {0} 对应的主机（使用了 -J 跳板参数）。请把它写进 ~/.ssh/config（ProxyJump）后用 ssh 名称 连接。', ssh.target.host) };
       if (!knownHosts.known(ssh.host)) return { error: t('{0} 的主机密钥不在 known_hosts 中（可能设置了 StrictHostKeyChecking=no 或使用了其他 known_hosts 文件），opsyn 无法核对，暂不连接。', ssh.host.name) };
       return { host: ssh.host };
