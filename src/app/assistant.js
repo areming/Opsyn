@@ -278,7 +278,7 @@ export function createAssistantPage(element, app) {
   // Who gave the work: you here, you in a terminal, or another agent through MCP.
   function sender(t) {
     if (t.origin?.kind === 'agent') return { icon: 'agent', name: t.origin.name };
-    if (t.origin?.kind === 'remote') return { icon: 'user', name: tr('你 · {0}', t.origin.name) };
+    if (t.origin?.kind === 'remote') return { icon: 'remote', name: tr('你 · {0}', t.origin.name) };
     return t.origin === 'terminal' ? { icon: 'terminal', name: tr('你 · 终端') } : { icon: 'user', name: tr('你') };
   }
   // The word beside a title, only for what is under way, stuck on an answer, or failed.

@@ -127,6 +127,8 @@ const SHAPES = {
   agent:
     '<rect x="4" y="8" width="16" height="11" rx="3"/>' +
     '<path d="M12 4.5V8M9 13.5h.01M15 13.5h.01M2 12.5v2M22 12.5v2"/>',
+  // A paper plane: begun from a chat on the phone.
+  remote: '<path d="M20.5 3.5L3.5 10l6.5 3.5M20.5 3.5L15 20.5l-5-7M20.5 3.5L10 13.5"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
   eye:
     '<path d="M2.5 12S6 5 12 5s9.5 7 9.5 7-3.5 7-9.5 7S2.5 12 2.5 12z"/>' +
