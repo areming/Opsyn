@@ -10,9 +10,11 @@ on:
   push:
     tags:
       - 'v*'
-    # macOS only, nothing published: a build to look at.
+    # Both build macOS only. mac-build publishes nothing: a build to look at. mac-release adds to the
+    # release of this version the macOS installers it went out without; those already there stay.
     branches:
       - mac-build
+      - mac-release
 
 permissions:
   contents: read
@@ -21,7 +23,7 @@ jobs:
   # Tests and smoke runs are local-only (not in this repository); they pass on the release machine
   # before a tag is pushed. CI only builds and publishes the installers.
   windows:
-    if: github.ref != 'refs/heads/mac-build'
+    if: ${{ !startsWith(github.ref, 'refs/heads/mac-') }}
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +47,7 @@ jobs:
   # The terminal edition (cli/): one Linux x64 executable with Node built in, gzipped, plus its
   # sha256 — the files cli/install.sh downloads from the release page.
   linux-cli:
-    if: github.ref != 'refs/heads/mac-build'
+    if: ${{ !startsWith(github.ref, 'refs/heads/mac-') }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -64,21 +66,23 @@ jobs:
             release/cli/opsyn-linux-x64.gz.sha256
           if-no-files-found: error
 
-  # macOS is built with every release from 3.6.0 on. To look at a build without publishing anything,
-  # push the mac-build branch.
+  # macOS is built with every release from 3.6.0 on.
   macos:
-    if: github.ref == 'refs/heads/mac-build' || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.mac)
+    if: startsWith(github.ref, 'refs/heads/mac-') || startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.mac)
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15-intel
             arch: x64
-          # Twice: at times no macos-15 machine turns up and the job is cancelled unstarted (4.6.1, 4.6.2).
-          # Either build will do; the later one replaces the other's file.
+          # Three times: at times no machine with an Apple chip turns up and those jobs are cancelled
+          # unstarted (4.6.1, 4.6.2, 4.8.0). The Intel machine builds it as well, but cannot open it.
+          # Any of the builds will do; a later one replaces the file of an earlier one.
           - runner: macos-15
             arch: arm64
           - runner: macos-26
+            arch: arm64
+          - runner: macos-15-intel
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
@@ -90,8 +94,23 @@ jobs:
       - run: npm ci
       # Electron 44 downloads its binary on first use, not at install time; packaging needs it present.
       - run: node node_modules/electron/install.js
+        env:
+          ELECTRON_INSTALL_ARCH: ${{ matrix.arch }}
       # The runners' disk image service is sometimes busy ("couldn't eject … Resource busy"): try again.
-      - run: npm run dist:mac || { sleep 20; npm run dist:mac; } || { sleep 60; npm run dist:mac; }
+      - run: |
+          build() { npm run dist:mac -- --${{ matrix.arch }}; }
+          build || { sleep 20; build; } || { sleep 60; build; }
+      # Before the file is kept: the app is built for the chip in the file's name, and intact.
+      - name: Check the build
+        env:
+          CHIP: ${{ matrix.arch == 'x64' && 'x86_64' || 'arm64' }}
+        run: |
+          app=$(echo release/*/mac*/Opsyn.app)
+          for file in "$app/Contents/MacOS/Opsyn" "$app/Contents/Frameworks/Electron Framework.framework/Electron Framework"; do
+            built=$(lipo -archs "$file")
+            [ "$built" = "$CHIP" ] || { echo "::error::$file is built for $built, not $CHIP"; exit 1; }
+          done
+          codesign --verify --deep --strict "$app"
       - uses: actions/upload-artifact@v4
         with:
           name: opsyn-macos-${{ matrix.arch }}
@@ -135,6 +154,7 @@ jobs:
           lipo -archs /Applications/Opsyn.app/Contents/MacOS/Opsyn
           ls "/Applications/Opsyn.app/Contents/Frameworks/Electron Framework.framework/Resources" | grep lproj
           test -f "/Applications/Opsyn.app/Contents/Frameworks/Electron Framework.framework/Resources/zh_CN.lproj/locale.pak"
+          if [ "${{ matrix.arch }}" = arm64 ] && [ "$(uname -m)" != arm64 ]; then echo 'not opened: this machine has an Intel chip'; exit 0; fi
           node - <<'CHECK'
           const { _electron } = require('playwright-core');
           const { execFileSync } = require('node:child_process');
@@ -210,7 +230,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: check-${{ matrix.runner }}
+          name: check-${{ matrix.runner }}-${{ matrix.arch }}
           path: mac-check
 
   # Windows first (2026-11-28): a release needs the Windows installer and, from 3.3.0, the terminal
@@ -243,3 +263,30 @@ jobs:
           else
             gh release create "$GITHUB_REF_NAME" "${files[@]}" --verify-tag --title "Opsyn ${GITHUB_REF_NAME#v}" --notes-file RELEASE_NOTES.md
           fi
+
+  # What a release went out without, added when its build is there at last (the mac-release branch).
+  mac-release:
+    if: always() && github.ref == 'refs/heads/mac-release'
+    needs: macos
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: opsyn-macos-*
+          merge-multiple: true
+          path: release-upload
+      - name: Add the missing installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(node -p 'require("./package.json").version')"
+          there=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          mapfile -d '' files < <(find release-upload -type f -name 'Opsyn-*.dmg' -print0)
+          [ "${#files[@]}" -gt 0 ] || { echo '::error::no macOS installer was built'; exit 1; }
+          for file in "${files[@]}"; do
+            name=$(basename "$file")
+            if grep -qxF "$name" <<<"$there"; then echo "already there: $name"; else gh release upload "$tag" "$file"; echo "added: $name"; fi
+          done
