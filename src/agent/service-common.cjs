@@ -60,4 +60,8 @@ function runningJobs(run) { return [...(run.remote.jobs?.values() || [])].filter
 // Another agent is the requester (delegation over MCP).
 function delegated(task) { return task.origin?.kind === 'agent'; }
 
-module.exports = { callLabel, ROUND_BUDGET, PAGE_MIN, RUNNING_STATES, redactReply, clip, streakOf, meter, footprintText, runningJobs, delegated };
+// Calls of one reply that are carried out. The rest are answered with this, so the model can go on.
+const CALLS_PER_REPLY = 16;
+const notCarriedOut = () => ({ notExecuted: true, error: tr('一次回复最多执行 {0} 个工具调用，这一个没有执行。还需要就在下一轮调用；很多处相似的改动，用一条命令或一个脚本一次做完', CALLS_PER_REPLY) });
+
+module.exports = { CALLS_PER_REPLY, notCarriedOut, callLabel, ROUND_BUDGET, PAGE_MIN, RUNNING_STATES, redactReply, clip, streakOf, meter, footprintText, runningJobs, delegated };

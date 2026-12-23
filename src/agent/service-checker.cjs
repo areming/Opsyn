@@ -7,7 +7,7 @@ const { VERIFY_TOOLS, validate } = require('./tools.cjs');
 const prompt = require('./prompt.cjs');
 const { riskOf, opaqueExecution, inlineProgramRisk } = require('./risk.cjs');
 const { isReadOnly } = require('./readonly.cjs');
-const { clip, footprintText, redactReply, callLabel } = require('./service-common.cjs');
+const { CALLS_PER_REPLY, notCarriedOut, clip, footprintText, redactReply, callLabel } = require('./service-common.cjs');
 
 const VERIFY_ROUNDS = 8;           // model calls the independent check may take (P49 R3)
 
@@ -35,8 +35,9 @@ class Checker {
         const calls = response.message.tool_calls || [];
         if (!calls.length) { messages.push({ role: 'user', content: '用工具查看，查清楚后调用 verdict。' }); continue; }
         let done = false;
-        for (const call of calls) {
+        for (const [i, call] of calls.entries()) {
           let out;
+          if (i >= CALLS_PER_REPLY) { messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(notCarriedOut()) }); continue; }
           try {
             const a = JSON.parse(call.function.arguments || '{}');
             if (call.function.name === 'verdict') {

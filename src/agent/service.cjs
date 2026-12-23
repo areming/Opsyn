@@ -35,7 +35,7 @@ const { AgentAttachments } = require('../agent-attachments.cjs');
 const questions = require('../agent-questions.cjs');
 const network = require('../agent-network.cjs');
 const { identityKey } = require('../host-os.cjs');
-const { meter, delegated, streakOf, redactReply, runningJobs, callLabel, PAGE_MIN, ROUND_BUDGET, clip } = require('./service-common.cjs');
+const { CALLS_PER_REPLY, notCarriedOut, meter, delegated, streakOf, redactReply, runningJobs, callLabel, PAGE_MIN, ROUND_BUDGET, clip } = require('./service-common.cjs');
 // The kernel's other parts. Their methods are the service's own (see the end of this file).
 const { Channels } = require('./service-channels.cjs');
 const { Approvals } = require('./service-approvals.cjs');
@@ -61,8 +61,10 @@ const MAX_EVENTS = 3000;
 // Conversations executing at the same time. A fuse, not a product limit: dozens of runs opening
 // connections to one host at once would trip sshd's MaxStartups (10 by default) and fail at random.
 const MAX_RUNS = 16;
+// The overview asks for what a system may not have (busybox, no systemd): a part that is missing is left
+// out, and does not make the look a failed one (its exit code would be that of the last command alone).
 const INSPECT = {
-  overview: "printf '=== SYSTEM ===\\n'; uname -srm; grep PRETTY_NAME /etc/os-release 2>/dev/null; uptime; printf '\\n=== LOGIN ===\\n'; id 2>/dev/null; printf 'shell: %s\\n' \"$SHELL\"; printf 'available:'; for c in sudo systemctl rc-service apt-get dnf yum apk pacman zypper brew pkg docker podman nginx caddy apache2 httpd ufw firewall-cmd nft iptables bt 1pctl pm2 supervisorctl python3 node java php; do command -v $c >/dev/null 2>&1 && printf ' %s' $c; done; printf '\\n'; printf '\\n=== RESOURCES ===\\n'; nproc 2>/dev/null; free -m 2>/dev/null; df -hP -x tmpfs -x devtmpfs -x overlay 2>/dev/null; printf '\\n=== NETWORK ===\\n'; ip -brief address 2>/dev/null; ss -lntup 2>/dev/null | head -40; printf '\\n=== SERVICES ===\\n'; systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -60; systemctl --failed --no-pager --no-legend 2>/dev/null",
+  overview: "printf '=== SYSTEM ===\\n'; uname -srm; grep PRETTY_NAME /etc/os-release 2>/dev/null; uptime; printf '\\n=== LOGIN ===\\n'; id 2>/dev/null; printf 'shell: %s\\n' \"$SHELL\"; printf 'available:'; for c in sudo systemctl rc-service apt-get dnf yum apk pacman zypper brew pkg docker podman nginx caddy apache2 httpd ufw firewall-cmd nft iptables bt 1pctl pm2 supervisorctl python3 node java php; do command -v $c >/dev/null 2>&1 && printf ' %s' $c; done; printf '\\n'; printf '\\n=== RESOURCES ===\\n'; nproc 2>/dev/null; free -m 2>/dev/null; df -hP -x tmpfs -x devtmpfs -x overlay 2>/dev/null || df -hP 2>/dev/null; printf '\\n=== NETWORK ===\\n'; ip -brief address 2>/dev/null || ip address 2>/dev/null; { ss -lntup || netstat -lntup; } 2>/dev/null | head -40; printf '\\n=== SERVICES ===\\n'; systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -60; systemctl --failed --no-pager --no-legend 2>/dev/null; command -v rc-status >/dev/null 2>&1 && rc-status -a 2>/dev/null | head -60; true",
   docker: "docker ps -a --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}' 2>&1 | head -80; printf '\\n=== IMAGES ===\\n'; docker images --format 'table {{.Repository}}:{{.Tag}}\\t{{.Size}}' 2>&1 | head -60",
   service: target => `systemctl status --no-pager --lines=0 -- ${quote(target)} 2>&1 | head -20; printf '\\n=== LOG ===\\n'; journalctl -u ${quote(target)} -n 60 --no-pager 2>&1 | tail -60`,
   process: target => `ps -eo pid,ppid,user,stat,etime,pcpu,pmem,args | grep -F -- ${quote(target)} | grep -v 'grep -F' | head -40`,
@@ -807,8 +809,9 @@ class AgentService {
       // may change something waits for those before it. Results go back in the model's order.
       // Invariant 5: once the user has spoken, planned calls that may change something are not run;
       // ones that only look still are (what they find stays true whatever the user said).
-      run.round = { calls: calls.map(callLabel), done: 0, running: 0 };
-      for (let i = 0; i < calls.length;) {
+      const most = Math.min(calls.length, CALLS_PER_REPLY);
+      run.round = { calls: calls.slice(0, most).map(callLabel), done: 0, running: 0 };
+      for (let i = 0; i < most;) {
         const call = calls[i];
         if (task.status !== 'running') {
           task.messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify({ notExecuted: true, error: tr('任务已暂停等待用户，本工具未执行') }) });
@@ -823,13 +826,16 @@ class AgentService {
           run.round.done = ++i; continue;
         }
         const group = [];
-        while (i < calls.length && group.length < PARALLEL_LOOKS && looksOnly(calls[i])) group.push(calls[i++]);
+        while (i < most && group.length < PARALLEL_LOOKS && looksOnly(calls[i])) group.push(calls[i++]);
         run.round.running = group.length;
         await this.runGroup(run, group, tools);
         run.round.running = 0;
         run.round.done = i;
       }
       delete run.round;
+      for (const call of calls.slice(most)) {
+        task.messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(notCarriedOut()) });
+      }
 
       await this.manageContext(run, tools);
       if (task.events.length > MAX_EVENTS) {

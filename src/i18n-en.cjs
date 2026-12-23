@@ -368,6 +368,7 @@ module.exports = {
   "改动网络，可能断开连接": "Changes the network and may drop the connection",
   "停止或删除虚拟机": "Stops or deletes a virtual machine",
   "思考强度无效": "Invalid thinking effort",
+  "一次回复最多执行 {0} 个工具调用，这一个没有执行。还需要就在下一轮调用；很多处相似的改动，用一条命令或一个脚本一次做完": "At most {0} tool calls of one reply are carried out; this one was not. Call it in the next round if it is still needed; for many similar changes, one command or script that does them all is better",
   "已删除的主机": "Deleted host",
   "导出对话": "Export conversation",
   "对话": "Conversation",

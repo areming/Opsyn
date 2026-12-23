@@ -8,7 +8,7 @@ const https = require('node:https');
 
 const IDLE_TIMEOUT_MS = 120000;
 const TOTAL_TIMEOUT_MS = 600000;
-const MAX_TOOL_CALLS = 16;
+const MAX_TOOL_CALLS = 200;   // a reply past this is broken; how many of one reply are carried out is service.cjs's to say
 
 class ModelError extends Error {
   constructor(message, { status, retryable = false, truncated, empty = false, overflow = false, unsupported = false } = {}) {
