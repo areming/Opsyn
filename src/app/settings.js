@@ -1,6 +1,6 @@
 // Settings: model, appearance, known hosts, other agents (delegation), moving to another computer, about.
 import { tr, LANG } from './i18n.mjs';
-import { api, html, raw, ico, render, $, on, confirm, toast, fail, message, selectable, copied, menu, bytes } from './ui.js';
+import { api, html, raw, ico, render, $, on, confirm, dialog, toast, fail, message, selectable, copied, menu, bytes } from './ui.js';
 import { TERMINAL_FONTS } from './terminal.js';
 import { openHelp } from './guide.js';
 import { canUpdateInApp, downloadBar, startUpdate, restartToUpdate } from './update.js';
@@ -109,7 +109,7 @@ export function createSettingsPage(element, app) {
               <span class="setting-text"><span>${tr('接入')}</span><span class="text-xs text-muted mono truncate" translate="no" data-tip="${tr('链接末尾是令牌')}">${d.url}/…</span></span>
               <div class="btn-group">
                 <button class="btn btn-sm" type="button" data-action="delegate-copy" data-tip="${tr('粘贴到任何支持 MCP 的智能体里（链接含令牌）')}">${ico('copy', 'sm')}${tr('复制链接')}</button>
-                <button class="btn btn-sm" type="button" data-action="delegate-install" aria-haspopup="menu" data-tip="${tr('Claude Code、Codex、Gemini CLI 的安装命令，VS Code、Cursor 一键添加')}">${tr('安装到…')}${ico('chevron-down', 'sm')}</button>
+                <button class="btn btn-sm" type="button" data-action="delegate-install" aria-haspopup="menu" data-tip="${tr('Claude Code、Codex、Gemini CLI 的安装命令，Claude 桌面版、VS Code、Cursor 一键添加')}">${tr('安装到…')}${ico('chevron-down', 'sm')}</button>
                 <button class="btn btn-sm btn-ghost" type="button" data-action="delegate-rotate" data-tip="${tr('旧令牌立即失效')}">${ico('refresh', 'sm')}${tr('更换令牌')}</button>
               </div>
             </div>` : ''}
@@ -602,10 +602,25 @@ export function createSettingsPage(element, app) {
   for (const type of ['wheel', 'pointerdown', 'keydown']) scroller().addEventListener(type, event => { if (!event.target.closest?.('[data-settings]')) jumped = false; }, { passive: true });
   on(element, 'click', '[data-action="help"]', () => openHelp());
   on(element, 'click', '[data-action="delegate-copy"]', (_e, button) => api.writeClipboard(delegate.link).then(() => copied(button)).catch(fail));
+  // Claude Desktop shows its own install dialog for the file Opsyn makes; not found, the file can be added by hand.
+  const addToClaude = async () => {
+    try {
+      const made = await api.delegateInstall('claude');
+      if (made.opened) return toast(tr('已交给 Claude 桌面版，在它的窗口里点“安装”'), { tone: 'success', timeout: 8000 });
+      const { value } = await dialog({
+        icon: 'external', title: tr('没有找到 Claude 桌面版'),
+        body: html`<p>${tr('还没安装的话，先下载安装，再回来添加。已经安装时，可以在 Claude 的 设置 → 扩展 → 高级设置 里点“安装扩展”，选择 Opsyn 生成的文件。')}</p><p class="text-xs text-muted">${tr('文件里含有访问令牌，不要发给别人；退出 Opsyn 时会自动删除。')}</p>`,
+        actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('打开下载页'), value: 'get' }, { label: tr('显示文件'), value: 'show', tone: 'primary' }],
+      });
+      if (value === 'get') await api.delegateInstall('claude-download');
+      if (value === 'show') await api.showInFolder(made.file);
+    } catch (error) { fail(error); }
+  };
   on(element, 'click', '[data-action="delegate-install"]', (_e, button) => menu(button, [
     { heading: tr('复制安装命令，在终端里运行') },
     ...delegate.commands.map(c => ({ label: c.name, meta: c.command.split(' ').slice(0, 3).join(' '), icon: 'copy', run: () => api.writeClipboard(c.command).then(() => toast(tr('已复制 {0} 的安装命令', c.name), { tone: 'success' })).catch(fail) })),
     'separator',
+    { label: tr('在 Claude 桌面版里添加'), icon: 'external', run: addToClaude },
     ...[['vscode', 'VS Code'], ['cursor', 'Cursor']].map(([id, name]) => ({ label: tr('在 {0} 里添加', name), icon: 'external', run: () => api.delegateInstall(id).catch(fail) })),
   ]));
   on(element, 'click', '[data-action="delegate-rotate"]', async () => {

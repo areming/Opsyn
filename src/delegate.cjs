@@ -1004,6 +1004,21 @@ class Delegation {
     oldest[1].transport.close?.().catch?.(() => {});
   }
 
+  // What this server says of itself, for an extension that has to answer while Opsyn is closed.
+  async introduce() {
+    const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+    const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
+    const { LATEST_PROTOCOL_VERSION } = require('@modelcontextprotocol/sdk/types.js');
+    const [here, there] = InMemoryTransport.createLinkedPair();
+    const server = this.mcpServer(() => ''), client = new Client({ name: 'opsyn', version: '1' });
+    try {
+      await server.connect(there);
+      await client.connect(here);
+      const { tools } = await client.listTools();
+      return { initialize: { protocolVersion: LATEST_PROTOCOL_VERSION, capabilities: client.getServerCapabilities(), serverInfo: client.getServerVersion(), instructions: client.getInstructions() }, tools };
+    } finally { await client.close(); await server.close(); }
+  }
+
   mcpServer(client) {
     const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
     const z = require('zod');

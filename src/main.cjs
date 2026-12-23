@@ -26,6 +26,7 @@ const { readJson, writeJson } = require('./json-file.cjs');
 const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir, withDot } = require('./app-icon.cjs');
 const { OwnActivity } = require('./own-activity.cjs');
 const { conversationMarkdown } = require('./agent/export.cjs');
+const { claudeExtension } = require('./claude-desktop.cjs');
 const { createRedactor } = require('./agent/redact.cjs');
 const { macMenu } = require('./app-menu.cjs');
 const { isPinName, pinKind, validSaved, pinWindowOptions, inside, dockEdge, stripBounds, dockedWindow, cardBounds, PIN_MIN, PIN_STRIP, PIN_PAD } = require('./pin.cjs');
@@ -763,7 +764,11 @@ function installHandlers() {
   handle('closeText', editId => { edits.close(editId); });
   // Local pane (read only). No folder: where it starts.
   handle('listLocal', folder => localFiles.listLocal(folder === undefined || folder === null ? (process.env.OPSYN_LOCAL_START || localFiles.startFolder()) : folder));
-  handle('showInFolder', target => { if (typeof target === 'string' && path.isAbsolute(target)) shell.openPath(target); });
+  // A folder is opened; a file is shown where it lies, never opened with whatever program it belongs to.
+  handle('showInFolder', target => {
+    if (typeof target !== 'string' || !path.isAbsolute(target)) return;
+    if (fs.statSync(target, { throwIfNoEntry: false })?.isDirectory()) shell.openPath(target); else shell.showItemInFolder(target);
+  });
 
   // known hosts
   handle('knownHosts', () => Object.entries(store.data.knownHosts).map(([key, fingerprint]) => {
@@ -795,8 +800,17 @@ function installHandlers() {
   handle('delegateCancelTransfer', id => { delegation.cancelTransfer({ transferId: String(id) }); });
   // One-click add in editors that take an install link. Built here from the live link, never from
   // the page, so only these two fixed addresses can be opened.
-  handle('delegateInstall', target => {
+  handle('delegateInstall', async target => {
     const { link } = delegation.info();
+    if (target === 'claude') {
+      const file = path.join(claudeDir(), 'opsyn.mcpb');
+      fs.mkdirSync(claudeDir(), { recursive: true });
+      fs.writeFileSync(file, claudeExtension({ link, about: await delegation.introduce(), icon: fs.readFileSync(path.join(__dirname, '..', 'assets', 'opsyn.png')) }), { mode: 0o600 });
+      // Claude Desktop answers for claude:// links. Without it the system would only ask which program to use.
+      if (!app.getApplicationNameForProtocol('claude://')) return { file };
+      return await shell.openPath(file) ? { file } : { opened: true };
+    }
+    if (target === 'claude-download') return shell.openExternal('https://claude.ai/download');
     if (target === 'vscode') return shell.openExternal('vscode:mcp/install?' + encodeURIComponent(JSON.stringify({ name: 'opsyn', type: 'http', url: link })));
     if (target === 'cursor') return shell.openExternal('cursor://anysphere.cursor-deeplink/mcp/install?name=opsyn&config=' + encodeURIComponent(Buffer.from(JSON.stringify({ url: link })).toString('base64')));
     throw new Error(tr('不支持的智能体'));
@@ -1139,6 +1153,7 @@ function createTray() {
 }
 
 app.whenReady().then(() => {
+  forgetExtension();   // left by a start that did not end properly
   fs.mkdirSync(dataPath, { recursive: true });
   migration = migrate(dataPath);
   preferences = loadPreferences();
@@ -1201,8 +1216,13 @@ if (!app.requestSingleInstanceLock()) app.exit(0);
 app.on('activate', () => { if (window) showWindow(); });   // macOS: the Dock icon
 app.on('second-instance', () => { if (app.isReady()) showWindow(); });
 
+// The Claude Desktop extension made for this computer: it holds the MCP token, so it does not stay.
+const claudeDir = () => path.join(app.getPath('userData'), 'claude-desktop');
+const forgetExtension = () => { try { fs.rmSync(claudeDir(), { recursive: true, force: true }); } catch { /* still being read: the next start removes it */ } };
+
 app.on('before-quit', () => {
   quitting = true;
+  forgetExtension();
   // Downloaded but not restarted yet: install on the way out (no reopen; the next start is the new version).
   // (Windows only: on macOS the new app is put in place only when the user restarts to update.)
   if (updateFile && process.platform === 'win32') { try { runInstaller(updateFile, { reopen: false }); } catch {} updateFile = ''; }

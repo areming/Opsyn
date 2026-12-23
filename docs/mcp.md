@@ -22,6 +22,8 @@ Claude Code 里输入 `/mcp`，看到 `opsyn` 已连接就可以用了。
 
 "安装到…"里的"在 VS Code 里添加"（GitHub Copilot 智能体模式）、"在 Cursor 里添加"会打开对应的编辑器，确认一下即可。
 
+**Claude 桌面版**："在 Claude 桌面版里添加"会生成一个扩展并交给 Claude，在它弹出的窗口里点"安装"就行，不用装 Node.js，也不用改配置文件。没有自动打开时，在 Claude 的 设置 → 扩展 → 高级设置 里点"安装扩展"，选择 Opsyn 生成的文件。使用时 Opsyn 需要开着；更换令牌后重新添加一次。扩展里含有令牌，不要发给别人。
+
 ## 手动配置
 
 其他客户端把链接填进各自的 MCP 设置。
@@ -36,9 +38,9 @@ Claude Code 里输入 `/mcp`，看到 `opsyn` 已连接就可以用了。
 
 Cline、Roo Code、Kiro、OpenCode、Trae 等，同样填链接即可。各家的配置写法偶尔会变，以它们自己的文档为准。
 
-## Claude 桌面版和只支持本地命令（stdio）的客户端
+## 只支持本地命令（stdio）的客户端
 
-用 [mcp-remote](https://www.npmjs.com/package/mcp-remote) 转接（需要 Node.js），例如写进 `claude_desktop_config.json`：
+用 [mcp-remote](https://www.npmjs.com/package/mcp-remote) 转接（需要 Node.js），例如：
 
 ```json
 { "mcpServers": { "opsyn": { "command": "npx", "args": ["-y", "mcp-remote", "<链接>"] } } }
