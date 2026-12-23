@@ -1,10 +1,18 @@
-# Opsyn 4.6.2
+# Opsyn 4.7.0
 
 **你和你的智能体的运维协作者。** SSH 终端、文件，加一个守规矩的服务器助手：你说要做什么，它在服务器上查清楚、动手、验证；有不同意见会先说，危险操作先问你，密钥只留在本机。介绍页：https://opsyn.online
 
-*Remote control through your own Telegram bot: risky steps can now be approved from the phone, and reports always arrive there.*
+*Remote control through your own Telegram bot: reports with the conclusion first and the details folded, colored buttons. The Apple silicon installer is back.*
 
 ## 本版改进
+
+- **手机上的汇报更好读**：先看到状态和结论，处理过程折叠起来，点开再看；没有通过的检查项始终直接显示。
+- **按钮和状态有颜色**：“允许执行”是红色，“开始”“执行方案”等是蓝色；任务前的圆点表示进行中、等你处理、已完成或失败。需要较新版本的 Telegram。
+- **命令菜单只对你显示**：别人打开你的机器人，看不到任何命令。
+- **补上 macOS（Apple 芯片）安装包**：4.6.1 和 4.6.2 缺少它。
+- **绑定窗口写明**：扫码之后，机器人只听你的账号。
+
+## 4.6.2 的改进
 
 - **在手机上批准有风险的步骤**：聊天里会列出目标主机、原因和完整内容，点“允许执行”才会做，只对这一次有效，不用再回到电脑前。清理临时文件、模型更换接口格式也可以在聊天里决定。
 - **修复：结果有时不发到手机**。电脑上正开着助手页时，结果会被当作已经看过而不发送；现在从聊天布置的任务，结果一定会发回聊天。
@@ -14,7 +22,7 @@
 - **修复：填写模型通道时，刚选的“思考强度”偶尔会退回默认**，保存后没有生效。
 - **圆角更顺滑**：按钮、输入框、卡片和弹框的弧线渐渐接进直边，衔接处不再突兀。
 
-**请注意**：从本版起，绑定的 Telegram 账号可以批准有风险的步骤，建议给 Telegram 开启两步验证。
+**请注意**：从 4.6.2 起，绑定的 Telegram 账号可以批准有风险的步骤，建议给 Telegram 开启两步验证。
 
 ## 4.6.1 的改进
 
@@ -46,9 +54,9 @@ macOS 3.6.2 及以上可以在 设置 → 关于 里直接更新到本版；3.6.
 
 ## 下载
 
-- Windows：`Opsyn-Setup-4.6.2-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
-- macOS（Apple 芯片）：`Opsyn-4.6.2-arm64.dmg`
-- macOS（Intel）：`Opsyn-4.6.2-x64.dmg`
+- Windows：`Opsyn-Setup-4.7.0-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
+- macOS（Apple 芯片）：`Opsyn-4.7.0-arm64.dmg`
+- macOS（Intel）：`Opsyn-4.7.0-x64.dmg`
 - Linux 终端版：`opsyn-linux-x64.gz`，安装或更新：
 
 ```sh

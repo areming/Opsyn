@@ -94,7 +94,7 @@ export function createRemoteSection(element, app, redraw) {
         <div class="bind">
           <svg class="qr" viewBox="-3 -3 ${size + 6} ${size + 6}" role="img" aria-label="${tr('绑定二维码')}" shape-rendering="crispEdges"><path d="${path}"/></svg>
           <div class="bind-text">
-            <p>${tr('用手机扫码，在打开的 Telegram 聊天里点“开始”。')}</p>
+            <p>${tr('用你的手机扫码，在打开的 Telegram 聊天里点“开始”。之后这个机器人只听你的账号，其他人发消息不会得到回应。')}</p>
             <p class="text-muted">${tr('电脑上装了 Telegram，也可以直接打开链接。')}</p>
             <div class="btn-group">
               <button class="btn btn-sm" type="button" data-bind="open">${ico('external', 'sm')}${tr('打开链接')}</button>

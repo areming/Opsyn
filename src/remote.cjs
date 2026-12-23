@@ -16,6 +16,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { readJson, writeJson } = require('./json-file.cjs');
 const { lastAssistant } = require('./agent/service-common.cjs');
+const { fold, plain } = require('./chat-text.cjs');
 const { tr } = require('./i18n.cjs');
 
 const PAIR_MS = 10 * 60000, PAIR_TRIES = 5;
@@ -27,6 +28,8 @@ const MAX_FOLLOWED = 40, MAX_MESSAGES = 300;
 const CHECK_MS = 20000, CHECKS_AT_ONCE = 5;
 const MAX_HOSTS = 20, MAX_OFFERED = 40;   // in one conversation (the kernel's limit); as buttons
 const ACTIVE = new Set(['running', 'awaiting_input', 'awaiting_approval', 'plan_ready']);
+const LIGHTS = { running: '🔵', awaiting_approval: '🟠', awaiting_input: '🟠', plan_ready: '🟠', needs_input: '🟠', awaiting_reply: '🟢', completed: '🟢', failed: '🔴' };
+const FOLD_FROM = 160;               // characters of detail that are folded away under the conclusion
 const MARKS = { done: '✓', doing: '▸', todo: '·', dropped: '–' };
 const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const newCode = () => Array.from(crypto.randomBytes(12), b => CODE_LETTERS[b % CODE_LETTERS.length]).join('');
@@ -44,8 +47,8 @@ function namedIn(text, hosts) {
   return hosts.filter(h => exact.includes(h) || (pieces(h.name).length && !taken.has(pieces(h.name).join('')) && written(text, pieces(h.name).map(escaped).join('[\\s._-]?'))));
 }
 // Nothing in what is to be approved may hide: control characters and marks that reorder text are
-// written out (as in the window, src/app/term-text.mjs).
-const visible = text => String(text ?? '').replace(/\r\n/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ch => {
+// written out (as in the window, src/app/term-text.mjs), and so are the marks of a folded part (chat-text.cjs).
+const visible = text => String(text ?? '').replace(/\r\n/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ue0f0\ue0f1]/g, ch => {
   const c = ch.codePointAt(0);
   return c < 0x20 ? '^' + String.fromCharCode(c + 64) : c === 0x7f ? '^?' : `<U+${c.toString(16).toUpperCase().padStart(4, '0')}>`;
 });
@@ -147,6 +150,7 @@ class RemoteControl {
     if (owner) await this.say(tr('已在电脑上解除绑定，这个聊天不能再操作 Opsyn。')).catch(() => {});
     Object.assign(this.config, { owner: null, current: '', followed: [], messages: [] });
     this.save();
+    if (owner) this.menu(this.link, owner.chat);
     this.onChange();
     return this.info();
   }
@@ -166,8 +170,14 @@ class RemoteControl {
         if (state === 'replaced') this.say(tr('**{0} 已停止接收消息**\n\n这个机器人刚在别处启用，之后的消息由那边处理。这台电脑上正在进行的任务会继续，结果请回到这台电脑上查看。要同时使用几台电脑，请为每台各建一个机器人。', this.computer || tr('这台电脑'))).catch(() => {});
       },
     });
-    link.commands([['new', tr('开始一个新任务')], ['tasks', tr('查看任务')], ['pause', tr('暂停正在进行的任务')], ['status', tr('检查链路')], ['help', tr('使用说明')]]);
+    this.menu(link);
     link.start();
+  }
+  // The commands are listed only in the chat of the person bound; gone: the chat that no longer is.
+  async menu(link = this.link, gone = '') {
+    const chat = this.config.owner?.chat || '';
+    if (gone && gone !== chat) await link?.commands(gone, []);
+    await link?.commands(chat, [['new', tr('开始一个新任务')], ['tasks', tr('查看任务')], ['pause', tr('暂停正在进行的任务')], ['status', tr('检查链路')], ['help', tr('使用说明')]]);
   }
   async stop() {
     const { link } = this;
@@ -212,9 +222,11 @@ class RemoteControl {
   }
 
   // ---- out ----
-  async say(text, { buttons = [], quiet = false, taskId = '' } = {}) {
+  // folds: only a report may fold a part away. Nothing else can, whatever is in it: what is to be
+  // approved has to be in sight.
+  async say(text, { buttons = [], quiet = false, taskId = '', folds = false } = {}) {
     if (!this.link || !this.config.owner) return 0;
-    const id = await this.link.send({ chat: this.config.owner.chat, text: this.redact(text), buttons: this.clean(buttons), quiet });
+    const id = await this.link.send({ chat: this.config.owner.chat, text: this.redact(folds ? text : plain(text)), buttons: this.clean(buttons), quiet });
     if (taskId) { this.config.messages = [...this.config.messages, [id, taskId]].slice(-MAX_MESSAGES); this.save(); }
     return id;
   }
@@ -248,7 +260,7 @@ class RemoteControl {
       if (age > OLD_MS) {
         const draft = this.keep({ text: words, fresh, replyTo });
         return void await this.say(tr('这条消息是 {0} 分钟前发的，当时电脑不在线。现在还要执行吗？\n\n{1}', Math.round(age / 60000), line(words, 300)),
-          { buttons: [[{ label: tr('执行'), data: 's:' + draft.id }, { label: tr('不用了'), data: 'n:' + draft.id }]] });
+          { buttons: [[{ label: tr('执行'), data: 's:' + draft.id, tone: 'go' }, { label: tr('不用了'), data: 'n:' + draft.id }]] });
       }
       await this.take({ text: words, fresh, replyTo });
     } catch (error) { await this.say(tr('没有执行：{0}', error.message)).catch(() => {}); }
@@ -263,6 +275,7 @@ class RemoteControl {
     if (before && before.id !== user.id) await this.say(tr('已绑定到另一个账号，这个聊天不能再操作 Opsyn。')).catch(() => {});
     Object.assign(this.config, { owner: { id: user.id, chat, name: user.name, username: user.username, at: new Date(this.now()).toISOString() }, ...(before?.id === user.id ? {} : { current: '', followed: [], messages: [] }) });
     this.save();
+    this.menu(this.link, before?.chat);
     this.onChange();
     this.onBound(user.name || user.username);
     await this.say(tr('**已绑定 Opsyn**\n\n') + this.help());
@@ -319,7 +332,7 @@ class RemoteControl {
       const b = { label: (picked.includes(hostId) ? '✓ ' : '') + this.names([hostId]), data: `t:${id}:${i}` };
       if (i % 2) rows.at(-1).push(b); else rows.push([b]);
     });
-    if (picked.length) rows.push([{ label: tr('开始（{0} 台）', picked.length), data: 'g:' + id }]);
+    if (picked.length) rows.push([{ label: tr('开始（{0} 台）', picked.length), data: 'g:' + id, tone: 'go' }]);
     else if (hostIds.length <= MAX_HOSTS) rows.push([{ label: tr('交给助手判断（{0} 台都能查看）', hostIds.length), data: 'a:' + id }]);
     return { text: tr('在哪些主机上做？点主机名勾选，可以选多台，再点“开始”。\n\n{0}', line(draft.text, 300)), buttons: [...rows, [{ label: tr('取消'), data: 'n:' + id }]] };
   }
@@ -367,7 +380,7 @@ class RemoteControl {
       if (more.length) {
         const draft = this.keep({ text, taskId: task.id, joining: more });
         return void await this.say(tr('要把 {0} 加入这个任务吗？加入后助手可以在上面操作。\n\n{1}', this.names(more, MAX_OFFERED), line(text, 300)), { taskId: task.id, buttons: [
-          [{ label: tr('加入并发送'), data: `j:${draft.id}:1` }, { label: tr('不加入，只发送'), data: `j:${draft.id}:0` }], [{ label: tr('取消'), data: 'n:' + draft.id }]] });
+          [{ label: tr('加入并发送'), data: `j:${draft.id}:1`, tone: 'go' }, { label: tr('不加入，只发送'), data: `j:${draft.id}:0` }], [{ label: tr('取消'), data: 'n:' + draft.id }]] });
       }
     }
     for (const id of task.hostIds) { const why = this.blocked(this.hosts.list().find(h => h.id === id)); if (why) throw new Error(why); }
@@ -395,7 +408,7 @@ class RemoteControl {
   waiting(task) { return task.interaction?.status === 'pending' ? task.interaction : null; }
   verdict(task, request) {
     if (!this.approval(request)) return [[{ label: tr('不执行'), data: `d:${task.id}:${request.id.slice(0, 8)}` }]];
-    return [[{ label: tr('允许执行'), data: `y:${task.id}:${request.id.slice(0, 8)}` }, { label: tr('不执行'), data: `d:${task.id}:${request.id.slice(0, 8)}` }]];
+    return [[{ label: tr('允许执行'), data: `y:${task.id}:${request.id.slice(0, 8)}`, tone: 'risky' }, { label: tr('不执行'), data: `d:${task.id}:${request.id.slice(0, 8)}` }]];
   }
   // Everything the approver has to see, as messages; null when it is too long to be shown whole.
   approval(request) {
@@ -495,7 +508,7 @@ class RemoteControl {
     const tasks = this.agent.store.tasks.filter(t => this.open(t) && !t.archived), active = t => ACTIVE.has(t.status) || this.working(t);
     const shown = [...tasks.filter(active), ...tasks.filter(t => !active(t))].slice(0, 8);
     if (!shown.length) return void await this.say(tr('还没有任务。直接发送要做的事就可以开始。'));
-    await this.say([tr('**任务**'), ...shown.map((t, i) => tr('{0}. {1}（{2}，{3}）', i + 1, line(t.title, 60), this.names(t.hostIds), this.label(t)))].join('\n') + '\n\n' + tr('点按钮查看，之后的消息都会发给它。'),
+    await this.say([tr('**任务**'), ...shown.map((t, i) => `${this.light(t)} ` + tr('{0}. {1}（{2}，{3}）', i + 1, line(t.title, 60), this.names(t.hostIds), this.label(t)))].join('\n') + '\n\n' + tr('点按钮查看，之后的消息都会发给它。'),
       { buttons: shown.map((t, i) => [{ label: `${i + 1}. ${line(t.title, 40)}`, data: 'o:' + t.id }]) });
   }
   async pause(task = null) {
@@ -513,7 +526,8 @@ class RemoteControl {
     if (this.working(task)) return tr('进行中');
     return { awaiting_approval: tr('等你批准'), awaiting_input: tr('等你回答'), plan_ready: tr('方案待确认'), awaiting_reply: tr('已回复'), needs_input: tr('需要补充'), completed: tr('已完成'), failed: tr('失败'), paused: tr('已暂停') }[task.status] || tr('未开始');
   }
-  head(task) { return `**${this.label(task)}** · ${this.names(task.hostIds)}\n${line(task.title, 80)}`; }
+  light(task) { return LIGHTS[this.working(task) ? 'running' : task.status] || '⚪'; }
+  head(task) { return `${this.light(task)} **${this.label(task)}** · ${this.names(task.hostIds)}\n${line(task.title, 80)}`; }
   progress(task) {
     const items = task.progress?.items || [];
     const steps = items.length ? items.slice(0, 14).map(i => `${MARKS[i.status] || '·'} ${line(i.step, 100)}`)
@@ -530,7 +544,7 @@ class RemoteControl {
 
   // What came of it, or what it waits for.
   async outcome(task) {
-    const request = this.waiting(task), head = this.head(task), send = (parts, buttons = []) => this.say([head, ...parts].filter(Boolean).join('\n\n'), { buttons, taskId: task.id });
+    const request = this.waiting(task), head = this.head(task), send = (parts, buttons = [], folds = false) => this.say([head, ...parts].filter(Boolean).join('\n\n'), { buttons, taskId: task.id, folds });
     if (request?.kind === 'approval') {
       const parts = this.approval(request), about = [tr('这一步需要你批准：{0}', line(request.reason, 300)), tr('主机：{0}', this.names([request.hostId])), request.purpose ? tr('目的：{0}', line(request.purpose, 200)) : ''].filter(Boolean).join('\n');
       if (!parts) return send([about, tr('这一步的内容太长，聊天里显示不全，请回到电脑上查看后决定')], this.verdict(task, request));
@@ -548,7 +562,7 @@ class RemoteControl {
       const p = task.proposal;
       return send([`**${p.title}**\n${p.summary}`, p.steps.map((s, i) => `${i + 1}. ${s}`).join('\n'), p.risks?.length ? tr('影响或风险：{0}', p.risks.join(tr('；'))) : '',
         p.questions?.length ? tr('待明确：{0}\n\n请回复文字说明。', p.questions.join(tr('；'))) : tr('要调整就直接回复。其中有风险的步骤到时会再问你。')],
-      p.questions?.length ? [] : [[{ label: tr('执行方案'), data: `x:${task.id}:${p.revision}` }]]);
+      p.questions?.length ? [] : [[{ label: tr('执行方案'), data: `x:${task.id}:${p.revision}`, tone: 'go' }]]);
     }
     if (task.formatOffer?.status === 'pending' && ['paused', 'failed'].includes(task.status)) {
       const { id, to } = task.formatOffer, data = `f:${task.id}:${id.slice(0, 8)}:`;
@@ -558,11 +572,17 @@ class RemoteControl {
     if (['completed', 'needs_input'].includes(task.status) && report) {
       const checks = report.checks.map(c => `${c.status === 'passed' ? '✓' : c.status === 'failed' ? '✕' : '?'} ${line(c.label, 160)}`);
       const offer = task.cleanupOffer?.status === 'pending' ? `c:${task.id}:${task.cleanupOffer.id.slice(0, 8)}:` : '';
-      return send([`**${report.headline}**`, clip(report.summary, 2400), checks.join('\n'), offer ? tr('服务器上留有这次工作的临时文件，要清理吗？') : ''],
-        offer ? [[{ label: tr('清理'), data: offer + 1 }, { label: tr('保留'), data: offer + 0 }]] : []);
+      // The conclusion first; how it was done is a tap away. What did not pass, or still has to be
+      // answered, is never folded. (Some models write a line break as the two characters \n.)
+      const summary = clip(plain(report.summary || '').replace(/(?:\\n){2,}/g, '\n\n'), 2400), passed = checks.filter(c => c.startsWith('✓')), open = checks.filter(c => !c.startsWith('✓'));
+      const detail = [summary, passed.join('\n')].filter(Boolean).join('\n\n');
+      const folds = task.status === 'completed' && detail.length > FOLD_FROM;
+      const told = folds ? [open.join('\n'), fold(detail)] : [summary, checks.join('\n')];
+      return send([`**${plain(report.headline)}**`, ...told, offer ? tr('服务器上留有这次工作的临时文件，要清理吗？') : ''],
+        offer ? [[{ label: tr('清理'), data: offer + 1 }, { label: tr('保留'), data: offer + 0 }]] : [], folds);
     }
     const said = clip(lastAssistant(task), 3000);
-    return send([said, task.notice && task.notice !== said ? line(task.notice, 600) : ''], ['paused', 'failed'].includes(task.status) ? [[{ label: tr('继续'), data: 'r:' + task.id }]] : []);
+    return send([said, task.notice && task.notice !== said ? line(task.notice, 600) : ''], ['paused', 'failed'].includes(task.status) ? [[{ label: tr('继续'), data: 'r:' + task.id, tone: 'go' }]] : []);
   }
 
   // Called on every change of the assistant.

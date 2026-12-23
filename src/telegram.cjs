@@ -2,6 +2,7 @@
 // (those are in remote.cjs; another chat platform is another file like this one).
 // Opsyn asks Telegram for new messages (long polling): no port is opened and no address is needed.
 const { tr } = require('./i18n.cjs');
+const { FOLD, plain } = require('./chat-text.cjs');
 
 const API = 'https://api.telegram.org';
 const WAIT_SECONDS = 50, AWAY_MS = 60000;
@@ -16,9 +17,14 @@ function apiBase(value) {
 }
 
 // The few marks Opsyn's texts use (bold, code, code blocks, headings) as Telegram's HTML; the rest is escaped.
+const FOLDED = new RegExp(`\\n*${FOLD[0]}([\\s\\S]*?)(?:${FOLD[1]}|$)\\n*`);
+const COLORS = { go: 'primary', risky: 'danger' };   // a button's tone, in Telegram's words
 const escape = text => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function toHtml(text) {
-  return String(text).split(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/).map((part, i) => i % 2 ? (part.trim() ? `<pre>${escape(part.replace(/\n$/, ''))}</pre>` : '')
+  return String(text).split(FOLDED).map((part, i) => i % 2 ? `\n<blockquote expandable>${marked(part.replace(/```[^\n`]*\n?/g, ''))}</blockquote>\n` : marked(plain(part))).join('').trim();
+}
+function marked(text) {
+  return text.split(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/).map((part, i) => i % 2 ? (part.trim() ? `<pre>${escape(part.replace(/\n$/, ''))}</pre>` : '')
     : part.split(/`([^`\n]+)`/).map((piece, j) => j % 2 ? `<code>${escape(piece)}</code>`
       : escape(piece).replace(/^#{1,6}\s+(.+)$/gm, '<b>$1</b>').replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')).join('')).join('').trim();
 }
@@ -63,7 +69,12 @@ class Telegram {
     if (hook?.url) throw new Error(tr('这个机器人已被其他程序使用，请在 @BotFather 里新建一个给 Opsyn'));
     return { id: String(me.id), username: String(me.username || ''), name: String(me.first_name || '') };
   }
-  commands(list) { return this.call('setMyCommands', { commands: list.map(([command, description]) => ({ command, description })) }).catch(() => {}); }
+  // The menu of commands, in this chat only: whoever else opens the bot sees none. An empty list takes it away.
+  async commands(chat, list) {
+    await this.call('deleteMyCommands').catch(() => {});   // up to 4.6.2 it was there for everyone
+    const scope = { type: 'chat', chat_id: chat };
+    if (chat) await this.call(list.length ? 'setMyCommands' : 'deleteMyCommands', { scope, ...(list.length ? { commands: list.map(([command, description]) => ({ command, description })) } : {}) }).catch(() => {});
+  }
   pairLink(username, secret) { return `https://t.me/${username}?start=${secret}`; }
 
   start() { this.running ||= this.poll(); return this; }
@@ -118,7 +129,7 @@ class Telegram {
       replyTo: message.reply_to_message?.message_id || 0, age: Math.max(0, this.clock - message.date * 1000) });
   }
 
-  // One after the other, in order. buttons: rows of { label, data }.
+  // One after the other, in order. buttons: rows of { label, data, tone }.
   send({ chat, text, buttons = [], quiet = false }) {
     return this.inOrder(() => this.write('sendMessage', { chat_id: chat, disable_notification: quiet }, text, buttons)).then(m => m.message_id);
   }
@@ -128,13 +139,16 @@ class Telegram {
   }
   inOrder(run) { const mine = this.queue.then(run); this.queue = mine.catch(() => {}); return mine; }
   async write(method, target, text, buttons) {
-    const base = { ...target, link_preview_options: { is_disabled: true }, reply_markup: { inline_keyboard: buttons.map(row => row.map(b => ({ text: b.label.slice(0, 60), callback_data: b.data }))) } };
+    const base = { ...target, link_preview_options: { is_disabled: true }, reply_markup: { inline_keyboard: buttons.map(row => row.map(b => ({ text: b.label.slice(0, 60), callback_data: b.data, ...(COLORS[b.tone] ? { style: COLORS[b.tone] } : {}) }))) } };
     const short = clip(text);
     let body = { ...base, text: toHtml(short), parse_mode: 'HTML' };
     for (let tries = 0; ; tries++) {
       try { return await this.call(method, body); }
       catch (error) {
-        if (error.code === 400 && body.parse_mode && !/not modified/i.test(error.said)) { body = { ...base, text: short }; continue; }   // marks it could not read: plain
+        if (error.code === 400 && body.parse_mode && !/not modified/i.test(error.said)) {   // marks or colors it could not read: without them
+          body = { ...base, text: plain(short), reply_markup: { inline_keyboard: base.reply_markup.inline_keyboard.map(row => row.map(({ style, ...b }) => b)) } };
+          continue;
+        }
         if (error.code !== 429 || tries >= 3 || this.stopped) throw error;
         await this.sleep((error.retryAfter || 3) * 1000);
       }
