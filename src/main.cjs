@@ -1249,7 +1249,7 @@ app.whenReady().then(() => {
     hosts: { list: () => store.list() }, blocked: host => delegation.blocked(host),
     checkModel: async () => (await delegation.checkModels({ models: [agent.store.config.activeId] })).models[0],
     checkHost: async id => (await connectQuietly(id)).close(),
-    redact: text => createRedactor([...savedSecrets(), remote.token()].filter(Boolean)).text(text), seen,
+    redact: text => createRedactor([...savedSecrets(), remote.token()].filter(Boolean)).text(text),
     onChange: () => send({ type: 'remote' }), onBound: name => send({ type: 'remote', bound: name }),
   });
   remote.start();

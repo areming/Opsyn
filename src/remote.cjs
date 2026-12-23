@@ -7,7 +7,8 @@
 //   - only hosts ticked here, and only ones that connect without anything typed (saved, confirmed before)
 //   - a request goes to the assistant like one typed in the window: there is no way to run a command
 //     directly, and the kernel's checks are the same
-//   - risky steps are approved at the computer; from the chat they can only be declined
+//   - a risky step still waits for the person's yes: the button under the whole of what will run, on
+//     which host. Words in the chat never approve, nor does a button tapped while the computer was away
 //   - passwords, verification codes and first connections are never asked for here
 //   - what is sent is redacted and short: it passes through the platform's servers
 //   - a request that waited while this computer was away is asked about before it is carried out
@@ -32,16 +33,31 @@ const newCode = () => Array.from(crypto.randomBytes(12), b => CODE_LETTERS[b % C
 const same = (a, b) => { const [x, y] = [a, b].map(v => crypto.createHash('sha256').update(String(v)).digest()); return crypto.timingSafeEqual(x, y); };
 const clip = (text, most) => { const chars = [...String(text || '').trim()]; return chars.length > most ? chars.slice(0, most).join('') + '…' : chars.join(''); };
 const line = (text, most = 200) => clip(String(text || '').replace(/\s+/g, ' '), most);
-// A host's name in the person's words: whole, so that web-1 is not found in web-10.
-const names = (text, name) => new RegExp(`(?<![\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(text);
+// The hosts named in the person's words. People leave out the dash or type a space: web01 and "web 01"
+// are web-01, but web-1 is not found in web-10. A host written exactly as it is called comes before
+// others that only read alike.
+const escaped = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const written = (text, pattern) => new RegExp(`(?<![\\w-])${pattern}(?![\\w-])`, 'i').test(text);
+const pieces = name => name.toLowerCase().match(/[a-z]+|\d+|[^a-z\d\s._-]+/g) || [];
+function namedIn(text, hosts) {
+  const exact = hosts.filter(h => h.name && written(text, escaped(h.name))), taken = new Set(exact.map(h => pieces(h.name).join('')));
+  return hosts.filter(h => exact.includes(h) || (pieces(h.name).length && !taken.has(pieces(h.name).join('')) && written(text, pieces(h.name).map(escaped).join('[\\s._-]?'))));
+}
+// Nothing in what is to be approved may hide: control characters and marks that reorder text are
+// written out (as in the window, src/app/term-text.mjs).
+const visible = text => String(text ?? '').replace(/\r\n/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, ch => {
+  const c = ch.codePointAt(0);
+  return c < 0x20 ? '^' + String.fromCharCode(c + 64) : c === 0x7f ? '^?' : `<U+${c.toString(16).toUpperCase().padStart(4, '0')}>`;
+});
+const MAX_MESSAGE = 3600;   // characters a platform takes in one message
+const PART = 3000, MAX_PARTS = 8;   // one approval, over as many messages as it needs up to this
 const code = text => '```\n' + String(text).replace(/```/g, "'''") + '\n```';
 
 class RemoteControl {
   // platform({ token, ...handlers }): a connected-to-be platform. hosts: { list, route }.
   // blocked(host): why a host cannot be worked on without the person, or ''. redact(text): secrets out.
-  // seen(task): the person has it in front of them at the computer.
-  constructor({ dataPath, agent, hosts, vault, platform, name, computer = '', checkModel, checkHost, blocked, redact = text => text, seen = () => false, onChange = () => {}, onBound = () => {}, now = Date.now }) {
-    Object.assign(this, { agent, hosts, vault, platform, name, computer, checkModel, checkHost, blocked, redact, seen, onChange, onBound, now });
+  constructor({ dataPath, agent, hosts, vault, platform, name, computer = '', checkModel, checkHost, blocked, redact = text => text, onChange = () => {}, onBound = () => {}, now = Date.now }) {
+    Object.assign(this, { agent, hosts, vault, platform, name, computer, checkModel, checkHost, blocked, redact, onChange, onBound, now });
     this.file = path.join(dataPath, 'remote.json');
     const saved = readJson(this.file, {});
     this.config = {
@@ -258,7 +274,7 @@ class RemoteControl {
       ready.length ? tr('可以操作的主机：{0}', ready.map(h => h.name).join(tr('、'))) : tr('还没有可以操作的主机：请在电脑上打开 Opsyn，在 设置 → 远程控制 里选择。'), '',
       tr('直接发送要做的事，例如“看看磁盘为什么快满了”。做完会在这里汇报；继续发消息就是接着这个任务谈，回复某条消息则是谈那条消息所属的任务。'), '',
       tr('/new 开始一个新任务\n/tasks 查看任务\n/pause 暂停正在进行的任务\n/status 检查模型和主机能不能连上'), '',
-      tr('有风险的步骤需要回到电脑上确认。请不要在这里发送密码。'),
+      tr('有风险的步骤会先发来完整内容，等你点“允许执行”。请不要在这里发送密码。'),
     ].join('\n');
   }
 
@@ -289,38 +305,33 @@ class RemoteControl {
     const { ready, out } = this.reach();
     if (!ready.length) throw new Error(out.length ? this.blocked(out[0]) : tr('还没有可以操作的主机：请在电脑上打开 Opsyn，在 设置 → 远程控制 里选择。'));
     if (ready.length === 1) return this.begin(text, [ready[0].id]);
-    // Hosts named in the text come first; which ones it is about, is still for the person to say.
-    // One tap for one host; several named: they are ticked already.
-    const named = ready.filter(h => names(text, h.name));
+    // Hosts named in the text come first, ticked; which ones it is about, is still for the person to say.
+    const named = namedIn(text, ready);
     const sorted = [...named, ...ready.filter(h => !named.includes(h))].slice(0, MAX_OFFERED);
-    const draft = this.keep({ text, hostIds: sorted.map(h => h.id), picked: named.length > 1 ? named.slice(0, MAX_HOSTS).map(h => h.id) : null });
+    const draft = this.keep({ text, hostIds: sorted.map(h => h.id), picked: named.slice(0, MAX_HOSTS).map(h => h.id) });
     const { text: words, buttons } = this.choice(draft);
     draft.messageId = await this.say(words, { buttons });
   }
-  // The question which hosts: a button for each; with several (picked), they are ticks and "begin".
+  // The question which hosts: a tick for each and "begin"; with none ticked, it can be left to the assistant.
   choice(draft) {
     const { id, hostIds, picked } = draft, rows = [];
     hostIds.forEach((hostId, i) => {
-      const b = { label: (picked?.includes(hostId) ? '✓ ' : '') + this.names([hostId]), data: `${picked ? 't' : 'h'}:${id}:${i}` };
+      const b = { label: (picked.includes(hostId) ? '✓ ' : '') + this.names([hostId]), data: `t:${id}:${i}` };
       if (i % 2) rows.at(-1).push(b); else rows.push([b]);
     });
-    const last = [{ label: tr('取消'), data: 'n:' + id }];
-    if (picked) return { text: tr('在哪几台主机上做？选好后点“开始”。\n\n{0}', line(draft.text, 300)), buttons: [...rows, ...(picked.length ? [[{ label: tr('开始（{0} 台）', picked.length), data: 'g:' + id }]] : []), last] };
-    const more = [{ label: tr('多台…'), data: 'm:' + id }];
-    if (hostIds.length <= MAX_HOSTS) more.push({ label: tr('交给助手判断'), data: 'a:' + id });
-    return { text: tr('在哪台主机上做？\n\n{0}', line(draft.text, 300)), buttons: [...rows, more, last] };
+    if (picked.length) rows.push([{ label: tr('开始（{0} 台）', picked.length), data: 'g:' + id }]);
+    else if (hostIds.length <= MAX_HOSTS) rows.push([{ label: tr('交给助手判断（{0} 台都能查看）', hostIds.length), data: 'a:' + id }]);
+    return { text: tr('在哪些主机上做？点主机名勾选，可以选多台，再点“开始”。\n\n{0}', line(draft.text, 300)), buttons: [...rows, [{ label: tr('取消'), data: 'n:' + id }]] };
   }
   async choose(op, id, at, ack) {
-    const draft = this.drafted(id), hostId = draft.hostIds?.[Number(at)], late = () => new Error(tr('这个选择已过期，请重新发送要做的事'));
+    const draft = this.drafted(id), late = () => new Error(tr('这个选择已过期，请重新发送要做的事'));
     if (!draft.hostIds) throw late();
-    if (op === 'h') { if (!hostId) throw late(); await this.begin(draft.text, [hostId]); return ack(); }
     if (op === 'a') { await this.begin(draft.text, draft.hostIds, true); return ack(); }
-    if (op === 'g') { if (!draft.picked?.length) throw late(); await this.begin(draft.text, draft.picked); return ack(); }
-    if (op === 't') {
-      if (!hostId || !draft.picked) throw late();
-      if (!draft.picked.includes(hostId) && draft.picked.length >= MAX_HOSTS) throw new Error(tr('最多选择 20 台主机'));
-      draft.picked = draft.picked.includes(hostId) ? draft.picked.filter(h => h !== hostId) : [...draft.picked, hostId];
-    } else draft.picked ||= [];
+    if (op === 'g') { if (!draft.picked.length) throw late(); await this.begin(draft.text, draft.picked); return ack(); }
+    const hostId = draft.hostIds[Number(at)];
+    if (!hostId) throw late();
+    if (!draft.picked.includes(hostId) && draft.picked.length >= MAX_HOSTS) throw new Error(tr('最多选择 20 台主机'));
+    draft.picked = draft.picked.includes(hostId) ? draft.picked.filter(h => h !== hostId) : [...draft.picked, hostId];
     await ack();
     const { text, buttons } = this.choice(draft);
     await this.link.edit({ chat: this.config.owner.chat, messageId: draft.messageId, text: this.redact(text), buttons: this.clean(buttons) });
@@ -348,12 +359,22 @@ class RemoteControl {
     return entry;
   }
 
-  async talk(task, text) {
+  // Another ticked host named on the way may join the conversation, when the person says so: the name can
+  // be in a log they passed on. asked: they have answered; hostIds: the ones to join.
+  async talk(task, text, { asked = false, hostIds = [] } = {}) {
+    if (!asked && this.waiting(task)?.kind !== 'approval') {
+      const more = namedIn(text, this.reach().ready).filter(h => !task.hostIds.includes(h.id) && !task.pendingHostIds?.includes(h.id)).map(h => h.id);
+      if (more.length) {
+        const draft = this.keep({ text, taskId: task.id, joining: more });
+        return void await this.say(tr('要把 {0} 加入这个任务吗？加入后助手可以在上面操作。\n\n{1}', this.names(more, MAX_OFFERED), line(text, 300)), { taskId: task.id, buttons: [
+          [{ label: tr('加入并发送'), data: `j:${draft.id}:1` }, { label: tr('不加入，只发送'), data: `j:${draft.id}:0` }], [{ label: tr('取消'), data: 'n:' + draft.id }]] });
+      }
+    }
     for (const id of task.hostIds) { const why = this.blocked(this.hosts.list().find(h => h.id === id)); if (why) throw new Error(why); }
     const run = this.agent.runs.get(task.id);
-    // Another ticked host named on the way joins the conversation, as if added in the window.
-    const join = () => {
-      const more = this.reach().ready.filter(h => !task.hostIds.includes(h.id) && names(text, h.name)).map(h => h.id);
+    const join = () => {   // looked at again: the ticks may have changed since the question
+      const more = this.reach().ready.map(h => h.id).filter(id => hostIds.includes(id));
+      if (more.length < hostIds.length) throw new Error(tr('这台主机没有允许远程操作'));
       return more.length ? this.agent.addHosts({ id: task.id, hostIds: more }).added : [];
     };
     if (run && task.status === 'running') {
@@ -364,15 +385,37 @@ class RemoteControl {
     }
     if (run) await run.done;   // it is just letting go
     const request = this.waiting(task);
-    if (request?.kind === 'approval') return void await this.say(tr('有一步在等你回到电脑上确认，处理之后才能继续。也可以选择不执行这一步。'), { buttons: this.decline(task, request), taskId: task.id });
-    if (request) return this.answer(task, request, { text });
+    if (request?.kind === 'approval') return void await this.say(tr('有一步在等你批准：{0}。请点按钮决定，文字不算批准。', line(request.reason, 300)), { buttons: this.verdict(task, request), taskId: task.id });
     const added = join();
     if (added.length) await this.say(tr('已加入主机 {0}', this.names(added)), { quiet: true, taskId: task.id });
+    if (request) return this.answer(task, request, { text });
     this.agent.resume({ id: task.id, message: text, by: this.name });
     this.follow(task, true);
   }
   waiting(task) { return task.interaction?.status === 'pending' ? task.interaction : null; }
-  decline(task, request) { return [[{ label: tr('不执行这一步'), data: `d:${task.id}:${request.id.slice(0, 8)}` }]]; }
+  verdict(task, request) {
+    if (!this.approval(request)) return [[{ label: tr('不执行'), data: `d:${task.id}:${request.id.slice(0, 8)}` }]];
+    return [[{ label: tr('允许执行'), data: `y:${task.id}:${request.id.slice(0, 8)}` }, { label: tr('不执行'), data: `d:${task.id}:${request.id.slice(0, 8)}` }]];
+  }
+  // Everything the approver has to see, as messages; null when it is too long to be shown whole.
+  approval(request) {
+    const sections = [
+      request.command ? ['', request.command] : request.path ? [tr('文件：`{0}`', visible(request.path)), ''] : null,
+      request.changes ? [tr('改动内容'), request.changes] : null,
+      ...(request.scripts || []).map(s => [tr('脚本 {0}', visible(s.path)) + (s.problem ? tr('：') + s.problem : ''), s.problem ? '' : s.content]),
+    ].filter(Boolean);
+    const parts = [];
+    for (const [title, content] of sections) {
+      const chars = [...visible(this.redact(content))], pieces = [];
+      for (let i = 0; i < chars.length; i += PART) pieces.push(code(chars.slice(i, i + PART).join('')));
+      if (title) pieces[0] = [title, pieces[0]].filter(Boolean).join('\n');
+      for (const piece of pieces) {
+        if (parts.length && [...parts.at(-1), ...piece].length < PART) parts[parts.length - 1] += '\n\n' + piece; else parts.push(piece);
+      }
+    }
+    // Never cut at the end without a word: what does not fit is not approved here.
+    return parts.length > MAX_PARTS || parts.some(p => [...p].length > MAX_MESSAGE) ? null : parts;
+  }
 
   // A question answered: the next one is asked, or all answers go to the assistant together.
   async answer(task, request, given) {
@@ -400,16 +443,35 @@ class RemoteControl {
     try {
       if (op === 'n') { if (this.draft?.id === id) this.draft = null; await ack(tr('已取消')); return; }
       if (op === 's') { const draft = this.drafted(id); this.draft = null; await ack(); return await this.take(draft); }
-      if ('hmtga'.includes(op)) return await this.choose(op, id, rest[0], ack);
+      if (op === 'j') {
+        const draft = this.drafted(id), about = this.find(draft.taskId);
+        if (!draft.joining || !about) throw new Error(tr('这个选择已过期，请重新发送要做的事'));
+        this.draft = null;
+        await ack();
+        return await this.talk(about, draft.text, { asked: true, hostIds: rest[0] === '1' ? draft.joining : [] });
+      }
+      if (['t', 'g', 'a'].includes(op)) return await this.choose(op, id, rest[0], ack);
       const task = this.find(id);
       if (!task) throw new Error(tr('这个任务已删除，或不再允许远程查看'));
       if (op === 'o') { await ack(); this.follow(task); return this.working(task) ? void await this.say(this.progress(task), { buttons: this.pauseButton(task), taskId: task.id }) : await this.outcome(task); }
       if (op === 'p') { await ack(tr('正在暂停…')); return await this.pause(task); }
       if (this.working(task)) throw new Error(tr('任务正在进行，这个按钮已过期'));
       const request = this.waiting(task), current = request && rest[0] === request.id.slice(0, 8);
-      if (op === 'd') {
+      if (op === 'y' || op === 'd') {
         if (!current || request.kind !== 'approval') throw new Error(tr('这一步已经处理过了'));
-        this.agent.approve({ id: task.id, requestId: request.id, allow: false, by: this.name });
+        if (op === 'y' && !this.approval(request)) throw new Error(tr('这一步的内容太长，聊天里显示不全，请回到电脑上查看后决定'));
+        this.agent.approve({ id: task.id, requestId: request.id, allow: op === 'y', by: this.name });
+        await ack(op === 'y' ? tr('已允许') : tr('已拒绝'));
+      } else if (op === 'c') {
+        const offer = task.cleanupOffer;
+        if (offer?.status !== 'pending' || rest[0] !== offer.id.slice(0, 8)) throw new Error(tr('这一步已经处理过了'));
+        if (rest[1] !== '1') { this.agent.declineCleanup({ id: task.id, requestId: offer.id, by: this.name }); return await ack(tr('已保留')); }
+        this.agent.cleanup({ id: task.id, requestId: offer.id, by: this.name });
+      } else if (op === 'f') {
+        const offer = task.formatOffer;
+        if (offer?.status !== 'pending' || rest[0] !== offer.id.slice(0, 8)) throw new Error(tr('这一步已经处理过了'));
+        this.agent.chooseFormat({ id: task.id, requestId: offer.id, accept: rest[1] === '1', by: this.name });
+        if (rest[1] !== '1') return await ack(tr('没有改用'));
       } else if (op === 'q') {
         const at = this.answering?.requestId === request?.id ? this.answering.answers.length : 0;
         if (!current || request.kind === 'approval' || Number(rest[1]) !== at) throw new Error(tr('这个问题已经回答过了'));
@@ -449,13 +511,14 @@ class RemoteControl {
   // ---- following ----
   label(task) {
     if (this.working(task)) return tr('进行中');
-    return { awaiting_approval: tr('等你回电脑确认'), awaiting_input: tr('等你回答'), plan_ready: tr('方案待确认'), awaiting_reply: tr('已回复'), needs_input: tr('需要补充'), completed: tr('已完成'), failed: tr('失败'), paused: tr('已暂停') }[task.status] || tr('未开始');
+    return { awaiting_approval: tr('等你批准'), awaiting_input: tr('等你回答'), plan_ready: tr('方案待确认'), awaiting_reply: tr('已回复'), needs_input: tr('需要补充'), completed: tr('已完成'), failed: tr('失败'), paused: tr('已暂停') }[task.status] || tr('未开始');
   }
   head(task) { return `**${this.label(task)}** · ${this.names(task.hostIds)}\n${line(task.title, 80)}`; }
   progress(task) {
     const items = task.progress?.items || [];
     const steps = items.length ? items.slice(0, 14).map(i => `${MARKS[i.status] || '·'} ${line(i.step, 100)}`)
-      : task.events.filter(e => e.type === 'tool' && e.args?.purpose).slice(-5).map(e => {
+      // A step held for approval and then carried out is one step, not two.
+      : task.events.filter((e, i, all) => e.type === 'tool' && e.args?.purpose && !(e.status === 'awaiting_approval' && all.slice(i + 1).some(o => o.type === 'tool' && o.name === e.name && o.args?.purpose === e.args.purpose))).slice(-5).map(e => {
         // A tick only for what was carried out (as in the window): a step held back did not happen.
         const held = e.status === 'awaiting_approval' || e.status === 'refused';
         const mark = e.status === 'completed' ? MARKS.done : e.status === 'running' ? MARKS.doing : held ? MARKS.dropped : '✕';
@@ -469,8 +532,13 @@ class RemoteControl {
   async outcome(task) {
     const request = this.waiting(task), head = this.head(task), send = (parts, buttons = []) => this.say([head, ...parts].filter(Boolean).join('\n\n'), { buttons, taskId: task.id });
     if (request?.kind === 'approval') {
-      return send([tr('这一步有风险，需要回到电脑上确认：{0}', line(request.reason, 300)), request.purpose ? tr('目的：{0}', line(request.purpose, 200)) : '',
-        request.command ? code(clip(request.command, 600)) : request.path ? tr('文件：`{0}`', line(request.path)) : ''], this.decline(task, request));
+      const parts = this.approval(request), about = [tr('这一步需要你批准：{0}', line(request.reason, 300)), tr('主机：{0}', this.names([request.hostId])), request.purpose ? tr('目的：{0}', line(request.purpose, 200)) : ''].filter(Boolean).join('\n');
+      if (!parts) return send([about, tr('这一步的内容太长，聊天里显示不全，请回到电脑上查看后决定')], this.verdict(task, request));
+      // The buttons come last, under all of it.
+      if (parts.length === 1 && [...head, ...about, ...parts[0]].length < MAX_MESSAGE) return send([about, parts[0]], this.verdict(task, request));
+      await send([about]);
+      for (const part of parts.slice(0, -1)) await this.say(part, { taskId: task.id });
+      return this.say(parts.at(-1), { buttons: this.verdict(task, request), taskId: task.id });
     }
     if (request) {
       const c = request.concern;
@@ -479,14 +547,19 @@ class RemoteControl {
     if (task.status === 'plan_ready' && task.proposal) {
       const p = task.proposal;
       return send([`**${p.title}**\n${p.summary}`, p.steps.map((s, i) => `${i + 1}. ${s}`).join('\n'), p.risks?.length ? tr('影响或风险：{0}', p.risks.join(tr('；'))) : '',
-        p.questions?.length ? tr('待明确：{0}\n\n请回复文字说明。', p.questions.join(tr('；'))) : tr('要调整就直接回复。其中有风险的步骤仍会等你回到电脑上确认。')],
+        p.questions?.length ? tr('待明确：{0}\n\n请回复文字说明。', p.questions.join(tr('；'))) : tr('要调整就直接回复。其中有风险的步骤到时会再问你。')],
       p.questions?.length ? [] : [[{ label: tr('执行方案'), data: `x:${task.id}:${p.revision}` }]]);
     }
-    if (task.formatOffer?.status === 'pending' && ['paused', 'failed'].includes(task.status)) return send([task.notice, tr('模型服务需要更换接口格式，请回到电脑上处理。')]);
+    if (task.formatOffer?.status === 'pending' && ['paused', 'failed'].includes(task.status)) {
+      const { id, to } = task.formatOffer, data = `f:${task.id}:${id.slice(0, 8)}:`;
+      return send([task.notice, tr('可以改用同一服务的 OpenAI 兼容地址继续：{0}', to)], [[{ label: tr('改用并继续'), data: data + 1 }, { label: tr('不改'), data: data + 0 }]]);
+    }
     const { report } = task;
     if (['completed', 'needs_input'].includes(task.status) && report) {
       const checks = report.checks.map(c => `${c.status === 'passed' ? '✓' : c.status === 'failed' ? '✕' : '?'} ${line(c.label, 160)}`);
-      return send([`**${report.headline}**`, clip(report.summary, 2400), checks.join('\n'), task.cleanupOffer?.status === 'pending' ? tr('服务器上留有临时文件，可以回到电脑上决定是否清理。') : '']);
+      const offer = task.cleanupOffer?.status === 'pending' ? `c:${task.id}:${task.cleanupOffer.id.slice(0, 8)}:` : '';
+      return send([`**${report.headline}**`, clip(report.summary, 2400), checks.join('\n'), offer ? tr('服务器上留有这次工作的临时文件，要清理吗？') : ''],
+        offer ? [[{ label: tr('清理'), data: offer + 1 }, { label: tr('保留'), data: offer + 0 }]] : []);
     }
     const said = clip(lastAssistant(task), 3000);
     return send([said, task.notice && task.notice !== said ? line(task.notice, 600) : ''], ['paused', 'failed'].includes(task.status) ? [[{ label: tr('继续'), data: 'r:' + task.id }]] : []);
@@ -529,11 +602,12 @@ class RemoteControl {
       if (key === entry.told && !entry.working) continue;
       if (!entry.working && !entry.told) { entry.told = key; this.save(); continue; }
       if (entry.status) await this.link.edit({ chat, messageId: entry.status, text: this.redact(this.progress(task)) }).catch(() => {});
-      if (!this.seen(task)) await this.outcome(task);   // not sent: tried again at the next change, or when back online
+      // Also when it is open at the computer: asked in the chat, answered in the chat.
+      await this.outcome(task);   // not sent: tried again at the next change, or when back online
       Object.assign(entry, { working: false, told: key, status: 0, shown: '' });
       this.save();
     }
   }
 }
 
-module.exports = { RemoteControl };
+module.exports = { RemoteControl, visible, namedIn };

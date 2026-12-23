@@ -54,7 +54,7 @@ Then just tell your agent "deploy this to the prod box". Setup for Codex, Gemini
 
 ## Away from the computer
 
-Connect your own Telegram bot in Settings → Remote control, then give the assistant work and read its progress and reports on your phone. It answers only the account you link and touches only the hosts you select; risky steps still wait for your approval at the computer, which has to stay on. Steps: [docs/remote.md](docs/remote.md) (Chinese).
+Connect your own Telegram bot in Settings → Remote control, then give the assistant work and read its progress and reports on your phone. It answers only the account you link and touches only the hosts you select; risky steps are shown in full and wait for your tap. The computer has to stay on. Steps: [docs/remote.md](docs/remote.md) (Chinese).
 
 ## Its own agent harness
 

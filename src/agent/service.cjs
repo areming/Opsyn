@@ -412,6 +412,7 @@ class AgentService {
     this.held.delete(id);
     if (allow) {
       task.approvals = [...(task.approvals || []), pending.key];
+      if (pending.first) task.chosen = [...new Set([...(task.chosen || []), pending.hostId])];
       // Approved long after it was asked, or after another conversation changed that host (in the same millisecond
       // counts: the safe side is to look first): the approval holds, but the step is not carried out unseen; the model
       // looks first and repeats it.

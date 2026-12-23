@@ -1580,5 +1580,7 @@ html:has(> body.pin-page) { background: transparent; }
   .btn:disabled { color: GrayText; }
 }
 
-/* The curve of the corners, as in base.css. */
-.composer, .host-card, .pin-card { corner-shape: var(--corner); }
+/* Circles and pills stay round, as in base.css. */
+.rail-item::before, .rail-item::after, .host-pulse, .host-pulse::after, .rail-count, .host-glyph::after, .btn-round, .session-dot, .progress-dot,
+.guide-mark, .guide-progress, .online-count, .live-off, .via-chip, .tab-close, .turn-mark, .host-facts > span,
+.terminal-pane .xterm-scrollable-element > .scrollbar > .slider { corner-shape: round; }

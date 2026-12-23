@@ -64,7 +64,7 @@ export function createRemoteSection(element, app, redraw) {
 
   const section = () => !info ? '' : html`
     <section class="settings-section" id="settings-remote" aria-labelledby="s-remote">
-      <header><h2 class="title-lg" id="s-remote">${tr('远程控制')}</h2><p class="text-muted">${tr('不在电脑前时，用 Telegram 给助手布置任务、看汇报。有风险的步骤仍要回到电脑上确认')}</p></header>
+      <header><h2 class="title-lg" id="s-remote">${tr('远程控制')}</h2><p class="text-muted">${tr('不在电脑前时，用 Telegram 给助手布置任务、看汇报、批准有风险的步骤')}</p></header>
       ${info.hasToken && !changing ? rows() : tokenForm()}
       <p class="text-xs text-muted">${tr('任务内容和汇报会经过 Telegram 的服务器，机器人聊天不是端到端加密；密码、私钥和常见令牌会先隐藏。')}</p>
     </section>`;
@@ -100,7 +100,7 @@ export function createRemoteSection(element, app, redraw) {
               <button class="btn btn-sm" type="button" data-bind="open">${ico('external', 'sm')}${tr('打开链接')}</button>
               <button class="btn btn-sm" type="button" data-bind="copy">${ico('copy', 'sm')}${tr('复制链接')}</button>
             </div>
-            <p class="field-help">${tr('10 分钟内有效，只能用一次。请勿转发：先打开链接的人会成为操作者。')}</p>
+            <p class="field-help">${tr('10 分钟内有效，只能用一次，请勿转发。绑定后，这个账号可以操作选中的主机，包括批准有风险的步骤；建议给 Telegram 开启两步验证。')}</p>
           </div>
         </div>`,
       actions: [{ label: tr('取消'), value: 'cancel' }],

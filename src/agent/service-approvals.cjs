@@ -3,7 +3,8 @@
 // These are methods of AgentService (service.cjs), kept in a file of their own.
 const { tr } = require('../i18n.cjs');
 const { randomUUID, createHash } = require('node:crypto');
-const { FILE_WRITES, editsText } = require('./tools.cjs');
+const { FILE_WRITES, MUTATING, editsText } = require('./tools.cjs');
+const { isReadOnly } = require('./readonly.cjs');
 const footprint = require('./footprint.cjs');
 const { riskOf, approvalKey, opaqueExecution, inlineProgramRisk, scriptTargets, scriptRisk, levelRules } = require('./risk.cjs');
 const scope = require('./scope.cjs');
@@ -74,8 +75,11 @@ class Approvals {
     const level = this.hostLevel(args.hostId);
     const scripts = name === 'run' ? await this.scriptsOf(run, args.hostId, args.command) : [];
     const risk = riskOf(name, args, level) || (name === 'run' ? opaqueExecution(args.command) || inlineProgramRisk(args.command) || this.scriptReason(scripts, level) : null);
+    // The person left it to the assistant which hosts the work is about: before the first change on
+    // each of them they are asked whether it is the right one.
+    const first = !!task.origin?.open && MUTATING.has(name) && !(task.chosen || []).includes(args.hostId) && !(name === 'run' && isReadOnly(args.command));
     const reason = name === 'scope' ? tr('开工前对齐范围')
-      : [risk, outside.length ? tr('超出约定范围：{0}{1}', outside.slice(0, 5).join(tr('、')), outside.length > 5 ? tr(' 等') : '') : ''].filter(Boolean).join(tr('；'));
+      : [first ? tr('第一次在 {0} 上改动，请确认是这台', this.hosts.get(args.hostId)?.name || args.hostId) : '', risk, outside.length ? tr('超出约定范围：{0}{1}', outside.slice(0, 5).join(tr('、')), outside.length > 5 ? tr(' 等') : '') : ''].filter(Boolean).join(tr('；'));
     if (!reason) return null;
     const key = createHash('sha256').update(approvalKey(name, args, scripts)).digest('hex');
     const approved = (task.approvals || []).indexOf(key);
@@ -95,7 +99,7 @@ class Approvals {
       ...(name === 'edit_file' ? { changes: clip(run.redact.text(editsText(args.edits)), 6000) } : {}),
       // What the approver must see to judge it: each script the command runs, as it is now.
       ...(scripts.length ? { scripts: scripts.map(script => ({ path: script.path, ...(script.problem ? { problem: script.problem } : { content: clip(run.redact.text(script.content), 6000) }) })) } : {}),
-      ...(outside.length ? { outside } : {}),
+      ...(outside.length ? { outside } : {}), ...(first ? { first } : {}),
     };
     // read: how much of the file the model had seen; the run that carries this out starts without it.
     this.held.set(task.id, { key, name, args: structuredClone(args), read: FILE_WRITES.has(name) ? run.read.get(args.hostId + '\0' + args.path) : undefined });

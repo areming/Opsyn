@@ -145,10 +145,10 @@
 
   /* ── Radius (three levels; --r-round is for true circles only) ── */
   --r-xs: 5px;                 /* marks inside a line of text: code, keys */
-  --r-sm: 10px;                /* buttons, inputs, badges */
-  --r-md: 16px;                /* cards, panels, menus */
-  --r-lg: 20px;                /* dialogs, large panels */
-  --corner: superellipse(1.35);   /* large surfaces: the curve runs into the edge gradually, as on macOS (round = 1) */
+  --r-sm: 13px;                /* buttons, inputs, badges */
+  --r-md: 20px;                /* cards, panels, menus */
+  --r-lg: 25px;                /* dialogs, large panels */
+  --corner: superellipse(1.5);   /* the curve runs into the edge gradually, as on macOS (round = 1); it cuts less than a circle, so the radii are larger for the same look */
   --r-round: 50%;              /* status dots, spinners, switch thumb */
 
   /* ── Control sizes ────────────────────────────────────── */

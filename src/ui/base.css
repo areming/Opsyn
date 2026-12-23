@@ -2073,6 +2073,7 @@ body:has(> .app) {
   }
 }
 
-/* The curve of the corners (tokens.css --corner), on what is large enough to show it: at a button's
-   size it only makes the corner look squarer. */
-.card, .menu, .dialog, .decision { corner-shape: var(--corner); }
+/* The curve of the corners (tokens.css --corner) is everyone's; circles, and marks so small that they
+   are pills, stay round. */
+*, ::before, ::after { corner-shape: var(--corner); }
+.spinner, .btn::before, .check input, .check input::after, .switch, .switch::after, .dot, .badge, .tab .count, .steps li::before, .skeleton { corner-shape: round; }

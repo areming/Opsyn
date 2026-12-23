@@ -57,6 +57,8 @@ export function createSettingsPage(element, app) {
   let delegate = null;     // delegation endpoint (src/delegate.cjs info())
   let testing = '';        // id of the channel being tested
   let editing = null;      // null · 'new' · channel id
+  let effortPick = null;   // chosen in the open form, not saved yet: a redraw must not put it back
+  const edit = value => { editing = value; effortPick = null; };
   let current = 'look';    // the section in view
 
   const remote = createRemoteSection(element, app, () => draw());
@@ -187,9 +189,9 @@ export function createSettingsPage(element, app) {
         <div class="field">
           <span class="field-label" id="m-effort-label">${tr('思考强度')}</span>
           <div class="chips" id="m-effort" role="radiogroup" aria-labelledby="m-effort-label" aria-describedby="m-effort-help">
-            ${EFFORTS.map(([value, label]) => html`<button class="chip" type="button" role="radio" data-effort="${value}" aria-checked="${value === (channel?.effort || '')}">${label}</button>`)}
+            ${EFFORTS.map(([value, label]) => html`<button class="chip" type="button" role="radio" data-effort="${value}" aria-checked="${value === (effortPick ?? channel?.effort ?? '')}">${label}</button>`)}
           </div>
-          <input type="hidden" name="effort" value="${channel?.effort || ''}">
+          <input type="hidden" name="effort" value="${effortPick ?? channel?.effort ?? ''}">
           <p class="field-help" id="m-effort-help">${tr('越高思考越充分，也更慢、消耗更多 tokens。默认由服务决定')}</p>
         </div>
         <div class="field">
@@ -389,7 +391,7 @@ export function createSettingsPage(element, app) {
         </div>
       </div>`);
     const effort = $('#m-effort', element);
-    if (effort) selectable(effort, '[role="radio"]', 'aria-checked', chip => { $('input[name="effort"]', element).value = chip.dataset.effort; });
+    if (effort) selectable(effort, '[role="radio"]', 'aria-checked', chip => { effortPick = chip.dataset.effort; $('input[name="effort"]', element).value = effortPick; });
     const fallback = $('#s-fallback', element);
     if (fallback) selectable(fallback, '[role="radio"]', 'aria-checked', async chip => {
       const id = chip.dataset.fallback, focused = document.activeElement === chip;
@@ -412,7 +414,7 @@ export function createSettingsPage(element, app) {
     try {
       settings = await api.agentConfigure({ op: 'save', channel });
       toast(id ? tr('已保存通道') : (settings.channels.length === 1 ? tr('已保存，助手可以用了') : tr('已添加通道，点一下就能切换过去')), { tone: 'success' });
-      editing = null;
+      edit(null);
      
     } catch (error) { fail(error); }
     draw();
@@ -545,13 +547,13 @@ export function createSettingsPage(element, app) {
     const name = settings.channels.find(c => c.id === button.dataset.use)?.name;
     configure({ op: 'use', id: button.dataset.use }, tr('已切换到 {0}，之后开始的对话用它', name));
   });
-  on(element, 'click', '[data-action="add-channel"]', () => { editing = 'new'; draw(); $('#m-base', element)?.focus(); });
-  on(element, 'click', '[data-action="cancel-channel"]', () => { editing = null; draw(); });
-  on(element, 'click', '[data-edit]', (_e, button) => { editing = button.dataset.edit; draw(); $('#m-model', element)?.focus(); });
+  on(element, 'click', '[data-action="add-channel"]', () => { edit('new'); draw(); $('#m-base', element)?.focus(); });
+  on(element, 'click', '[data-action="cancel-channel"]', () => { edit(null); draw(); });
+  on(element, 'click', '[data-edit]', (_e, button) => { edit(button.dataset.edit); draw(); $('#m-model', element)?.focus(); });
   on(element, 'click', '[data-remove]', async (_e, button) => {
     const channel = settings.channels.find(c => c.id === button.dataset.remove);
     if (!(await confirm({ title: tr('删除通道「{0}」？', channel.name), text: tr('保存的密钥也会一起删除。正在进行的对话不受影响。'), action: tr('删除通道') }))) return;
-    if (editing === channel.id) editing = null;
+    if (editing === channel.id) edit(null);
     configure({ op: 'remove', id: channel.id });
   });
 
