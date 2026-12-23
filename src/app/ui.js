@@ -342,7 +342,8 @@ export function menu(anchor, items, options = {}) {
     close();
     items[Number(button.dataset.index)].run();
   });
-  setTimeout(() => { doc.addEventListener('pointerdown', outside, true); doc.addEventListener('keydown', key, true); });
+  doc.addEventListener('keydown', key, true);   // at once: a quick Esc or arrow is not lost
+  setTimeout(() => doc.addEventListener('pointerdown', outside, true));
   (element.querySelector(`[data-index="${items.findIndex(item => item.first)}"]`) || element.querySelector('.menu-check')?.closest('.menu-item') || element.querySelector('.menu-item'))?.focus();
 }
 

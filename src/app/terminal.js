@@ -278,9 +278,16 @@ export function createTerminalPage(element, app) {
     try { result = await api.connect(id, tab.hostId, await app.credentials(tab.hostId), { cols: tab.term.cols, rows: tab.term.rows }, true); }
     catch (error) { result = { message: message(error), retry: false }; }
     if (!tabs.includes(tab) || tab.id !== id) return;   // closed, or stopped, while it connected
+    if (result === true) { reached(tab); return opened(tab); }
     tab.again = false;
-    if (result === true) return opened(tab);
     if (result.retry) reconnect(tab); else stopRetrying(tab, result.message);
+  }
+  // Told on the first sign of the new shell, whichever message comes first: before its first words.
+  function reached(tab) {
+    if (!tab.again) return;
+    tab.again = false;
+    note(tab, tr('已重新连接。'));
+    tab.term.write('\r\n');
   }
   function stopRetrying(tab, text = '') {
     clearTimeout(tab.retryTimer);
@@ -712,13 +719,14 @@ export function createTerminalPage(element, app) {
   const decode = data => Uint8Array.from(atob(data), c => c.charCodeAt(0));
   app.on('data', event => {
     const tab = byId(event.id);
+    if (tab) reached(tab);
     if (tab && !ai.hold(tab, decode(event.data))) { tab.term.write(decode(event.data)); if (tab.pin) outputFor(tab); }
   });
   app.on('stage', event => { const tab = byId(event.id); if (tab && !tab.again) tab.term.writeln(`\x1b[2m${event.message}\x1b[0m`); });
   app.on('fault', event => { const tab = byId(event.id); if (!tab || tab.again) return; ai.detach(tab); tab.term.writeln(`\r\n\x1b[31m${event.message}\x1b[0m`); });
   app.on('status', event => {
     const tab = byId(event.id);
-    if (tab?.again && event.status === 'ready') { note(tab, tr('已重新连接。')); tab.term.write('\r\n'); }   // before the shell's first words
+    if (tab && event.status === 'ready') reached(tab);
     if (!tab || event.status !== 'closed' || tab.status !== 'ready') return;
     ai.detach(tab);
     tab.term.write(leftOver(tab.term.buffer.active.type === 'alternate'));
