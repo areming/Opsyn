@@ -74,7 +74,11 @@ jobs:
         include:
           - runner: macos-15-intel
             arch: x64
+          # Twice: at times no macos-15 machine turns up and the job is cancelled unstarted (4.6.1, 4.6.2).
+          # Either build will do; the later one replaces the other's file.
           - runner: macos-15
+            arch: arm64
+          - runner: macos-26
             arch: arm64
     runs-on: ${{ matrix.runner }}
     steps:
@@ -93,6 +97,7 @@ jobs:
           name: opsyn-macos-${{ matrix.arch }}
           path: release/*/Opsyn-*.dmg
           if-no-files-found: error
+          overwrite: true
       # Host monitoring on a real Mac: the script as a login shell (zsh) runs it, two samples.
       - name: Check host monitoring on macOS
         timeout-minutes: 2
@@ -205,7 +210,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: check-macos-${{ matrix.arch }}
+          name: check-${{ matrix.runner }}
           path: mac-check
 
   # Windows first (2026-11-28): a release needs the Windows installer and, from 3.3.0, the terminal
