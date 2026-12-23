@@ -12,7 +12,9 @@ import { matchHighlights } from './highlight-rules.mjs';
 // Ours are written as "palette of 256, entry 0–15", which shows the same color as the plain 16 that
 // servers send (ESC[31m): that is how our own cells are told from the server's.
 const OURS = 0x2000000, MODE = 0x3000000, COLOR = 0x3ffffff;
-const ENTRY = { prompt: 2, root: 1, cwd: 4, network: 4, success: 2, info: 6, error: 1, warning: 3, dim: 8 };
+const ENTRY = { prompt: 2, root: 1, cwd: 4, network: 4, success: 2, info: 6, error: 1, warning: 3, dim: 8,
+  command: 14, option: 13, string: 10, variable: 5, operator: 5, key: 12, path: 6, amount: 13, constant: 5, heading: 12 };
+const PROMPT = new Set(['prompt', 'root', 'cwd']);
 const ours = fg => (fg & MODE) === OURS && (fg & 0xffffff) < 16;
 
 export class SemanticHighlights {
@@ -21,7 +23,11 @@ export class SemanticHighlights {
     this.enabled = enabled;
     this.matches = new Map();   // line text -> matches, for the lines of the last pass
     this.quietRanges = [];      // { from, to }: markers of the first row and the row after the last; to null = still going on
-    const update = () => this.render();
+    // Once for everything a write or a wheel turn did: xterm reports each scrolled line on its own, and
+    // a pass over the screen for each would cost more than showing it. A microtask still comes before
+    // the frame is painted.
+    let waiting = false;
+    const update = () => { if (!waiting) { waiting = true; queueMicrotask(() => { waiting = false; this.render(); }); } };
     this.listeners = [term.onWriteParsed(update), term.onScroll(update), term.onResize(update), term.buffer.onBufferChange(update)];
     this.render();
   }
@@ -96,13 +102,18 @@ export class SemanticHighlights {
           cells.push({ start, end: offset, x, y, plain });
         }
       }
-      for (const match of found) {
-        const own = cells.filter(c => c.end > match.start && c.start < match.end);
-        // A line the server colors is the server's. (The prompt: only its own part, the command
-        // after it may be colored by the shell while it is typed.)
-        const isPrompt = match.kind === 'prompt' || match.kind === 'root' || match.kind === 'cwd';
-        if (isPrompt ? own.some(c => !c.plain) : serverColors) continue;
-        for (const c of own) (wanted[c.y - top] ||= [])[c.x] = ENTRY[match.kind];
+      // A line the server colors is the server's. On a prompt line, only what it colored: the shell
+      // may color the command while it is typed, or show a gray suggestion behind it.
+      const typed = found.some(m => PROMPT.has(m.kind));
+      if (typed || !serverColors) {
+        let at = 0;   // both in order: one walk
+        for (const match of found) {
+          while (at < cells.length && cells[at].end <= match.start) at++;
+          const from = at;
+          while (at < cells.length && cells[at].start < match.end) at++;
+          if (PROMPT.has(match.kind) && cells.slice(from, at).some(c => !c.plain)) continue;
+          for (let i = from; i < at; i++) if (cells[i].plain) (wanted[cells[i].y - top] ||= [])[cells[i].x] = ENTRY[match.kind];
+        }
       }
     }
     for (let y = top; y <= bottom; y++) {

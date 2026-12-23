@@ -161,7 +161,7 @@ a:hover {
   justify-content: center;
   border: var(--border) solid var(--line);
   border-bottom-color: var(--line-strong);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-xs);
   background: var(--surface-inset);
   color: var(--muted);
   font-family: var(--font-ui);
@@ -1175,18 +1175,18 @@ a:hover {
   from { opacity: 0; transform: translateY(var(--sp-2)) scale(0.98); }
 }
 
-/* Notice ("toast"): one quiet line at the top centre, under the title bar. A new one replaces the
-   last; no stack, no close button (click to dismiss). Success fades on its own within 2 s. */
+/* Notice ("toast"): one quiet line in the title bar, in the free space between the wordmark and the
+   search box, so it never lies over anything to click. Only a text of more than two lines reaches
+   below the bar. A new one replaces the last; no stack, no close button (click to dismiss). */
 .toast-region {
-  position: fixed;
-  top: calc(var(--topbar-height) + var(--sp-2));
-  left: 50%;
+  position: relative;
   z-index: var(--z-toast);
-  display: grid;
-  justify-items: center;
-  width: max-content;
-  max-width: min(var(--toast-width), calc(100vw - var(--sp-8)));
-  transform: translateX(-50%);
+  display: flex;
+  flex: 1;
+  align-items: safe center;
+  justify-content: center;
+  min-width: 0;
+  height: var(--topbar-height);
   pointer-events: none;
 }
 
@@ -1195,15 +1195,15 @@ a:hover {
   align-items: center;
   gap: var(--sp-2);
   min-height: var(--control-md);
-  max-width: 100%;
-  padding: var(--sp-1) var(--sp-4) var(--sp-1) var(--sp-3);
+  max-width: min(var(--toast-width), 100%);
+  padding: var(--sp-1) var(--sp-3);
   border: var(--border) solid var(--line);
-  border-radius: var(--r-lg);
-  background: color-mix(in srgb, var(--surface-raised) 92%, transparent);
-  backdrop-filter: blur(var(--sp-2));
+  border-radius: var(--r-md);
+  background: var(--surface-raised);
   box-shadow: var(--shadow-popover);
   color: var(--text);
   font-size: var(--fs-sm);
+  line-height: 1.35;
   pointer-events: auto;
   cursor: default;
   animation: toast-in var(--dur-fast) var(--ease-out);
@@ -1288,7 +1288,7 @@ a:hover {
 code,
 .code-inline {
   padding: 0 var(--sp-1);
-  border-radius: var(--r-sm);
+  border-radius: var(--r-xs);
   background: var(--surface-inset);
   font-family: var(--font-mono);
   font-size: max(var(--fs-xs), 0.92em);
@@ -1733,7 +1733,7 @@ body:has(> .app) {
 .decision[data-kind="plan"] { --decision-tone: var(--accent-text); }
 .decision[data-kind="question"] { --decision-tone: var(--info); }
 .decision[data-kind="cleanup"] { --decision-tone: var(--accent-text); }
-.decision[data-kind="recovery"] { --decision-tone: var(--warning); border-color: var(--warning); }
+.decision[data-kind="recovery"] { --decision-tone: var(--warning); }
 .decision[data-kind="result"] { --decision-tone: var(--success); }
 .decision[data-kind="result"][data-outcome="incomplete"] { --decision-tone: var(--warning); }
 .decision[data-kind="result"][data-outcome="failed"] { --decision-tone: var(--danger); }
@@ -2072,3 +2072,7 @@ body:has(> .app) {
     transform: none;
   }
 }
+
+/* The curve of the corners (tokens.css --corner), on what is large enough to show it: at a button's
+   size it only makes the corner look squarer. */
+.card, .menu, .dialog, .decision { corner-shape: var(--corner); }

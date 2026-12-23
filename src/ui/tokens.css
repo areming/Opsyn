@@ -40,8 +40,10 @@
   /* ── Semantic status ──────────────────────────────────── */
   --success: #8ad9a0;
   --success-soft: #8fd19e1f;
-  --warning: #f2c46d;
-  --warning-soft: #f2c46d1f;
+  /* Amber on the dark blue surfaces turns brown as soon as it is mixed in or thinned out: it is for
+     icons and words, at full strength. Frames and backgrounds use neutral or accent colors. */
+  --warning: #ffb961;
+  --warning-soft: var(--surface-raised);
   --danger: #f0a0a3;
   --danger-soft: #eaa1a11f;
   --info: #6cc7f0;
@@ -72,9 +74,9 @@
   --danger-edge: #8e2933;
   --danger-ink: #ffffff;
   --warning-top: color-mix(in srgb, var(--warning) 88%, #ffffff);
-  --warning-bottom: color-mix(in srgb, var(--warning) 86%, #000000);
-  --warning-edge: color-mix(in srgb, var(--warning) 62%, #000000);
-  --warning-ink: #2e1f02;
+  --warning-bottom: #ffa63d;
+  --warning-edge: #ffc67f;
+  --warning-ink: #2e1a02;
   --wash-hover: #ffffff12;     /* laid over a control on hover / press */
   --wash-press: #0000002e;
   --raise: inset 0 1px 0 #ffffff1a, 0 1px 2px #00000066;
@@ -100,12 +102,12 @@
   --terminal-muted: #7f8b9c;
   --terminal-selection: #2c4a5a;
   --ansi-black: #1b2230;   --ansi-bright-black: #5f6c80;
-  --ansi-red: #f2878f;     --ansi-bright-red: #ffa8ad;
-  --ansi-green: #8fe0a8;   --ansi-bright-green: #b5f0c6;
-  --ansi-yellow: #f2c46d;  --ansi-bright-yellow: #ffd98f;
-  --ansi-blue: #7fb4ff;    --ansi-bright-blue: #a8cbff;
-  --ansi-magenta: #c8a2ff; --ansi-bright-magenta: #dcc2ff;
-  --ansi-cyan: #6fd8d0;    --ansi-bright-cyan: #9eeae3;
+  --ansi-red: #ff7a85;     --ansi-bright-red: #ffa0a8;
+  --ansi-green: #74e69a;   --ansi-bright-green: #a9f0b8;
+  --ansi-yellow: #ffd166;  --ansi-bright-yellow: #ffe19a;
+  --ansi-blue: #6fb1ff;    --ansi-bright-blue: #9cc6ff;
+  --ansi-magenta: #c792ff; --ansi-bright-magenta: #dbb8ff;
+  --ansi-cyan: #4fdcd6;    --ansi-bright-cyan: #86ecf2;
   --ansi-white: #d9e0ea;   --ansi-bright-white: #f5f8fc;
   /* Semantic highlights drawn over plain terminal text */
 
@@ -142,9 +144,11 @@
   --sp-8: 32px;
 
   /* ── Radius (three levels; --r-round is for true circles only) ── */
-  --r-sm: 6px;                 /* buttons, inputs, badges */
-  --r-md: 10px;                /* cards, panels, menus */
-  --r-lg: 14px;               /* dialogs, large panels */
+  --r-xs: 5px;                 /* marks inside a line of text: code, keys */
+  --r-sm: 10px;                /* buttons, inputs, badges */
+  --r-md: 16px;                /* cards, panels, menus */
+  --r-lg: 20px;                /* dialogs, large panels */
+  --corner: superellipse(1.35);   /* large surfaces: the curve runs into the edge gradually, as on macOS (round = 1) */
   --r-round: 50%;              /* status dots, spinners, switch thumb */
 
   /* ── Control sizes ────────────────────────────────────── */
@@ -225,8 +229,8 @@
 
   --success: #276d45;
   --success-soft: #dff0e5;
-  --warning: #8f5b00;
-  --warning-soft: #f6ecd6;
+  --warning: #b04a00;
+  --warning-soft: var(--surface-raised);
   --danger: #b63341;
   --danger-soft: #f7e1e3;
   --info: #1f65a8;
@@ -239,10 +243,10 @@
   --ansi-black: #2b3644;   --ansi-bright-black: #6b7a8b;
   --ansi-red: #c22f3e;     --ansi-bright-red: #d9424f;
   --ansi-green: #1d7a3e;   --ansi-bright-green: #278a4b;
-  --ansi-yellow: #8a5a00;  --ansi-bright-yellow: #9c6800;
-  --ansi-blue: #1f5fbf;    --ansi-bright-blue: #2f72d4;
-  --ansi-magenta: #7a3fb5; --ansi-bright-magenta: #8d52c8;
-  --ansi-cyan: #0c7a78;    --ansi-bright-cyan: #138c89;
+  --ansi-yellow: #985400;  --ansi-bright-yellow: #a35c00;
+  --ansi-blue: #1a5fd0;    --ansi-bright-blue: #2a6cdb;
+  --ansi-magenta: #8132c4; --ansi-bright-magenta: #9140d4;
+  --ansi-cyan: #00767a;    --ansi-bright-cyan: #007e92;
   --ansi-white: #5a6878;   --ansi-bright-white: #1c2b3a;
 
   --data-cpu: #0f8f75;
@@ -263,9 +267,9 @@
   --danger-top: #c23c4a;
   --danger-bottom: #a42a38;
   --danger-edge: #83222d;
-  --warning-top: #9a6407;
-  --warning-bottom: #7f5000;
-  --warning-edge: #664000;
+  --warning-top: #c65a0a;
+  --warning-bottom: #ad4900;
+  --warning-edge: #963f00;
   --warning-ink: #ffffff;
   --wash-hover: #1a2a3a0d;
   --wash-press: #1a2a3a1f;

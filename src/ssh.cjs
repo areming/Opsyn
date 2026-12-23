@@ -200,9 +200,15 @@ class SSHSession extends EventEmitter {
       files: files.filter(f => !['.', '..'].includes(f.filename)).map(f => ({
         name: f.filename, path: path.posix.join(resolved, f.filename),
         directory: f.attrs.isDirectory(), symlink: f.attrs.isSymbolicLink(),
-        size: f.attrs.size, modified: f.attrs.mtime * 1000,
+        size: f.attrs.size, modified: f.attrs.mtime * 1000, ...(Number.isInteger(f.attrs.mode) ? { mode: f.attrs.mode & 0o7777 } : {}),
       })).sort((a, b) => Number(b.directory) - Number(a.directory) || a.name.localeCompare(b.name)),
     };
+  }
+  // The nine read / write / execute bits, on this one entry; setuid, setgid and sticky stay as they are.
+  async setMode(target, mode) {
+    if (!Number.isInteger(mode) || mode < 0 || mode > 0o777) throw new Error(tr('权限无效'));
+    const sftp = await this.sftp(), now = await call(sftp, 'stat', remotePath(target));
+    await call(sftp, 'chmod', target, (now.mode & 0o7000) | mode);
   }
   async mkdir(directory) { await call(await this.sftp(), 'mkdir', remotePath(directory)); }
   // A new empty file; an existing one is never touched ('wx' fails if the path exists).

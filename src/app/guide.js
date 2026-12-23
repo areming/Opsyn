@@ -77,43 +77,35 @@ export function strip(steps, hosts) {
 
 // ---- 使用说明 -----------------------------------------------------------------------------
 const kbd = keys => html`${keyLabel(keys).split(' ').map(k => html`<kbd class="kbd">${k}</kbd>`)}`;
-const SECTIONS = [
-  { icon: 'host', title: tr('主机'), items: [
-    tr('卡片上直接开终端、文件或助手；右键看全部操作'),
-    tr('拖动卡片排序；在线的主机显示实时 CPU、内存、磁盘和网速'),
-    tr('端口转发：把服务器上的数据库、后台接到这台电脑，只有本机能访问'),
-    tr('首次连接会让你核对服务器指纹，之后指纹变了会拒绝连接'),
-  ] },
-  { icon: 'terminal', title: tr('终端'), items: [
-    trHtml('{0} 查找，{1} / {2} 复制粘贴', kbd('Ctrl F'), kbd('Ctrl Shift C'), kbd('Ctrl Shift V')),
-    trHtml('{0} 新建，{1} 关闭，{2} 切换标签', kbd('Ctrl Shift T'), kbd('Ctrl Shift W'), kbd('Ctrl Tab')),
-    tr('意外断线会自动重连几次，也可以按 Enter 重连；底部状态栏是这台主机的实时负载'),
-    tr('字号、字体和高亮在设置里调'),
-  ] },
-  { icon: 'assistant', title: tr('终端里的助手'), items: [
-    html`${tr('命令行输入')} <code>${tr('# 一句话')}</code> ${tr('回车，助手在这个终端里查看、动手、回答')}`,
-    trHtml('要你决定时：{0} 选择，{1} 确认，也可以按数字', kbd('↑ ↓'), kbd('Enter')),
-    trHtml('回答后直接接着问；{0} 回到命令行，执行中按 {1} 中断', kbd('Esc'), kbd('Esc')),
-    tr('选中一段输出，右键"问 AI"，把它交给助手看'),
-  ] },
-  { icon: 'folder', title: tr('文件'), items: [
-    tr('把本机文件拖进来就上传，拖到文件夹上就传进那个文件夹'),
-    tr('新建、重命名、删除、下载都在右键菜单里'),
-    tr('同名文件会问你：覆盖、跳过，还是两个都留'),
-  ] },
-  { icon: 'plan', title: tr('助手页'), items: [
-    tr('查看类的问题直接回答；改动大的先给方案，点"执行方案"后自己做完并逐项验证'),
-    trHtml('{0} 发送，{1} 换行；最多 4 个对话同时进行', kbd('Enter'), kbd('Shift Enter')),
-    trHtml('左侧列表写明每个对话由谁发起、用了多少；拖右边缘调宽，{0} 收起或展开', kbd('Ctrl B')),
-    tr('多步骤的工作有进度清单；工作中插话，已计划的改动会停下，查看照常完成'),
-    tr('助手改过的文件会自动备份，可以一键撤销'),
-  ] },
-  { icon: 'shield', title: tr('安全'), items: [
-    tr('删数据、停服务、重启、改防火墙或账户等操作，会先给出确切命令，你允许才执行'),
-    tr('风险和完成由程序判定，不靠模型自觉：脚本按内容判断，改过的服务器改完必须再看一次'),
-    tr('命令输出会发给你配置的模型；密码、私钥和常见令牌发送前会被隐藏'),
-    tr('密码和密钥用系统加密保存在本机，不上传'),
-  ] },
+// The keys, and only what no button or hint on the screen says. More than this is not read.
+const KEYS = [
+  [tr('全局'), [[kbd('Ctrl K'), tr('搜索主机和操作')]]],
+  [tr('终端'), [
+    [kbd('Ctrl F'), tr('查找')],
+    [html`${kbd('Ctrl Shift C')} / ${kbd('Ctrl Shift V')}`, tr('复制 / 粘贴')],
+    [html`${kbd('Ctrl Shift T')} / ${kbd('Ctrl Shift W')}`, tr('新建 / 关闭标签')],
+    [kbd('Ctrl Tab'), tr('切换标签')],
+  ]],
+  [tr('终端里的助手'), [
+    [html`<code>${tr('# 一句话')}</code> ${kbd('Enter')}`, tr('提问或交办，助手就在这个终端里做')],
+    [html`${kbd('↑ ↓')} ${kbd('Enter')}`, tr('要你决定时：选择并确认')],
+    [kbd('Esc'), tr('执行中：中断；回答后：回到命令行')],
+  ]],
+  [tr('助手页'), [
+    [html`${kbd('Enter')} / ${kbd('Shift Enter')}`, tr('发送 / 换行')],
+    [kbd('Ctrl B'), tr('收起或展开对话列表')],
+  ]],
+  [tr('编辑文件'), [
+    [html`${kbd('Ctrl F')} / ${kbd('Ctrl G')}`, tr('查找 / 跳到行')],
+    [kbd('Ctrl S'), tr('保存并继续编辑')],
+  ]],
+];
+const POINTS = [
+  tr('主机卡片：右键看全部操作，拖动排序'),
+  tr('选中终端里的一段输出，右键“问 AI”，交给助手看'),
+  tr('把本机文件拖进文件页就是上传；重命名、权限等在右键菜单里'),
+  tr('删数据、停服务、改防火墙等操作，助手先给出确切命令，你允许才执行；它改过的文件有备份，可以撤销'),
+  tr('命令输出会发给你配置的模型；密码、私钥和常见令牌在发送前隐藏'),
 ];
 
 export function openHelp() {
@@ -121,14 +113,17 @@ export function openHelp() {
     icon: 'question', title: tr('使用说明'),
     wide: true,
     body: html`
-      <div class="help-grid">
-        ${SECTIONS.map(s => html`
-          <section class="help-section">
-            <h3 class="help-title">${ico(s.icon, 'sm')}${s.title}</h3>
-            <ul class="help-list">${s.items.map(item => html`<li>${item}</li>`)}</ul>
+      <div class="help-keys">
+        ${KEYS.map(([title, rows]) => html`
+          <section>
+            <h3 class="help-title">${title}</h3>
+            <dl class="help-table">${rows.map(([keys, what]) => html`<div><dt>${keys}</dt><dd>${what}</dd></div>`)}</dl>
           </section>`)}
-      </div>
-      <p class="text-xs text-muted help-foot">${trHtml('{0} 随时搜索主机和操作。', kbd('Ctrl K'))}</p>`,
+        <section>
+          <h3 class="help-title">${tr('值得知道')}</h3>
+          <ul class="help-list">${POINTS.map(item => html`<li>${item}</li>`)}</ul>
+        </section>
+      </div>`,
     actions: [{ label: tr('知道了'), value: 'ok', tone: 'primary' }],
   });
 }

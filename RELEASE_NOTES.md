@@ -1,24 +1,29 @@
-# Opsyn 4.2.0
+# Opsyn 4.3.0
 
 **你和你的智能体的运维协作者。** SSH 终端、文件，加一个守规矩的服务器助手：你说要做什么，它在服务器上查清楚、动手、验证；有不同意见会先说，危险操作先问你，密钥只留在本机。介绍页：https://opsyn.online
 
-*Port forwarding, ssh-agent sign-in, automatic reconnect and tab shortcuts for everyday SSH; a thinking effort per model; and more kinds of dangerous commands now ask first.*
+*Rounder, calmer looks; a more colorful terminal that is also smoother under heavy output; sorting and permissions in the files page; line numbers and search in the editor; and a reminder when a conversation of yours is waiting.*
 
-## 新功能
+## 界面
 
-- **端口转发**：把服务器上的数据库、管理后台接到这台电脑上用。在主机卡片或右键菜单里添加，点一下开关；只有本机能访问，也只有你能开启，助手和接入的智能体都不能。
-- **ssh-agent 登录**：主机的登录方式增加第三项，使用已经用 `ssh-add` 添加的密钥，Opsyn 不读取也不保存私钥。
-- **断线自动重连**：网络意外断开时，终端会在大约一分半内重试 6 次。按 Enter 立即重连，按 Ctrl+C 停止。主动退出、登录被拒或服务器指纹变化时不会重连，之前输入的内容也不会重发。
-- **终端标签快捷键**：Ctrl+Shift+T 新建、Ctrl+Shift+W 关闭、Ctrl+Tab 切换（macOS 为 ⌘T、⌘⇧W、Ctrl+Tab）。
-- **思考强度**：每个模型可以单独选择低到最高，不选则和以前一样，由模型服务决定。
+- **更圆润**：按钮、卡片、弹窗的圆角整体加大，大面板使用接近 macOS 的连续曲线。
+- **等你确认的卡片换了配色**：不再有土黄色的边框和底色，桌面小窗同步调整。
+- **终端颜色更丰富**：命令、参数、路径、数值、状态都有颜色，红色和黄色仍只表示错误和警告。多个分屏同时大量输出时明显更流畅。
+- **设置有了分区导航**，也可以用 Ctrl+K 直接跳到某个分区。
+- 提示条移到标题栏，不再挡住内容；添加主机的常用项一屏填完，其余收在“更多”；使用说明精简为一张快捷键表。
+- 支持 Windows 高对比度主题。
 
-## 助手更稳
+## 文件
 
-- **危险操作认得更全**：换用 pm2、supervisorctl、zfs、terraform、云厂商命令行等工具做同样的删除、停止、改网络，也会先问你。
-- 后台的安装、迁移还没结束时，助手不会提前收尾，避免停在半途。
-- 两个步骤同时需要确认时，请求不再互相覆盖。
+- 按名称、大小、修改时间排序；显示权限，右键可以修改。
+- 路径太长时收起前面的文件夹，点 … 可以展开选择。
+- 编辑文件时有行号，Ctrl+F 查找，Ctrl+G 跳到行。
 
-以上三项同样适用于 Linux 终端版。
+## 助手
+
+- **你的对话停下时会提醒**：窗口不在眼前时，等确认、已回复或失败的对话会在托盘图标上显示圆点，任务栏按钮提示一次。不弹系统通知。
+
+Linux 终端版本次没有功能变化。
 
 升级 Linux 终端版：
 

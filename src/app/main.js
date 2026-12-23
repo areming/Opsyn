@@ -6,7 +6,7 @@ import { createHostsPage } from './hosts.js';
 import { createTerminalPage } from './terminal.js';
 import { createFilesPage } from './files.js';
 import { createAssistantPage } from './assistant.js';
-import { createSettingsPage } from './settings.js';
+import { createSettingsPage, settingsSections } from './settings.js';
 import { createTelemetry } from './telemetry.js';
 import { MAC, keyLabel, mod } from './keys.mjs';
 import { openHelp } from './guide.js';
@@ -53,7 +53,7 @@ function renderShell() {
     <header class="topbar">
       <span class="topbar-brand" translate="no">${brandWordmark(22)}</span>
       <h1 class="visually-hidden" id="page-title">${tr('主机')}</h1>
-      <span class="toolbar-spacer"></span>
+      <div class="toast-region" id="toasts" aria-live="polite"></div>
       <div class="global-search" id="global-search-box">
         ${ico('search', 'sm')}
         <input id="global-search" type="text" role="combobox" aria-controls="search-results" aria-expanded="false" aria-autocomplete="list" aria-keyshortcuts="${MAC ? 'Meta+K' : 'Control+K'}" aria-label="${tr('搜索主机或操作')}" placeholder="${tr('搜索主机或操作…')}" autocomplete="off" spellcheck="false">
@@ -81,6 +81,7 @@ function navigate(page, params) {
   $('#page-title').textContent = page === 'settings' ? tr('设置') : PAGES.find(p => p.id === page).label;
   search.reset(page, previous !== page);
   store.set({ page });
+  api.viewing(page).catch(() => {});
   if (location.hash !== '#' + page) history.replaceState(null, '', '#' + page);
   pages[page].show?.(params);
 }
@@ -198,19 +199,20 @@ async function showPrompt({ id, options }) {
 
 // ---- search (Ctrl K) ----------------------------------------------------------------
 // One box for everything. On the hosts page it filters the cards as you type (Enter opens a
-// terminal on the first match); elsewhere it lists matching hosts and actions below the box.
+// terminal on the first match) and lists only matching actions below the box, reached with the arrow
+// keys, or with Enter when no host matches; elsewhere it lists matching hosts and actions.
 const search = (() => {
   let panel = null, matches = [], active = 0;
   const input = () => $('#global-search');
   const actions = () => [
-    ...store.get().hosts.flatMap(h => [
+    ...(filtering() ? [] : store.get().hosts).flatMap(h => [
       { label: h.name, verb: tr('终端'), hint: h.address, icon: 'terminal', run: () => navigate('terminal', { hostId: h.id }) },
       { label: h.name, verb: tr('文件'), hint: h.address, icon: 'folder', run: () => navigate('files', { hostId: h.id }) },
       { label: h.name, verb: tr('助手'), hint: h.address, icon: 'assistant', run: () => navigate('assistant', { hostIds: [h.id] }) },
     ]),
     { label: tr('添加主机'), icon: 'plus', run: () => navigate('hosts', { add: true }) },
     { label: tr('新建助手任务'), icon: 'assistant', run: () => navigate('assistant', { compose: true }) },
-    { label: tr('模型设置'), icon: 'settings', run: () => navigate('settings', { section: 'model' }) },
+    ...settingsSections().map(([id, label]) => ({ label, verb: tr('设置'), icon: 'settings', run: () => navigate('settings', { section: id }) })),
     { label: tr('使用说明'), icon: 'question', run: () => openHelp() },
     { label: tr('切换主题'), icon: store.get().preferences.theme === 'light' ? 'moon' : 'sun', run: () => setPreferences({ theme: store.get().preferences.theme === 'light' ? 'dark' : 'light' }) },
   ];
@@ -224,8 +226,9 @@ const search = (() => {
   function draw() {
     const box = input();
     const q = box.value.trim().toLowerCase();
-    if (filtering()) { close(); if ((store.get().hostQuery || '') !== box.value) store.set({ hostQuery: box.value }); return; }
-    matches = actions().filter(a => !q || [a.label, a.verb, a.hint].join(' ').toLowerCase().includes(q)).slice(0, 10);
+    if (filtering() && (store.get().hostQuery || '') !== box.value) store.set({ hostQuery: box.value });
+    matches = filtering() && !q ? [] : actions().filter(a => !q || [a.label, a.verb, a.hint].join(' ').toLowerCase().includes(q)).slice(0, 10);
+    if (filtering() && !matches.length) return close();
     active = Math.min(active, Math.max(0, matches.length - 1));
     if (!panel) {
       panel = document.createElement('ul');
@@ -245,7 +248,7 @@ const search = (() => {
     render(panel, matches.length
       ? html`${matches.map((a, i) => html`<li class="search-result" role="option" id="search-option-${i}" data-index="${i}" aria-selected="${i === active}">${ico(a.icon, 'sm')}<span class="search-result-label truncate">${a.label}</span>${a.verb ? html`<span class="search-result-verb">${a.verb}</span>` : ''}<span class="search-result-hint mono truncate">${a.hint || ''}</span></li>`)}`
       : html`<li class="search-empty">${tr('没有匹配的结果')}</li>`);
-    if (matches.length) box.setAttribute('aria-activedescendant', 'search-option-' + active);
+    if (matches[active]) box.setAttribute('aria-activedescendant', 'search-option-' + active); else box.removeAttribute('aria-activedescendant');
   }
   function pick(index) {
     const chosen = matches[index];
@@ -256,20 +259,21 @@ const search = (() => {
   }
   function bind() {
     const box = input();
-    box.addEventListener('focus', draw);
-    box.addEventListener('input', () => { active = 0; draw(); });
+    const first = () => (filtering() ? -1 : 0);   // on the hosts page the cards come first
+    box.addEventListener('focus', () => { active = first(); draw(); });
+    box.addEventListener('input', () => { active = first(); draw(); });
     box.addEventListener('blur', () => setTimeout(close, 0));
     box.addEventListener('keydown', event => {
       if (event.key === 'Escape') { event.preventDefault(); if (box.value) { box.value = ''; draw(); } else { close(); box.blur(); } return; }
-      if (filtering()) {
-        if (event.key === 'Enter') {
-          const first = document.querySelector('#view-hosts [data-host]');
-          if (first) { box.blur(); navigate('terminal', { hostId: first.dataset.host }); }
-        }
+      if (filtering() && event.key === 'Enter' && active < 0) {
+        const host = document.querySelector('#view-hosts [data-host]');
+        if (host) { box.blur(); navigate('terminal', { hostId: host.dataset.host }); }
+        else if (panel) pick(0);
         return;
       }
+      if (filtering() && !panel) return;
       if (event.key === 'ArrowDown') { event.preventDefault(); active = Math.min(active + 1, matches.length - 1); draw(); }
-      if (event.key === 'ArrowUp') { event.preventDefault(); active = Math.max(active - 1, 0); draw(); }
+      if (event.key === 'ArrowUp') { event.preventDefault(); active = Math.max(active - 1, first()); draw(); }
       if (event.key === 'Enter') { event.preventDefault(); if (matches[active]) pick(active); }
     });
     addEventListener('resize', () => { if (panel) draw(); });
@@ -283,7 +287,7 @@ const search = (() => {
       close();
       if (store.get().hostQuery) store.set({ hostQuery: '' });
     }
-    box.placeholder = page === 'hosts' ? tr('搜索主机…') : tr('搜索主机或操作…');
+    box.placeholder = tr('搜索主机或操作…');
   }
   return { bind, reset, focus: () => { input().focus(); input().select(); } };
 })();
@@ -339,15 +343,16 @@ function showTerminalCount() {
 
 // ---- delegated work ---------------------------------------------------------------------
 // Another agent's task is under way: the brand star twinkles (as the tray icon does) and 助手
-// carries a dot that says who asked for what. Waiting for that agent to decide: a still dot.
-function showDelegateActivity(list = []) {
+// carries a dot that says who asked for what. Waiting for that agent to decide: a still dot, as for
+// the person's own conversations that stopped while they looked elsewhere (own).
+function showDelegateActivity(list = [], own = []) {
   const working = list.filter(a => !a.waiting);
   document.documentElement.dataset.delegateWorking = String(working.length > 0);
   const rail = $('.rail-item[data-page="assistant"]');
   if (!rail) return;
-  if (!list.length) { delete rail.dataset.working; rail.removeAttribute('data-tip'); return; }
+  if (!list.length && !own.length) { delete rail.dataset.working; rail.removeAttribute('data-tip'); return; }
   rail.dataset.working = working.length ? 'true' : 'waiting';
-  rail.dataset.tip = list.map(a => `${a.waiting ? tr('等 {0} 决定', a.by) : tr('{0} 发起', a.by)}：${a.title}（${a.hosts.join('、')}）`).join('\n');
+  rail.dataset.tip = [...own.map(n => `${n.label}：${n.title}（${n.hosts.join('、')}）`), ...list.map(a => `${a.waiting ? tr('等 {0} 决定', a.by) : tr('{0} 发起', a.by)}：${a.title}（${a.hosts.join('、')}）`)].join('\n');
 }
 
 // ---- boot -----------------------------------------------------------------------------
@@ -381,7 +386,7 @@ async function boot() {
     if (event.type === 'update') updateArrived(event.update);
     if (event.type === 'delegate') api.delegateInfo().then(info => store.set({ delegateOn: info.enabled })).catch(() => {});
     // Another agent added a host: it waits for the person's password and first connection.
-    if (event.type === 'delegate-activity') showDelegateActivity(event.activity);
+    if (event.type === 'delegate-activity') showDelegateActivity(event.activity, event.own);
     if (event.type === 'delegate-host') toast(tr('{0} 添加了主机 {1}：填写密码并连接一次就能用', event.by, event.name), { action: tr('去连接'), onAction: () => navigate('terminal', { hostId: event.hostId }), timeout: 15000 });
     if (event.type === 'app-prompt') showPrompt(event);
     if (event.type === 'app-prompt-closed') { const element = openPrompts.get(event.id); openPrompts.delete(event.id); element?.close(); }

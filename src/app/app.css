@@ -87,24 +87,44 @@
 .pane-label:hover { color: var(--accent-text); }
 .pane-label:focus-visible { outline: var(--stroke-bold) solid var(--accent); outline-offset: 2px; }
 @container (max-width: 520px) {
-  .files-list .row-when { display: none; }
+  .files-list .row-when, .files-columns .row-when, .files-column-mode, .row-mode { display: none; }
   .files-toolbar .btn-text { display: none; }
   .files-toolbar > .btn:first-child { max-width: calc(var(--sp-8) * 4); }
 }
 .files-toolbar { flex-wrap: nowrap; padding: var(--sp-2) var(--sp-4); border-bottom: var(--border) solid var(--line); }
 .files-toolbar > .btn:first-child { max-width: calc(var(--sp-8) * 6); }
-/* Long paths: keep the deepest folders in view and cut from the left; only the last name may ellipsize. */
-.files-path { flex: 0 1 auto; justify-content: flex-end; min-width: 0; overflow: hidden; }
+/* Long paths: whole folders go from the left, behind an "…" (files.js fitPaths); only the last name may ellipsize. */
+.files-path { flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.files-path li[hidden] { display: none; }
+.toolbar-line { flex: none; width: var(--border); height: var(--sp-4); background: var(--line); }
 .files-path li { flex: none; }
 .files-path li:last-child { flex: 0 1 auto; min-width: 0; }
 .files-path li:last-child > * , .files-path li[aria-current="page"] { overflow: hidden; text-overflow: ellipsis; }
 .files-path a { color: var(--muted); text-decoration: none; }
-.files-path li:nth-child(2)::before { content: none; }
+.files-path li:first-child::before, .files-path li:first-child + li::before, .files-path li:first-child + li + li::before { content: none; }
+.files-path .path-more:not([hidden]) + li ~ li::before, .files-path .path-more:not([hidden]) + li::before { content: "/"; }
 .files-path a:hover { color: var(--text); text-decoration: underline; }
 .files-body { position: relative; flex: 1; min-height: 0; overflow: auto; padding: var(--sp-4); }
 /* An operation on its way: no clicks; dims only if it takes a moment, so fast ones don't flash. */
 .files-body[aria-busy="true"] .files-list { pointer-events: none; opacity: 0.55; transition: opacity var(--dur-fast) var(--ease-out) 200ms; }
 .files-busy { display: inline-flex; flex: none; align-items: center; gap: var(--sp-2); color: var(--muted); font-size: var(--fs-xs); }
+/* Column names over the list, in line with its rows' own columns. */
+.files-columns { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-1); padding: 0 calc(var(--sp-3) * 2 + var(--control-sm)) 0 var(--sp-3); }
+.files-pane[data-side="remote"] .files-columns { padding-right: calc(var(--sp-3) * 2 + var(--control-sm) * 3 + var(--sp-1) * 2); }   /* the rows' own buttons: one here, three there */
+.files-column {
+  display: inline-flex; align-items: center; gap: var(--sp-1); min-height: var(--control-sm); padding: 0; border: 0; border-radius: var(--r-sm);
+  background: none; color: var(--hint); font: inherit; font-size: var(--fs-xs);
+}
+button.files-column { cursor: pointer; transition: color var(--dur-fast) var(--ease-out); }
+button.files-column:hover, .files-column[aria-pressed="true"] { color: var(--text); }
+.files-column:focus-visible { outline: var(--focus-ring); }
+.files-column-name { margin-right: auto; }
+.files-columns .row-aside { min-width: calc(var(--sp-8) * 2.5); justify-content: flex-end; }
+.files-column-mode, .row-mode { flex: none; width: calc(var(--sp-8) * 1.25); justify-content: flex-end; color: var(--hint); font-size: var(--fs-xs); text-align: right; }
+.mode-table { margin-bottom: var(--sp-4); }
+.mode-table th[scope="row"] { font-weight: var(--fw-regular); text-align: left; }
+.mode-input { width: calc(var(--sp-8) * 3); }
+.files-busy[hidden] { display: none; }
 .files-list .row.dragging { opacity: 0.5; }
 .files-list .row-aside { min-width: calc(var(--sp-8) * 2.5); text-align: right; }
 .files-empty { padding: var(--sp-2) 0; }
@@ -160,8 +180,19 @@
 }
 
 /* ---- settings ------------------------------------------------------------------------- */
-.settings-page { display: grid; gap: var(--sp-8); max-width: calc(var(--sp-8) * 22); }
-.settings-section { display: grid; gap: var(--sp-3); }
+/* The sections' list stays beside them (the smallest window has room for both) and marks the one in view. */
+.settings-page { display: grid; grid-template-columns: calc(var(--sp-8) * 5) minmax(0, 1fr); gap: var(--sp-8); align-items: start; max-width: calc(var(--sp-8) * 29); }
+.settings-sections { display: grid; gap: var(--sp-8); min-width: 0; }
+.settings-nav { position: sticky; top: var(--sp-6); display: grid; gap: var(--sp-1); }
+.settings-nav-item {
+  position: relative; display: flex; align-items: center; min-height: var(--control-md); padding: 0 var(--sp-3);
+  border: 0; border-radius: var(--r-sm); background: none; color: var(--muted); font: inherit; text-align: left; cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out);
+}
+.settings-nav-item:hover { background: var(--hover); color: var(--text); }
+.settings-nav-item:focus-visible { outline: var(--focus-ring); }
+.settings-nav-item[aria-current="true"] { background: var(--accent-soft); color: var(--accent-text); font-weight: var(--fw-strong); }
+.settings-section { display: grid; gap: var(--sp-3); scroll-margin-top: var(--sp-6); }
 .settings-section > header { display: grid; gap: var(--sp-1); }
 .settings-card { display: grid; gap: var(--sp-4); }
 .preset-row { display: flex; flex-wrap: wrap; gap: var(--sp-1); }
@@ -463,7 +494,7 @@
 .segmented [role="radio"] { border-radius: calc(var(--r-sm) - 2px); transition: background-color var(--dur-fast) var(--ease-out), color var(--dur-fast) var(--ease-out); }
 
 .tab::after { border-radius: 2px 2px 0 0; }
-.tab[aria-selected="true"] .count { background: var(--accent-soft); color: var(--accent-text); }
+.tab[aria-selected="true"] .count { color: var(--accent-text); }
 
 .menu {
   padding: var(--sp-1);
@@ -624,6 +655,9 @@
 .menu-item .icon + .menu-text + .menu-check { margin-left: auto; }
 .disclosure > summary { width: max-content; border-radius: var(--r-sm); }
 .disclosure > summary:hover { color: var(--text); }
+.host-more > summary { max-width: 100%; }
+.more-now { min-width: 0; overflow: hidden; color: var(--hint); font-size: var(--fs-xs); text-overflow: ellipsis; white-space: nowrap; }
+.host-more[open] .more-now { display: none; }
 .host-line-signal .spark { flex: none; width: 72px; height: 20px; }
 .host-line-signal .ring { flex: none; }
 .menu[popover] { inset: auto; margin: 0; height: auto; color: var(--text); }
@@ -743,7 +777,7 @@
 
 /* ---- the top bar is the window's title bar ----------------------------------------------- */
 .topbar, .rail-brand { -webkit-app-region: drag; user-select: none; }
-.topbar button, .topbar input, .topbar a, .topbar .global-search, .rail-brand a { -webkit-app-region: no-drag; }
+.topbar button, .topbar input, .topbar a, .topbar .global-search, .topbar .toast, .rail-brand a { -webkit-app-region: no-drag; }
 /* Leave room for the system's window buttons (Windows / Linux draw them over the right end). */
 .topbar { padding-right: calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + var(--sp-3)); }
 :root[data-platform="darwin"] .rail { padding: 44px var(--sp-1) var(--sp-3); }
@@ -782,7 +816,7 @@
 .search-result[aria-selected="true"], .search-result:hover { background: var(--hover); }
 .search-result[aria-selected="true"] .icon { color: var(--accent-text); }
 .search-result-label { min-width: 0; }
-.search-result-verb { flex: none; padding: 0 6px; border-radius: var(--r-sm); background: var(--surface-raised); color: var(--muted); font-size: var(--fs-xs); line-height: 20px; }
+.search-result-verb { flex: none; padding: 0 6px; border-radius: var(--r-xs); background: var(--surface-raised); color: var(--muted); font-size: var(--fs-xs); line-height: 20px; }
 .search-result-hint { flex: 1; min-width: 0; color: var(--muted); font-size: var(--fs-xs); text-align: right; }
 .search-empty { padding: var(--sp-3); color: var(--muted); font-size: var(--fs-sm); }
 
@@ -886,6 +920,12 @@ div.setting { cursor: default; }
 .assistant { grid-template-columns: minmax(0, 1fr); border: 0; background: transparent; overflow: visible; }
 .assistant .stream { padding: var(--sp-2) max(var(--sp-2), calc((100% - 820px) / 2)) var(--sp-5); }
 .assistant .composer { width: min(100%, 820px); margin: 0 auto; }
+/* What is not running text (commands, progress, decisions) takes the column's full width, so its
+   edges are the input's; text keeps its reading width. The scrollbar's width comes off the right
+   margin, or everything would end that much short of the input. */
+.assistant .stream { --bar: 10px; scrollbar-gutter: stable; padding-right: max(0px, max(var(--sp-2), calc((100% - 820px) / 2)) - var(--bar)); }
+.assistant .stream > :is(.cmd-block, .progress-block, .decision) { max-width: none; }
+.assistant .stream > .decision .decision-body > :is(p, ul, ol) { max-width: var(--readable-width); }
 .compose-hint { margin: calc(var(--sp-2) * -1) 0 0; color: var(--muted); font-size: var(--fs-sm); text-align: center; }
 
 .sessions { container: sessions / inline-size; position: relative; display: flex; flex-direction: column; min-height: 0; border-right: var(--border) solid var(--line); background: var(--panel); }
@@ -1028,13 +1068,16 @@ div.setting { cursor: default; }
 }
 
 /* A disagreement from the assistant: what it saw and what it suggests, before the question. */
-.decision[data-kind="concern"] { --decision-tone: var(--warning); border-color: color-mix(in srgb, var(--warning) 60%, var(--line)); }
+/* What waits for the person has the accent's edge, as the input has when it is typed in; the kind is
+   told by the icon and its word, not by coloring the frame. */
+.decision:is([data-kind="concern"], [data-kind="approval"], [data-kind="recovery"]) { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); }
+.decision[data-kind="concern"] { --decision-tone: var(--warning); }
 .concern { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--sp-2) var(--sp-3); margin: 0 0 var(--sp-3); font-size: var(--fs-sm); }
 .concern dt { color: var(--hint); font-size: var(--fs-xs); line-height: var(--lh-body); }
 .concern dd { margin: 0; overflow-wrap: anywhere; }
 
 /* Risk gate */
-.decision[data-kind="approval"] { --decision-tone: var(--warning); border-color: color-mix(in srgb, var(--warning) 60%, var(--line)); }
+.decision[data-kind="approval"] { --decision-tone: var(--warning); }
 .approval-target { display: flex; align-items: center; gap: var(--sp-2); margin: 0 0 var(--sp-2); font-size: var(--fs-sm); }
 .approval-target .icon { color: var(--muted); }
 .scope-list li > .icon { color: var(--muted); }
@@ -1125,7 +1168,7 @@ div.setting { cursor: default; }
 .guide-mark { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%; border: 1px solid var(--line-strong); color: var(--muted); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .guide-mark[data-done="true"] { border-color: transparent; background: var(--accent-soft); color: var(--accent-text); }
 .guide-mark .icon { width: 14px; height: 14px; }
-.guide-steps code, .guide-strip code, .help-list code { font-family: var(--font-mono); font-size: 0.95em; padding: 0 4px; border-radius: var(--r-sm); background: var(--surface-inset); color: var(--accent-text); }
+.guide-steps code, .guide-strip code, .help-list code { font-family: var(--font-mono); font-size: 0.95em; padding: 0 4px; border-radius: var(--r-xs); background: var(--surface-inset); color: var(--accent-text); }
 .guide-strip { display: flex; align-items: flex-start; gap: var(--sp-4); padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4); margin-bottom: var(--sp-4); }
 .guide-progress { flex: none; margin-top: 6px; padding: 2px var(--sp-2); border-radius: var(--r-sm); background: var(--accent-soft); color: var(--accent-text); font-size: var(--fs-xs); font-weight: 600; font-variant-numeric: tabular-nums; }
 .guide-strip-steps { list-style: none; margin: 0; padding: 0; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
@@ -1134,14 +1177,17 @@ div.setting { cursor: default; }
 .link-button { margin-left: var(--sp-2); padding: 0; border: 0; background: none; color: var(--accent-text); font: inherit; cursor: pointer; }
 .link-button:hover { text-decoration: underline; }
 .link-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 2px; }
-.help-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-5) var(--sp-6); }
-.help-title { display: flex; align-items: center; gap: var(--sp-2); margin: 0 0 var(--sp-2); font-size: var(--fs-md); font-weight: 600; }
-.help-title .icon { color: var(--accent-text); }
-.help-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: var(--sp-1); color: var(--muted); line-height: 1.6; }
+.help-keys { columns: 2; column-gap: var(--sp-8); }
+.help-keys > section { break-inside: avoid; margin-bottom: var(--sp-4); }
+.help-title { margin: 0 0 var(--sp-1); color: var(--text-strong); font-size: var(--fs-sm); font-weight: var(--fw-strong); }
+.help-table { margin: 0; }
+.help-table > div { display: flex; align-items: baseline; gap: var(--sp-3); padding: var(--sp-1) 0; border-bottom: var(--border) solid var(--line); }
+.help-table > div:last-child { border-bottom: 0; }
+.help-table dt { flex: none; white-space: nowrap; }
+.help-table dd { flex: 1; min-width: 0; margin: 0; color: var(--muted); text-align: right; }
+.help-list { margin: 0; padding-left: var(--sp-4); display: flex; flex-direction: column; gap: var(--sp-1); color: var(--muted); line-height: var(--lh-body); }
 .help-list li::marker { color: var(--line-strong); }
-.help-list .kbd { margin: 0 1px; }
-.help-foot { margin: var(--sp-5) 0 0; }
-@media (max-width: 1100px) { .help-grid { grid-template-columns: minmax(0, 1fr); } }
+.dialog:has(.help-keys) { width: min(calc(100vw - var(--sp-8) * 2), 860px); }
 .host-list > .host-sections { margin-top: 0; }
 /* ---- type hierarchy (one system for every page) -------------------------------------------
    Three voices: titles (brighter, tighter), body (--text), hints (smaller, greyer). Helper text
@@ -1215,14 +1261,29 @@ body { text-rendering: optimizeLegibility; -webkit-font-smoothing: antialiased; 
 .editor-state { flex: none; color: var(--muted); }
 .editor-state[data-dirty="true"] { color: var(--warning); }
 .editor-format { flex: none; font-variant-numeric: tabular-nums; }
-.editor-text {
-  width: 100%; height: min(62vh, 640px); min-height: calc(var(--sp-8) * 8); resize: vertical; padding: var(--sp-3);
-  border: var(--border) solid var(--line); border-radius: var(--r-md); background: var(--surface-inset); color: var(--text);
-  font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.6; tab-size: 4; white-space: pre; overflow: auto;
+.editor-line { flex: none; font-variant-numeric: tabular-nums; }
+.editor-find { display: flex; align-items: center; gap: var(--sp-1); }
+.editor-find[hidden] { display: none; }
+.editor-find .input-group { width: calc(var(--sp-8) * 9); }
+.editor-count { min-width: calc(var(--sp-8) * 2); padding: 0 var(--sp-2); color: var(--hint); font-size: var(--fs-xs); font-variant-numeric: tabular-nums; }
+.editor-frame {
+  display: flex; height: min(54vh, 640px); min-height: calc(var(--sp-8) * 6); resize: vertical; overflow: hidden;
+  border: var(--border) solid var(--line); border-radius: var(--r-md); background: var(--surface-inset);
   transition: border-color var(--dur-fast) var(--ease-out);
 }
-.editor-text:focus { outline: none; border-color: var(--accent); }
-.editor-text:focus-visible { outline: var(--stroke-bold) solid var(--accent); outline-offset: 1px; }
+.editor-frame:has(.editor-text:focus-visible) { border-color: var(--accent); outline: var(--stroke-bold) solid var(--accent); outline-offset: 1px; }
+/* The numbers, the text and the marked line share one font and line height, or they would drift apart. */
+.editor-lines, .editor-text, .editor-mark { font-family: var(--font-mono); font-size: var(--fs-sm); line-height: 1.6; tab-size: 4; white-space: pre; letter-spacing: 0; }
+.editor-lines {
+  flex: none; min-width: calc(var(--sp-8) * 1.5); padding: var(--sp-3) var(--sp-2) calc(var(--sp-8) * 2) var(--sp-3); overflow: hidden;
+  border-right: var(--border) solid var(--line); color: var(--hint); text-align: right; font-variant-numeric: tabular-nums; user-select: none;
+}
+.editor-area { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+.editor-text { position: relative; display: block; width: 100%; height: 100%; padding: var(--sp-3); border: 0; resize: none; background: transparent; color: var(--text); overflow: auto; }
+.editor-text:focus { outline: none; }
+.editor-mark { position: absolute; top: var(--sp-3); left: var(--sp-3); color: transparent; pointer-events: none; }
+.editor-mark[hidden] { display: none; }
+.editor-mark mark { border-radius: 2px; background: color-mix(in srgb, var(--warning) 45%, transparent); color: transparent; }
 
 /* Security level tag on host cards and rows */
 .host-card-title { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
@@ -1337,7 +1398,7 @@ html:has(> body.pin-page) { background: transparent; }
    person, it turns solid to be read. */
 .pin-card:is(:hover, :focus-within, [data-attention="true"]) { --pin-alpha: 97%; }
 /* Waiting for the person: seen from across the screen, without blinking. */
-.pin-card[data-attention="true"] { border-color: var(--warning); box-shadow: var(--pin-shadow), 0 0 0 2px color-mix(in srgb, var(--warning) 24%, transparent); }
+.pin-card[data-attention="true"] { border-color: var(--accent); box-shadow: var(--pin-shadow), 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent); }
 /* No title bar: the top of the card drags it. One quiet line: the light, the name, what it is doing. */
 .pin-bar {
   display: flex; align-items: center; gap: var(--sp-2); height: var(--sp-8); flex: none;
@@ -1349,7 +1410,7 @@ html:has(> body.pin-page) { background: transparent; }
 .pin-card:not([data-attention="true"]) .pin-bar .status[data-state="connected"] .dot { animation: breathe 2400ms var(--ease-in-out) infinite; }
 .pin-title { min-width: 0; }
 .pin-state { display: block; flex: none; min-width: 0; font-size: var(--fs-xs); color: var(--hint); white-space: nowrap; }
-.pin-card[data-attention="true"] :is(.pin-state, .pin-label) { color: var(--warning); }
+.pin-card[data-attention="true"] .pin-state { color: var(--accent-text); }
 .pin-bar button { -webkit-app-region: no-drag; }
 .pin-body { position: relative; flex: 1; min-height: 0; }
 /* Resize from the corner: three dots, quiet until the card is under the pointer. */
@@ -1395,8 +1456,8 @@ html:has(> body.pin-page) { background: transparent; }
 .pin-window[data-mode="strip"] .pin-state { display: block; margin-left: auto; flex: none; font-size: var(--fs-xs); color: var(--hint); }
 .pin-window[data-mode="strip"] .pin-activity { display: block; margin: 0; font-size: var(--fs-xs); color: var(--muted); }
 .pin-page[data-kind="t"] .pin-activity { font-family: var(--font-mono); }
-.pin-window[data-mode="strip"] .pin-card[data-attention="true"] { --pin-edge: var(--warning); border-color: var(--warning); }
-.pin-window[data-mode="strip"] .pin-card[data-attention="true"] :is(.pin-activity, .pin-state) { color: var(--warning); }
+.pin-window[data-mode="strip"] .pin-card[data-attention="true"] { border-color: var(--accent); }
+.pin-window[data-mode="strip"] .pin-card[data-attention="true"] :is(.pin-activity, .pin-state) { color: var(--accent-text); }
 /* The preview: the card's own content where the window keeps room for it (fixed: out of the strip),
    at the card's size, so a terminal keeps its columns. It rests a moment, then rises in from the
    strip's side; the pointer leaving, it fades out. */
@@ -1442,7 +1503,7 @@ html:has(> body.pin-page) { background: transparent; }
 .pin-tack:hover { background: var(--hover); color: var(--accent-text); }
 .pin-tack:hover .icon, .pin-tack:focus-visible .icon { transform: rotate(0deg); }
 .pin-tack:focus-visible { outline: var(--focus-ring); outline-offset: var(--focus-offset-inset); }
-.pin-card[data-attention="true"] ~ .pin-tack { color: var(--warning); }
+.pin-card[data-attention="true"] ~ .pin-tack { color: var(--accent-text); }
 .pin-body .terminal-pane { padding: var(--sp-2) 0 var(--sp-1) var(--sp-3); }
 /* A pinned conversation: the same stream and box as the page, a size smaller (a card shows more
    when it is a glance away; 12 px stays the smallest text). */
@@ -1461,12 +1522,11 @@ html:has(> body.pin-page) { background: transparent; }
 .pin-conversation .composer:focus-within { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); box-shadow: none; }
 .pin-conversation .decision-footer { flex-wrap: wrap; }
 /* In the card the stream is a glance: the card is the assistant's, so no name before each turn;
-   decisions are a rule in their colour down the side, not a box in the box. */
+   decisions are a quiet raised block. */
 .pin-conversation .turn-head { display: none; }
 .pin-conversation .msg-user { padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); }
 .pin-conversation .decision {
-  border: 0; border-left: 2px solid var(--decision-tone, var(--line-strong)); border-radius: 0;
-  background: color-mix(in srgb, var(--decision-tone, var(--line)) 6%, transparent);
+  border-color: var(--line); border-radius: var(--r-md); background: var(--surface-raised);
 }
 .pin-conversation .decision-header { padding: var(--sp-2) var(--sp-3) 0; border: 0; flex-wrap: wrap; row-gap: 0; }
 .pin-conversation .decision-body { gap: var(--sp-2); padding: var(--sp-2) var(--sp-3); }
@@ -1502,3 +1562,15 @@ html:has(> body.pin-page) { background: transparent; }
 .model-suggest .menu-item { cursor: pointer; }
 .model-suggest .menu-item[aria-selected="true"] { background: var(--hover); box-shadow: inset 0 0 0 var(--stroke-bold) var(--accent); }
 .model-suggest .menu-label { padding: var(--sp-1) var(--sp-2); }
+
+/* Windows' high contrast themes take away backgrounds and shadows: what those say is said by lines.
+   Live data and the terminal keep their colors, they carry the meaning. */
+@media (forced-colors: active) {
+  :focus-visible { outline: 2px solid Highlight !important; outline-offset: 2px !important; }
+  :is([aria-checked="true"], [aria-selected="true"], [aria-pressed="true"], [aria-current]:not([aria-current="false"])) { outline: 1px solid Highlight; outline-offset: -1px; }
+  .dot, .status, .spark, .ring, .switch, .xterm, .palette-swatch, .editor-mark, .session-dot { forced-color-adjust: none; }
+  .btn:disabled { color: GrayText; }
+}
+
+/* The curve of the corners, as in base.css. */
+.composer, .host-card, .pin-card { corner-shape: var(--corner); }

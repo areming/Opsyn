@@ -23,7 +23,8 @@ const { migrate } = require('./migrate.cjs');
 const { identityKey, probeInventory } = require('./host-os.cjs');
 const atomicFile = require('./atomic-file.cjs');
 const { readJson, writeJson } = require('./json-file.cjs');
-const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir } = require('./app-icon.cjs');
+const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir, withDot } = require('./app-icon.cjs');
+const { OwnActivity } = require('./own-activity.cjs');
 const { macMenu } = require('./app-menu.cjs');
 const { isPinName, pinKind, validSaved, pinWindowOptions, inside, dockEdge, stripBounds, dockedWindow, cardBounds, PIN_MIN, PIN_STRIP, PIN_PAD } = require('./pin.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
@@ -95,7 +96,7 @@ function applyLook(look) {
     window?.setIcon?.(windowIcon);
     showTaskbarIcon(look);
   }
-  if (!trayTimer) tray?.setImage(trayImage(look));   // while animating, the next frame takes the new look
+  if (!trayTimer) tray?.setImage(stillTray(look));   // while animating, the next frame takes the new look
   else if (trayTimer === 'still') tray?.setImage(trayFrameImage(look, 4));
 }
 const PREFERENCE_DEFAULTS = { language: 'system', theme: 'dark', terminalFontSize: 14, terminalFont: 'jetbrains', terminalHighlights: true, hostView: 'grid' };
@@ -124,6 +125,7 @@ function savePreferences(input) {
   if (typeof input.terminalHighlights === 'boolean') next.terminalHighlights = input.terminalHighlights;
   if (typeof input.closeToTray === 'boolean') next.closeToTray = input.closeToTray;
   if (typeof input.filesLocal === 'boolean') next.filesLocal = input.filesLocal;
+  if (['name', 'size', 'modified'].includes(input.filesSort?.by)) next.filesSort = { by: input.filesSort.by, down: input.filesSort.down === true };
   // The assistant's conversation list: hidden, its width, the hosts folded away in it.
   if (typeof input.sessionsHidden === 'boolean') next.sessionsHidden = input.sessionsHidden;
   if (Number.isInteger(input.sessionsWidth) && input.sessionsWidth >= 220 && input.sessionsWidth <= 420) next.sessionsWidth = input.sessionsWidth;
@@ -673,6 +675,8 @@ function installHandlers() {
   handle('mkdirRemote', (id, directory) => session(id).mkdirp(directory));
   handle('createRemote', (id, target) => session(id).createFile(target));
   handle('renameRemote', (id, from, to) => session(id).rename(from, to));
+  handle('setRemoteMode', (id, target, mode) => session(id).setMode(target, mode));
+  handle('viewing', page => { viewing = String(page); activityChanged(); });   // which page the window shows
   handle('removeRemote', async (id, target, isDirectory) => {
     const ssh = session(id);
     if (!isDirectory) return ssh.removeFile(target);
@@ -852,6 +856,7 @@ function createWindow() {
   window.webContents.on('did-create-window', (child, { frameName }) => { if (isPinName(frameName)) keepPinned(child, frameName); });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.once('ready-to-show', () => window.show());
+  for (const event of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore']) window.on(event, activityChanged);
   // Closing the window keeps Opsyn (and its terminals) running in the tray, like most desktop
   // tools; the tray menu quits. The first time, say where it went.
   window.on('close', event => {
@@ -1019,9 +1024,31 @@ function trayMenu() {
     { label: terminals ? tr('退出（关闭 {0} 个终端）', terminals) : tr('退出 Opsyn'), click: () => { quitting = true; app.quit(); } },
   ]);
 }
-// ---- delegated work shows outside the window ---------------------------------------------
+// ---- work shows outside the window -------------------------------------------------------
 // While another agent's task runs, the tray star twinkles and the taskbar button shows Windows'
 // "busy" bar; the tooltip says who asked for what. Waiting for that agent to decide is quiet.
+// The person's own conversations do the same while the window is not in front; one that stops then
+// (own-activity.cjs) puts a dot on the tray icon and makes the taskbar button ask for attention once.
+// No system notifications. Looking at the conversation ends it.
+let own = null, viewing = 'hosts', trayDot = false;
+const inFront = () => !!window && !window.isDestroyed() && window.isVisible() && window.isFocused();
+const seen = task => inFront() && (viewing === 'assistant' || (viewing === 'terminal' && task.origin === 'terminal'));
+// The tray icon with a dot in its corner, drawn on the picture itself (one per look).
+const dotted = new Map();
+function trayDotImage(look) {
+  const file = iconFile(look);
+  if (!dotted.has(file)) {
+    const base = trayImage(look), image = nativeImage.createEmpty();
+    for (const scaleFactor of [1, 1.25, 1.5, 2]) {
+      const side = process.platform === 'win32' ? 16 : 22, size = Math.round(side * scaleFactor);
+      const bitmap = base.resize({ width: size, height: size, quality: 'best' }).toBitmap();
+      if (bitmap.length === size * size * 4) image.addRepresentation({ scaleFactor, width: size, height: size, buffer: withDot(bitmap, size) });
+    }
+    dotted.set(file, image.isEmpty() ? base : image);
+  }
+  return dotted.get(file);
+}
+const stillTray = look => (trayDot ? trayDotImage(look) : trayImage(look));
 let activityKey = '', activityTimer = null, trayTimer = null, trayFrame = 0;
 const trayFrames = new Map();
 function trayFrameImage(look, n) {
@@ -1029,7 +1056,10 @@ function trayFrameImage(look, n) {
   if (!trayFrames.has(file)) trayFrames.set(file, fitTray(nativeImage.createFromPath(file)));
   return trayFrames.get(file);
 }
-function activityTip(list) {
+const ownState = status => ({ awaiting_approval: tr('等你确认'), awaiting_input: tr('等你回答'), plan_ready: tr('方案待确认'), needs_input: tr('需要补充'), awaiting_reply: tr('已回复'), completed: tr('已完成'), failed: tr('失败') })[status] || tr('已停下');
+function activityTip(list, news = []) {
+  const first = news.find(n => n.needs) || news[0];
+  if (first) return (tr('Opsyn · {0}：{1}（{2}）', first.label, first.title, first.hosts.join(tr('、'))) + (news.length > 1 ? tr('，另有 {0} 个对话', news.length - 1) : '')).slice(0, 120);
   if (!list.length) return 'Opsyn';
   const working = list.filter(a => !a.waiting);
   if (list.length === 1) {
@@ -1040,33 +1070,42 @@ function activityTip(list) {
   return tr('Opsyn · {0} 个智能体发起的对话（{1}）{2}', list.length, by, working.length ? tr('，{0} 个进行中', working.length) : tr('，都在等决定')).slice(0, 120);
 }
 function activityChanged() {
+  own?.mark();
   if (activityTimer || quitting) return;
   activityTimer = setTimeout(() => { activityTimer = null; showActivity(); }, 200);
 }
 // The taskbar button's busy bar. Not on macOS: the Dock has no such state and would show a full bar.
 function showBusy() {
   if (process.platform === 'darwin') return;
-  const working = !!delegation?.activity().some(a => !a.waiting);
+  const working = busyOutside;
   if (window && !window.isDestroyed()) window.setProgressBar(working ? 2 : -1, { mode: working ? 'indeterminate' : 'none' });
 }
+let busyOutside = false;
 function showActivity() {
   if (!delegation || quitting) return;
-  const list = delegation.activity();
-  const key = JSON.stringify(list);
+  const list = delegation.activity(), mine = own.update(seen), front = inFront();
+  const news = mine.news.map(n => ({ ...n, label: ownState(n.status) }));
+  if (mine.fresh.length && !front) {
+    if (process.platform === 'darwin') app.dock?.bounce('informational'); else if (window && !window.isDestroyed() && window.isVisible()) window.flashFrame(true);
+  }
+  const key = JSON.stringify([list, news, front, front ? [] : mine.working]);
   if (key === activityKey) return;
   activityKey = key;
-  send({ type: 'delegate-activity', activity: list });
-  const working = list.some(a => !a.waiting);
-  tray?.setToolTip(activityTip(list));
+  if (front && window) window.flashFrame(false);
+  send({ type: 'delegate-activity', activity: list, own: news });
+  const working = busyOutside = list.some(a => !a.waiting) || (!front && mine.working.length > 0);
+  tray?.setToolTip(!front && !list.length && !news.length && mine.working.length ? tr('Opsyn · 进行中：{0}（{1}）', mine.working[0].title, mine.working[0].hosts.join(tr('、'))).slice(0, 120) : activityTip(list, front ? [] : news));
   showBusy();
   if (!tray) return;
+  const dot = !front && news.length > 0;
+  if (dot !== trayDot) { trayDot = dot; if (!trayTimer) tray.setImage(stillTray(preferences)); }
   if (working && !trayTimer) {
     if (systemPreferences.getAnimationSettings?.().prefersReducedMotion) { tray.setImage(trayFrameImage(preferences, 4)); trayTimer = 'still'; return; }
     trayTimer = setInterval(() => { trayFrame = (trayFrame + 1) % 8; tray?.setImage(trayFrameImage(preferences, trayFrame)); }, 140);
   } else if (!working && trayTimer) {
     if (trayTimer !== 'still') clearInterval(trayTimer);
     trayTimer = null;
-    tray.setImage(trayImage(preferences));
+    tray.setImage(stillTray(preferences));
   }
 }
 
@@ -1096,6 +1135,7 @@ app.whenReady().then(() => {
     verify: verifier({ quiet: true }),
     notify: message => { send(message); delegation?.changed(); activityChanged(); },
   });
+  own = new OwnActivity(agent, ids => ids.map(id => { try { return store.get(id).name; } catch { return ''; } }).filter(Boolean));
   // Other agents hand work to Opsyn over MCP (src/delegate.cjs); off until the person turns it on.
   delegation = new Delegation({
     dataPath, agent, vault: safeStorage,

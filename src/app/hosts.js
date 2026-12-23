@@ -274,15 +274,15 @@ export function createHostsPage(element, app) {
             <button class="btn" type="button" data-pick-key>${tr('选择…')}</button>
           </div>
         </div>
-        <div class="field">
-          <span class="field-label" id="h-level-label">${tr('安全级别')}</span>
-          <div class="segmented" role="radiogroup" aria-labelledby="h-level-label" id="h-level">
-            ${[['standard', tr('标准'), tr('只有删除、停服务、改防火墙等危险操作需要你确认')], ['careful', tr('谨慎'), tr('再加上设置 → 安全级别里为“谨慎”勾选的操作')], ['strict', tr('严格'), tr('再加上设置 → 安全级别里为“严格”勾选的操作')]].map(([key, label, tip]) => html`<button type="button" role="radio" data-level="${key}" data-tip="${tip}" aria-checked="${(v.securityLevel || 'standard') === key}">${label}</button>`)}
+        <details class="disclosure host-more">
+          <summary>${tr('更多')}<span class="more-now" data-more></span></summary>
+          <div class="field">
+            <span class="field-label" id="h-level-label">${tr('安全级别')}</span>
+            <div class="segmented" role="radiogroup" aria-labelledby="h-level-label" id="h-level">
+              ${[['standard', tr('标准'), tr('只有删除、停服务、改防火墙等危险操作需要你确认')], ['careful', tr('谨慎'), tr('再加上设置 → 安全级别里为“谨慎”勾选的操作')], ['strict', tr('严格'), tr('再加上设置 → 安全级别里为“严格”勾选的操作')]].map(([key, label, tip]) => html`<button type="button" role="radio" data-level="${key}" data-tip="${tip}" aria-checked="${(v.securityLevel || 'standard') === key}">${label}</button>`)}
+            </div>
+            <input type="hidden" name="securityLevel" value="${v.securityLevel || 'standard'}">
           </div>
-          <input type="hidden" name="securityLevel" value="${v.securityLevel || 'standard'}">
-        </div>
-        <details class="disclosure" ${v.group || v.jumpHostId ? raw('open') : ''}>
-          <summary>${tr('分组与跳板机')}</summary>
           <div class="field">
             <span class="field-label" id="h-group-label">${tr('分组')}</span>
             <div class="chips" role="radiogroup" aria-labelledby="h-group-label" id="h-group">
@@ -302,6 +302,11 @@ export function createHostsPage(element, app) {
         </details>`,
       actions: [{ label: tr('取消'), value: 'cancel' }, { label: host ? tr('保存') : tr('添加主机'), value: 'ok', tone: 'primary' }],
       onOpen(dialogElement) {
+        // Folded away, "更多" still says what is set in it.
+        const more = $('.host-more', dialogElement), set = name => $(`input[name="${name}"]`, dialogElement)?.value || '';
+        const showMore = () => { const jump = hosts.find(h => h.id === set('jumpHostId')); $('[data-more]', more).textContent = [tr('安全级别：{0}', $('#h-level [aria-checked="true"]', more).textContent), set('group') ? tr('分组：{0}', set('group')) : tr('不分组'), jump ? tr('经 {0}', jump.name) : ''].filter(Boolean).join(' · '); };
+        showMore();
+        more.addEventListener('toggle', () => { if (!more.open) showMore(); else more.scrollIntoView({ block: 'nearest' }); });
         const authInput = $('input[name="auth"]', dialogElement);
         selectable($('#h-auth', dialogElement), '[role="radio"]', 'aria-checked', button => {
           authInput.value = button.dataset.auth;

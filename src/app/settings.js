@@ -42,6 +42,12 @@ function languageSetting(preferences, language = {}) {
             </div>`;
 }
 
+// The page's sections, in order: its list on the left, and Ctrl K.
+export const settingsSections = () => [
+  ['look', tr('外观')], ['model', tr('模型')], ['delegate', 'MCP'], ['levels', tr('安全级别')], ['known', tr('已知主机')],
+  ['safety', tr('安全说明')], ['move', tr('迁移到其他电脑')], ['about', tr('关于')],
+];
+
 export function createSettingsPage(element, app) {
   const hostOf = url => { try { return new URL(url).host; } catch { return url; } };
   const { store } = app;
@@ -50,6 +56,31 @@ export function createSettingsPage(element, app) {
   let delegate = null;     // delegation endpoint (src/delegate.cjs info())
   let testing = '';        // id of the channel being tested
   let editing = null;      // null · 'new' · channel id
+  let current = 'look';    // the section in view
+
+  // Sections: jump to one, and mark the one being read. At the end of the page the last ones are too
+  // short to reach the top, so a jump marks its own until the person scrolls.
+  const scroller = () => element.closest('.content');
+  let jumped = false;
+  function markSection(id) {
+    if (id === current) return;
+    current = id;
+    for (const item of element.querySelectorAll('[data-settings]')) item.setAttribute('aria-current', String(item.dataset.settings === id));
+  }
+  function goTo(id) {
+    const section = $('#settings-' + id, element);
+    if (!section) return;
+    jumped = true;
+    section.scrollIntoView({ block: 'start' });
+    markSection(id);
+  }
+  function follow() {
+    if (element.hidden || jumped) return;
+    const top = scroller().getBoundingClientRect().top, sections = [...element.querySelectorAll('.settings-section')];
+    const atEnd = scroller().scrollTop > 0 && scroller().scrollTop + scroller().clientHeight >= scroller().scrollHeight - 2;
+    const seen = atEnd ? sections.at(-1) : sections.filter(s => s.getBoundingClientRect().top - top <= 120).at(-1) || sections[0];
+    if (seen) markSection(seen.id.replace('settings-', ''));
+  }
 
   async function load() {
     try {
@@ -63,7 +94,7 @@ export function createSettingsPage(element, app) {
     if (!delegate) return '';
     const d = delegate;
     return html`
-      <section class="settings-section" aria-labelledby="s-delegate">
+      <section class="settings-section" id="settings-delegate" aria-labelledby="s-delegate">
         <header><h2 class="title-lg" id="s-delegate" translate="no">MCP</h2><p class="text-muted">${tr('接入 Claude Code、Codex、Cursor 等智能体，Opsyn 就是它们的运维协作者：风险操作由它们批准，密码和第一次连接留给你')}</p></header>
         <div class="card settings-card">
           <div class="setting">
@@ -232,7 +263,11 @@ export function createSettingsPage(element, app) {
       : '';
     render(element, html`
       <div class="page settings-page">
-        <section class="settings-section" aria-labelledby="s-look">
+        <nav class="settings-nav" aria-label="${tr('设置分区')}">
+          ${settingsSections().filter(([id]) => id !== 'delegate' || delegate).map(([id, label]) => html`<button class="settings-nav-item" type="button" data-settings="${id}" aria-current="${String(id === current)}">${label}</button>`)}
+        </nav>
+        <div class="settings-sections">
+        <section class="settings-section" id="settings-look" aria-labelledby="s-look">
           <header><h2 class="title-lg" id="s-look">${tr('外观')}</h2></header>
           <div class="card settings-card">
             <div class="setting">
@@ -267,7 +302,7 @@ export function createSettingsPage(element, app) {
               </div>
             </div>
             <div class="setting">
-              <label class="setting-text" for="s-highlights"><span>${tr('终端高亮')}</span><span class="text-xs text-muted">${tr('标出提示符、IP 和网址、错误和警告，服务器自带的颜色不变')}</span></label>
+              <label class="setting-text" for="s-highlights"><span>${tr('终端高亮')}</span><span class="text-xs text-muted">${tr('给命令、路径、错误和警告等上色，服务器自带的颜色不变')}</span></label>
               <input class="switch" type="checkbox" role="switch" id="s-highlights" ${preferences.terminalHighlights !== false ? raw('checked') : ''}>
             </div>
             ${document.documentElement.dataset.platform !== 'darwin' ? html`
@@ -286,7 +321,7 @@ export function createSettingsPage(element, app) {
 
         ${delegateSection()}
         ${levelsSection()}
-        <section class="settings-section" aria-labelledby="s-known">
+        <section class="settings-section" id="settings-known" aria-labelledby="s-known">
           <header><h2 class="title-lg" id="s-known">${tr('已知主机')}</h2><p class="text-muted">${tr('服务器重装或换了密钥，删掉旧记录再连接即可')}</p></header>
           ${known.length ? html`
             <ul class="list">${known.map(k => html`
@@ -298,7 +333,7 @@ export function createSettingsPage(element, app) {
           : html`<p class="text-muted">${tr('还没有记录。')}</p>`}
         </section>
 
-        <section class="settings-section" aria-labelledby="s-safety">
+        <section class="settings-section" id="settings-safety" aria-labelledby="s-safety">
           <header><h2 class="title-lg" id="s-safety">${tr('安全说明')}</h2></header>
           <div class="card settings-card">
             <div class="setting">
@@ -322,7 +357,7 @@ export function createSettingsPage(element, app) {
           </div>
         </section>
 
-        <section class="settings-section" aria-labelledby="s-move">
+        <section class="settings-section" id="settings-move" aria-labelledby="s-move">
           <header><h2 class="title-lg" id="s-move">${tr('迁移到其他电脑')}</h2><p class="text-muted">${tr('选好要带的内容导出成文件，在另一台电脑的 Opsyn 里导入')}</p></header>
           <div class="btn-group">
             <button class="btn" type="button" data-action="export-config">${ico('download', 'sm')}${tr('导出配置…')}</button>
@@ -330,7 +365,7 @@ export function createSettingsPage(element, app) {
           </div>
         </section>
 
-        <section class="settings-section" aria-labelledby="s-about">
+        <section class="settings-section" id="settings-about" aria-labelledby="s-about">
           <header><h2 class="title-lg" id="s-about">${tr('关于')}</h2></header>
           <div class="card settings-card settings-about">
             <div class="setting">
@@ -347,6 +382,7 @@ export function createSettingsPage(element, app) {
             <p class="text-muted text-xs">${tr('本地优先：主机、密码和任务记录只保存在这台电脑上。')}<button class="link-button" type="button" data-action="help">${tr('使用说明')}</button></p>
           </div>
         </section>
+        </div>
       </div>`);
     const effort = $('#m-effort', element);
     if (effort) selectable(effort, '[role="radio"]', 'aria-checked', chip => { $('input[name="effort"]', element).value = chip.dataset.effort; });
@@ -561,6 +597,9 @@ export function createSettingsPage(element, app) {
     try { await pending; } catch (error) { fail(error); }
     draw();
   });
+  on(element, 'click', '[data-settings]', (_e, item) => goTo(item.dataset.settings));
+  scroller().addEventListener('scroll', follow, { passive: true });
+  for (const type of ['wheel', 'pointerdown', 'keydown']) scroller().addEventListener(type, event => { if (!event.target.closest?.('[data-settings]')) jumped = false; }, { passive: true });
   on(element, 'click', '[data-action="help"]', () => openHelp());
   on(element, 'click', '[data-action="delegate-copy"]', (_e, button) => api.writeClipboard(delegate.link).then(() => copied(button)).catch(fail));
   on(element, 'click', '[data-action="delegate-install"]', (_e, button) => menu(button, [
@@ -592,7 +631,11 @@ export function createSettingsPage(element, app) {
 
   return {
     show(params) {
-      load().then(() => { if (params?.section === 'model') $('#m-base', element)?.focus(); });
+      load().then(() => {
+        jumped = false;
+        if (params?.section) goTo(params.section); else follow();
+        if (params?.section === 'model') $('#m-base', element)?.focus({ preventScroll: true });
+      });
     },
   };
 }

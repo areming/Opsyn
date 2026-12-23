@@ -6,6 +6,8 @@ import { tr } from './i18n.mjs';
 import { api, html, raw, ico, render, $, $$, on, dialog, confirm, toast, fail, menu, contextMenu, message, bytes, when, uid, sectionItems, hostLauncher, authFailed } from './ui.js';
 import { keyLabel, mod } from './keys.mjs';
 import { groupHosts } from './host-order.mjs';
+import { findAll, lineAt, lineStart, matchFrom } from './text-find.mjs';
+import { letters, nextSort, octal, sortFiles, sortOf } from './file-view.mjs';
 
 
 export function createFilesPage(element, app) {
@@ -35,16 +37,44 @@ export function createFilesPage(element, app) {
             ${[...transfers.entries()].map(([id, t]) => transferRow(id, t))}
           </section>` : ''}
       </div>`);
+    fitPaths();
   }
 
+  // A path too long for its bar gives up whole folders from the left, behind an "…" that lists them.
+  function fitPaths() {
+    for (const bar of $$('.files-path', element)) {
+      const more = $('.path-more', bar), items = [...bar.children].filter(li => li !== more), last = items.at(-1);
+      const root = more && more.previousElementSibling;   // "/" on the server stays
+      for (const li of items) li.hidden = false;
+      if (!more || !last) continue;
+      more.hidden = true;
+      for (const li of items.filter(li => li !== root && li !== last)) {
+        if (last.scrollWidth <= last.clientWidth + 1 && bar.scrollWidth <= bar.clientWidth + 1) break;
+        li.hidden = true;
+        more.hidden = false;
+      }
+    }
+  }
+  new ResizeObserver(() => { if (!element.hidden) fitPaths(); }).observe(element);
+
+  const sort = () => sortOf(store.get().preferences.filesSort);   // one order for both panes
+  // The column names above a list order it.
+  function columns(modes = false) {
+    const now = sort();
+    const column = (by, label, extra = '') => html`<button class="files-column ${extra}" type="button" data-sort="${by}" aria-pressed="${String(now.by === by)}" data-tip="${now.by !== by ? tr('按{0}排序', label) : now.down ? tr('改为升序') : tr('改为降序')}">${label}${now.by === by ? ico(now.down ? 'chevron-down' : 'chevron-up', 'sm') : ''}${now.by === by ? html`<span class="visually-hidden">${now.down ? tr('降序') : tr('升序')}</span>` : ''}</button>`;
+    return html`<div class="files-columns" role="group" aria-label="${tr('排序')}">${column('name', tr('名称'), 'files-column-name')}${modes ? html`<span class="files-column files-column-mode">${tr('权限')}</span>` : ''}${column('size', tr('大小'), 'row-aside')}${column('modified', tr('修改时间'), 'row-aside row-when')}</div>`;
+  }
+  const more = html`<li class="path-more" hidden><button class="link-button" type="button" data-path-more aria-label="${tr('显示前面的文件夹')}" data-tip="${tr('显示前面的文件夹')}" aria-haspopup="menu">…</button></li>`;
+
   function localPane() {
-    const { path = '', parent = null, crumbs = [], files = [], error } = local || {};
+    const { path = '', parent = null, crumbs = [], error } = local || {}, files = sortFiles(local?.files || [], sort());
     const loading = !local;
     return html`
       <section class="files-pane" data-side="local" aria-label="${tr('本机文件')}">
         <div class="toolbar files-toolbar">
           <a class="pane-label" href="#" data-local-go="" data-tip="${navigator.platform.startsWith('Win') ? tr('所有磁盘') : tr('根目录')}">${ico('laptop', 'sm')}${tr('本机')}</a>
           <ol class="breadcrumb files-path" aria-label="${tr('本机当前文件夹')}">
+            ${more}
             ${crumbs.map((c, i) => i === crumbs.length - 1
               ? html`<li aria-current="page" translate="no">${c.name}</li>`
               : html`<li><a href="#" data-local-go="${c.path}" translate="no">${c.name}</a></li>`)}
@@ -58,6 +88,7 @@ export function createFilesPage(element, app) {
           ${loading ? html`<div class="files-state"><span class="spinner"></span>${tr('正在打开…')}</div>`
             : error ? html`<div class="files-state"><p class="field-error">${ico('status-error', 'sm')}${error}</p><button class="btn" type="button" data-local-go="${path}">${tr('返回 {0}', path || tr('磁盘列表'))}</button></div>`
             : html`
+              ${files.length && path ? columns() : ''}
               <ul class="list files-list" aria-label="${tr('{0} 中的文件', path || tr('本机'))}">
                 ${parent !== null ? html`<li class="row" data-path="${parent}" data-dir="1"><button class="row-button" type="button" data-local-open>${ico('folder', 'sm')}<span class="row-main"><span class="row-title">..</span></span></button></li>` : ''}
                 ${files.map(f => html`
@@ -85,7 +116,7 @@ export function createFilesPage(element, app) {
   }
 
   function remotePane(split) {
-    const { path = '', files = [], status, error } = current;
+    const { path = '', status, error } = current, files = sortFiles(current.files || [], sort());
     const segments = path.split('/').filter(Boolean);
     return html`
       <section class="files-pane" data-side="remote" aria-label="${tr('服务器文件')}">
@@ -95,15 +126,18 @@ export function createFilesPage(element, app) {
           <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="disconnect" aria-label="${tr('断开 {0} 的文件连接', app.hostLabel(current.hostId))}" data-tip="${tr('断开连接')}">${ico('power', 'sm')}</button>
           <ol class="breadcrumb files-path" aria-label="${tr('当前目录')}">
             <li><a href="#" data-go="/">/</a></li>
+            ${more}
             ${segments.map((segment, i) => i === segments.length - 1
               ? html`<li aria-current="page">${segment}</li>`
               : html`<li><a href="#" data-go="${'/' + segments.slice(0, i + 1).join('/')}">${segment}</a></li>`)}
           </ol>
-          ${current.busy ? html`<span class="files-busy" role="status"><span class="spinner"></span>${current.busy}</span>` : ''}
+          <span class="files-busy" role="status" ${current.busy ? '' : raw('hidden')}><span class="spinner"></span>${current.busy || ''}</span>
           <span class="toolbar-spacer"></span>
           <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="goto" aria-label="${tr('前往路径')}" data-tip="${tr('前往路径')}">${ico('arrow-right', 'sm')}</button>
-          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="new" aria-label="${tr('新建文件或文件夹')}" data-tip="${tr('新建')}" aria-haspopup="menu">${ico('plus', 'sm')}</button>
           <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="refresh" aria-label="${tr('刷新')}" data-tip="${tr('刷新')}">${ico('refresh', 'sm')}</button>
+          <span class="toolbar-line" aria-hidden="true"></span>
+          <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="new" aria-label="${tr('新建文件或文件夹')}" data-tip="${tr('新建')}" aria-haspopup="menu">${ico('plus', 'sm')}</button>
+          <span class="toolbar-line" aria-hidden="true"></span>
           <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="upload-folder" aria-label="${tr('上传文件夹')}" data-tip="${tr('上传文件夹')}">${ico('folder-upload', 'sm')}</button>
           <button class="btn btn-sm btn-primary" type="button" data-action="upload" aria-label="${tr('上传文件')}" data-tip="${tr('上传文件')}">${ico('upload', 'sm')}<span class="btn-text">${tr('上传')}</span></button>
         </div>
@@ -112,6 +146,7 @@ export function createFilesPage(element, app) {
             : status === 'failed' ? html`<div class="files-state"><p class="field-error">${ico('status-error', 'sm')}${error}</p><button class="btn" type="button" data-action="reconnect">${tr('重新连接')}</button></div>`
             : status === 'closed' ? html`<div class="files-state"><p class="text-muted">${tr('连接已断开。')}</p><button class="btn" type="button" data-action="reconnect">${tr('重新连接')}</button></div>`
             : html`
+              ${files.length ? columns(files.some(f => f.mode !== undefined)) : ''}
               <ul class="list files-list" aria-label="${tr('{0} 中的文件', path)}">
                 ${path !== '/' ? html`<li class="row" data-path="${parent(path)}" data-dir="1"><button class="row-button" type="button" data-open>${ico('folder', 'sm')}<span class="row-main"><span class="row-title">..</span></span></button></li>` : ''}
                 ${files.map(f => html`
@@ -119,6 +154,7 @@ export function createFilesPage(element, app) {
                     <button class="row-button" type="button" data-open data-tip="${f.directory ? tr('打开') : tr('编辑')} ${f.name}${tr('（拖到文件夹上可移动）')}" draggable="true">
                       <span class="${f.directory ? '' : 'text-muted'}">${ico(f.directory ? 'folder' : f.symlink ? 'link' : 'file', 'sm')}</span>
                       <span class="row-main"><span class="row-title" translate="no">${f.name}</span></span>
+                      ${f.mode === undefined ? '' : html`<span class="row-mode num" data-tip="${letters(f.mode)}">${octal(f.mode)}</span>`}
                       <span class="row-aside num">${f.directory ? '' : bytes(f.size)}</span>
                       <span class="row-aside row-when">${when(f.modified)}</span>
                     </button>
@@ -196,10 +232,25 @@ export function createFilesPage(element, app) {
           <div class="editor-meta">
             <span class="mono truncate" translate="no" data-tip="${where}">${where}</span>
             <span class="editor-state" role="status"></span>
+            <button class="link-button editor-line" type="button" data-editor="goto" data-tip="${tr('跳到行')} (${keyLabel('Ctrl G')})"></button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-editor="find" aria-label="${tr('查找')}" data-tip="${tr('查找')} (${keyLabel('Ctrl F')})">${ico('search', 'sm')}</button>
             <span class="editor-format">UTF-8${opened.bom ? ' BOM' : ''} · ${opened.eol === '\r\n' ? 'CRLF' : 'LF'}</span>
           </div>
+          <div class="editor-find" hidden>
+            <div class="input-group">${ico('search', 'sm')}<input class="input" id="editor-query" type="text" placeholder="${tr('在文件中查找…')}" aria-label="${tr('在文件中查找')}" autocomplete="off" spellcheck="false"></div>
+            <span class="editor-count" role="status"></span>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-editor="prev" aria-label="${tr('上一个')}" data-tip="${tr('上一个 (Shift+Enter)')}">${ico('chevron-up', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-editor="next" aria-label="${tr('下一个')}" data-tip="${tr('下一个 (Enter)')}">${ico('chevron-down', 'sm')}</button>
+            <button class="btn btn-icon btn-sm btn-ghost" type="button" data-editor="close" aria-label="${tr('关闭查找')}" data-tip="${tr('关闭查找 (Esc)')}">${ico('close', 'sm')}</button>
+          </div>
           <label class="visually-hidden" for="editor-text">${tr('{0} 的内容', file.name)}</label>
-          <textarea class="editor-text" id="editor-text" spellcheck="false" autocomplete="off" wrap="off" autocapitalize="off"></textarea>
+          <div class="editor-frame">
+            <div class="editor-lines" aria-hidden="true"></div>
+            <div class="editor-area">
+              <div class="editor-mark" aria-hidden="true" hidden><span></span><mark></mark></div>
+              <textarea class="editor-text" id="editor-text" spellcheck="false" autocomplete="off" wrap="off" autocapitalize="off"></textarea>
+            </div>
+          </div>
           <p class="field-help">${keyLabel(tr('Ctrl+S 保存并继续编辑'))}</p>
         </div>`,
       actions: [{ label: tr('关闭'), value: 'cancel' }, { label: tr('保存并关闭'), value: 'save', tone: 'primary' }],
@@ -208,6 +259,7 @@ export function createFilesPage(element, app) {
         area.value = opened.text;   // set as a value: an HTML textarea would drop a leading newline
         area.focus();
         area.setSelectionRange(0, 0);
+        const tools = editorTools(element, area);
         const dirty = () => area.value !== saved;
         const show = text => { state.textContent = text ?? (dirty() ? tr('未保存') : ''); state.dataset.dirty = String(dirty()); };
         area.addEventListener('input', () => show());
@@ -237,6 +289,7 @@ export function createFilesPage(element, app) {
         area.addEventListener('keydown', event => {
           if (mod(event) && event.key.toLowerCase() === 's') { event.preventDefault(); save(); }
         });
+        element.addEventListener('keydown', event => tools.key(event));
         // 保存并关闭: stay open when the save fails. 关闭 / Esc with changes: ask first.
         form.addEventListener('submit', async event => {
           const value = event.submitter?.value;
@@ -248,6 +301,86 @@ export function createFilesPage(element, app) {
       },
     });
     api.closeText(opened.editId).catch(() => {});
+  }
+
+  // Line numbers beside the text, finding in it, and going to a line. The text stays a plain text
+  // field (undo, input methods, screen readers as everywhere); a match is shown by a marked copy of
+  // its line lying exactly under it.
+  function editorTools(element, area) {
+    const lines = $('.editor-lines', element), mark = $('.editor-mark', element), bar = $('.editor-find', element), query = $('#editor-query', element), count = $('.editor-count', element), where = $('.editor-line', element);
+    const lineHeight = () => parseFloat(getComputedStyle(area).lineHeight);
+    let total = 0, shown = null;   // shown: { line } of the match marked
+    const place = () => {
+      lines.scrollTop = area.scrollTop;
+      if (shown) mark.style.transform = `translate(${-area.scrollLeft}px, ${(shown.line - 1) * lineHeight() - area.scrollTop}px)`;
+    };
+    const caret = () => { where.textContent = tr('第 {0} 行，共 {1} 行', lineAt(area.value, area.selectionStart), total); };
+    function number() {
+      const now = area.value.split('\n').length;
+      if (now !== total) { total = now; lines.textContent = Array.from({ length: total }, (_, i) => i + 1).join('\n'); }
+      place(); caret();
+    }
+    const unmark = () => { shown = null; mark.hidden = true; };
+    // Selects a stretch and brings it into view; marked too, as the selection only shows while the text has the focus.
+    function reveal(from, to, marked) {
+      const text = area.value, line = lineAt(text, from), height = lineHeight(), start = lineStart(text, line);
+      area.setSelectionRange(from, to);
+      unmark();
+      const top = (line - 1) * height;
+      if (top < area.scrollTop + height || top > area.scrollTop + area.clientHeight - 3 * height) area.scrollTop = top - area.clientHeight / 2;
+      if (marked) {
+        shown = { line };
+        mark.hidden = false;
+        mark.firstElementChild.textContent = text.slice(start, from);
+        mark.lastElementChild.textContent = text.slice(from, to);
+        const left = mark.lastElementChild.offsetLeft, right = left + mark.lastElementChild.offsetWidth;
+        if (left < area.scrollLeft || right > area.scrollLeft + area.clientWidth - 24) area.scrollLeft = Math.max(0, right - area.clientWidth / 2);
+      } else area.scrollLeft = 0;
+      place(); caret();
+    }
+    function find(back = false, from = back ? area.selectionStart : area.selectionEnd) {
+      const found = findAll(area.value, query.value), at = matchFrom(found, from, back);
+      count.textContent = !query.value ? '' : found.length ? `${at + 1} / ${found.length}` : tr('没有找到');
+      if (at < 0) return unmark();
+      reveal(found[at], found[at] + query.value.length, true);
+    }
+    function openFind() {
+      const picked = area.value.slice(area.selectionStart, area.selectionEnd);
+      if (picked && !picked.includes('\n') && document.activeElement === area) query.value = picked;
+      bar.hidden = false;
+      query.focus(); query.select();
+      if (query.value) find(false, area.selectionStart);
+    }
+    function closeFind() { bar.hidden = true; unmark(); area.focus(); }
+    async function goto() {
+      const { value, data } = await dialog({
+        icon: 'arrow-right', title: tr('跳到行'),
+        body: html`<div class="field"><label class="field-label" for="editor-goto">${tr('行号（1 到 {0}）', total)}</label><input class="input mono" id="editor-goto" name="line" type="number" min="1" max="${total}" value="${lineAt(area.value, area.selectionStart)}" required autocomplete="off" autofocus></div>`,
+        actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('跳转'), value: 'ok', tone: 'primary' }],
+        onOpen: el => $('#editor-goto', el).select(),
+      });
+      area.focus();
+      if (value === 'ok') { const at = lineStart(area.value, Number(data.line)); reveal(at, at, false); }
+    }
+    area.addEventListener('scroll', place, { passive: true });
+    area.addEventListener('input', () => { unmark(); number(); });
+    for (const type of ['keyup', 'click', 'select']) area.addEventListener(type, caret);
+    query.addEventListener('input', () => find(false, area.selectionStart));
+    query.addEventListener('keydown', event => {
+      if (event.isComposing) return;
+      if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); find(event.shiftKey); }
+      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeFind(); }
+    });
+    on(element, 'click', '[data-editor]', (_e, button) => ({ find: openFind, close: closeFind, goto, next: () => find(), prev: () => find(true) })[button.dataset.editor]());
+    number();
+    return {
+      key(event) {
+        const key = event.key.toLowerCase();
+        if (mod(event) && !event.shiftKey && key === 'f') { event.preventDefault(); openFind(); }
+        if (mod(event) && !event.shiftKey && key === 'g') { event.preventDefault(); goto(); }
+        if (event.key === 'F3' && query.value) { event.preventDefault(); find(event.shiftKey); }
+      },
+    };
   }
 
   // ---- connection -----------------------------------------------------------------------
@@ -372,6 +505,31 @@ export function createFilesPage(element, app) {
     if (value === 'ok') move(file.path, data.path.trim().replace(/(.)\/+$/, '$1'));
   }
 
+  // Permissions of one entry: ticked, or typed as a number; each follows the other.
+  async function permissions(file) {
+    const mode = file.mode & 0o777, who = [tr('所有者'), tr('所属组'), tr('其他人')], what = [tr('读'), tr('写'), file.directory ? tr('进入') : tr('执行')];
+    const { value, data } = await dialog({
+      icon: 'key', title: tr('{0} 的权限', file.name),
+      body: html`
+        <table class="levels-table mode-table">
+          <thead><tr><th scope="col"><span class="visually-hidden">${tr('谁')}</span></th>${what.map(w => html`<th class="level-cell" scope="col">${w}</th>`)}</tr></thead>
+          <tbody>${who.map((w, i) => html`<tr><th scope="row">${w}</th>${what.map((x, j) => { const bit = 0o400 >> (i * 3 + j); return html`<td class="level-cell"><input type="checkbox" data-bit="${bit}" aria-label="${w} ${x}" ${mode & bit ? raw('checked') : ''}></td>`; })}</tr>`)}</tbody>
+        </table>
+        <div class="field"><label class="field-label" for="mode-input">${tr('数字写法')}</label><input class="input mono mode-input" id="mode-input" name="mode" value="${octal(mode)}" required pattern="[0-7]{3}" maxlength="3" inputmode="numeric" autocomplete="off" spellcheck="false" autofocus>
+        <p class="field-help">${file.directory ? tr('只改这个文件夹本身，里面的内容不变') : tr('网站文件常用 644，脚本常用 755，私钥用 600')}</p></div>`,
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('修改权限'), value: 'ok', tone: 'primary' }],
+      onOpen: el => {
+        const input = $('#mode-input', el), boxes = $$('[data-bit]', el);
+        input.select();
+        input.addEventListener('input', () => { if (/^[0-7]{3}$/.test(input.value)) for (const box of boxes) box.checked = !!(parseInt(input.value, 8) & box.dataset.bit); });
+        for (const box of boxes) box.addEventListener('change', () => { input.value = octal(boxes.reduce((sum, b) => sum + (b.checked ? Number(b.dataset.bit) : 0), 0)); });
+      },
+    });
+    const next = parseInt(data?.mode, 8);
+    if (value !== 'ok' || next === mode) return;
+    await work(tr('正在修改权限…'), async mine => { await api.setRemoteMode(mine.id, file.path, next); await load(mine, mine.path); toast(tr('{0} 的权限已改为 {1}', file.name, octal(next)), { tone: 'success' }); });
+  }
+
   async function remove(file) {
     if (!file.directory && !(await confirm({ title: tr('删除 {0}？', file.name), text: tr('{0}\n删除后无法恢复。', file.path), action: tr('删除文件') }))) return;
     await work(tr('正在删除…'), async mine => {
@@ -453,8 +611,19 @@ export function createFilesPage(element, app) {
   const fileOf = target => {
     const row = target.closest('[data-path]');
     if (!row) return null;
-    return { path: row.dataset.path, name: row.dataset.name || '..', directory: row.dataset.dir === '1' };
+    const known = row.closest('[data-side="remote"]') && current?.files.find(f => f.path === row.dataset.path);
+    return { path: row.dataset.path, name: row.dataset.name || '..', directory: row.dataset.dir === '1', mode: known?.mode, symlink: known?.symlink };
   };
+  on(element, 'click', '[data-sort]', async (_e, button) => {
+    const by = button.dataset.sort, side = button.closest('[data-side]').dataset.side;
+    await app.setPreferences({ filesSort: nextSort(sort(), by) });
+    draw();
+    $(`[data-side="${side}"] [data-sort="${by}"]`, element)?.focus();
+  });
+  on(element, 'click', '[data-path-more]', (_e, button) => menu(button, [...button.closest('.files-path').children].filter(li => li.hidden && li.querySelector('a')).map(li => {
+    const link = li.querySelector('a');
+    return { label: link.textContent, icon: 'folder', run: () => (link.dataset.go !== undefined ? list(link.dataset.go) : loadLocal(link.dataset.localGo)) };
+  })));
   on(element, 'click', '[data-host]', (_e, button) => open(button.dataset.host));
   on(element, 'click', '[data-add]', () => app.navigate('hosts', { add: true }));
   on(element, 'click', '[data-go]', (event, link) => { event.preventDefault(); list(link.dataset.go); });
@@ -509,6 +678,7 @@ export function createFilesPage(element, app) {
         'separator',
         { label: tr('重命名…'), icon: 'edit', run: () => rename(file) },
         { label: tr('移动到…'), icon: 'arrow-right', run: () => moveTo(file) },
+        ...(file.mode === undefined || file.symlink ? [] : [{ label: tr('权限…'), icon: 'key', hint: octal(file.mode), run: () => permissions(file) }]),
         { label: tr('复制路径'), icon: 'copy', run: () => copy(file.path, tr('已复制路径')) },
         { label: tr('复制名称'), icon: 'copy', run: () => copy(file.name, tr('已复制名称')) },
         'separator',
