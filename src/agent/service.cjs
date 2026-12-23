@@ -113,7 +113,7 @@ function resetStreak(task) {
 
 class AgentService {
   // independentCheck: a separate read-only check before "completed" stands (P49 R3; on when the bench says so).
-  constructor({ directory, vault, hosts, verify, independentCheck = false, notify = () => {}, complete = model.complete, probe = model.probe, listModels = model.listModels, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY, maxRounds = MAX_ROUNDS, shared = false }) {
+  constructor({ directory, vault, hosts, verify, ask = null, independentCheck = false, notify = () => {}, complete = model.complete, probe = model.probe, listModels = model.listModels, remoteFactory = options => new AgentRemote(options), web = network, syncWaitSeconds = SYNC_WAIT_SECONDS, modelRetry = MODEL_RETRY, maxRounds = MAX_ROUNDS, shared = false }) {
     this.maxRounds = maxRounds;
     this.syncWaitSeconds = syncWaitSeconds;
     this.modelRetry = modelRetry;
@@ -121,6 +121,7 @@ class AgentService {
     this.attachments = new AgentAttachments(this.store);
     this.hosts = hosts;
     this.verify = verify;
+    this.ask = ask;   // a server's sign-in questions, put to the person: only for conversations they began
     this.independentCheck = independentCheck;
     this.notify = notify;
     this.complete = complete;
@@ -509,7 +510,7 @@ class AgentService {
       if (!task.hostIds.includes(record.hostId) || identityKey(this.hosts.get(record.hostId)) !== record.identity) throw new Error(tr('主机连接信息已变化，不能使用旧的撤销记录'));
       this.addRoute(record.hostId, routes, auth, credentials);
     }
-    return this.remoteFactory({ routes, credentials: auth, verify: this.verify, signal: new AbortController().signal, recoveryId: task.id });
+    return this.remoteFactory({ routes, credentials: auth, verify: this.verify, ask: delegated(task) ? null : this.ask, signal: new AbortController().signal, recoveryId: task.id });
   }
 
   close() {
@@ -673,7 +674,7 @@ class AgentService {
     };
     run.console = new AgentConsole({ task, resources, redact: redact.text, notify: this.notify, save: () => this.store.save(task) });
     run.remote = this.remoteFactory({
-      recoveryId: task.id, routes, credentials: auth, verify: this.verify, signal: controller.signal,
+      recoveryId: task.id, routes, credentials: auth, verify: this.verify, ask: delegated(task) ? null : this.ask, signal: controller.signal,
       onOutput: event => {
         run.console.handle(event);
         if (event.type === 'end') this.settleJob(task, event.job);

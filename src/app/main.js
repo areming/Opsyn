@@ -197,6 +197,28 @@ async function showPrompt({ id, options }) {
   api.answerPrompt(id, Number.isInteger(index) ? index : 0).catch(() => {});
 }
 
+// What a server asks while signing in (a one-time code): its own words, set apart as such. The answer
+// goes to that server only and is not kept.
+async function showQuestion({ id, options: { host, title, text, questions, again } }) {
+  if (!document.hasFocus()) api.showWindow().catch(() => {});
+  const { value, data } = await dialog({
+    icon: 'key', title: tr('登录 {0}', host.name),
+    body: html`
+      ${again ? html`<p class="field-error">${ico('status-error', 'sm')}${tr('服务器没有接受，请重新输入。')}</p>` : ''}
+      <p class="text-muted mono">${host.username}@${host.address}${host.port !== 22 ? ':' + host.port : ''}</p>
+      ${title || text ? html`<p class="signin-said">${[title, text].filter(Boolean).join('\n')}</p>` : ''}
+      ${questions.map((q, i) => html`<div class="field">
+        <label class="field-label" for="signin-${i}">${q.text.replace(/[:：]\s*$/, '') || tr('验证码')}</label>
+        <input class="input" id="signin-${i}" name="answer${i}" type="${q.hidden ? 'password' : 'text'}" autocomplete="${q.hidden ? 'one-time-code' : 'off'}" spellcheck="false" maxlength="1000" ${i ? '' : raw('autofocus')}>
+      </div>`)}
+      <p class="field-help">${tr('以上问题来自服务器。输入的内容只发给这台服务器，不会保存。')}</p>`,
+    actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('登录'), value: 'ok', tone: 'primary' }],
+    onOpen: element => openPrompts.set(id, element),
+  });
+  if (!openPrompts.delete(id)) return;   // too late, or the connection ended
+  api.answerQuestion(id, value === 'ok' ? questions.map((_q, i) => String(data?.['answer' + i] ?? '')) : null).catch(() => {});
+}
+
 // ---- search (Ctrl K) ----------------------------------------------------------------
 // One box for everything. On the hosts page it filters the cards as you type (Enter opens a
 // terminal on the first match) and lists only matching actions below the box, reached with the arrow
@@ -389,6 +411,7 @@ async function boot() {
     if (event.type === 'delegate-activity') showDelegateActivity(event.activity, event.own);
     if (event.type === 'delegate-host') toast(tr('{0} 添加了主机 {1}：填写密码并连接一次就能用', event.by, event.name), { action: tr('去连接'), onAction: () => navigate('terminal', { hostId: event.hostId }), timeout: 15000 });
     if (event.type === 'app-prompt') showPrompt(event);
+    if (event.type === 'app-question') showQuestion(event);
     if (event.type === 'app-prompt-closed') { const element = openPrompts.get(event.id); openPrompts.delete(event.id); element?.close(); }
     for (const handler of listeners.get(event.type) || []) handler(event);
   });

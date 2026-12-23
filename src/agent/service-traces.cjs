@@ -147,7 +147,7 @@ class Traces {
       if (record.identity && identityKey(this.hosts.get(hostId)) !== record.identity) throw new Error(tr('主机连接信息已变化，不能按旧记录清理'));
       this.addRoute(hostId, routes, auth, credentials);
     }
-    return this.remoteFactory({ routes, credentials: auth, verify: this.verify, signal: new AbortController().signal, recoveryId: task.id });
+    return this.remoteFactory({ routes, credentials: auth, verify: this.verify, ask: task.origin?.kind === 'agent' ? null : this.ask, signal: new AbortController().signal, recoveryId: task.id });
   }
 }
 

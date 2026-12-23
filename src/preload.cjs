@@ -1,7 +1,7 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const methods = [
-  'init', 'savePreferences', 'relaunch', 'showWindow', 'viewing', 'pinOpen', 'pinDrag', 'pinDrop', 'answerPrompt', 'checkUpdate', 'openRelease', 'downloadUpdate', 'cancelUpdate', 'installUpdate',
+  'init', 'savePreferences', 'relaunch', 'showWindow', 'viewing', 'pinOpen', 'pinDrag', 'pinDrop', 'answerPrompt', 'answerQuestion', 'checkUpdate', 'openRelease', 'downloadUpdate', 'cancelUpdate', 'installUpdate',
   'saveHost', 'setHostGroup', 'deleteHost', 'pickKey', 'previewSshConfig', 'importSshConfig', 'exportConfig', 'openConfigFile', 'importConfigFile',
   'saveForwards', 'startForward', 'stopForward', 'openForward',
   'connect', 'connectFiles', 'disconnect', 'resize',

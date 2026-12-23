@@ -30,8 +30,7 @@ function sshAuthMethods(host, { env = process.env, home = require('node:os').hom
   const methods = [];
   if (password) {
     methods.push({ type: 'password', username: host.username, password });
-    // Servers that ask through PAM: one hidden prompt is the password; anything else (a one-time code) is not answered.
-    methods.push({ type: 'keyboard-interactive', username: host.username, prompt: (_name, _text, _lang, prompts, finish) => finish(prompts.length === 1 && !prompts[0].echo ? [password] : []) });
+    methods.push({ type: 'keyboard-interactive', username: host.username });   // servers that ask through PAM (signInWith)
   }
   if (env.SSH_AUTH_SOCK) methods.push({ type: 'agent', username: host.username, agent: env.SSH_AUTH_SOCK });
   const files = host.keyPath ? [host.keyPath] : DEFAULT_KEYS.map(name => path.join(home, '.ssh', name));
@@ -81,13 +80,105 @@ function hostKeyOrder(types) {
 // host key and settings that are wrong are not this.
 const unreached = error => error.lost === true || ['client-socket', 'client-timeout', 'client-dns'].includes(error.level);
 
+// The steps of signing in, one after the other, as the server asks for them. The saved or typed secret
+// goes first. A server may then want more (a one-time code), or ask for the password as a question (PAM)
+// instead of taking it directly: what is not the password is put to the person through `ask`.
+// A refused password is not sent again another way: servers count attempts and lock people out. Only a
+// server that asks for password and code together gets it again, with a newly typed code.
+//   first     { name, method }: what OpenSSH calls the method, and what ssh2 is given
+//   ask       async ({ title, text, questions: [{ text, hidden }], again }) -> answers, or null (cancelled)
+//   onStop    told why it ends here, when that says more than "authentication failed"
+const QUESTIONS = 'keyboard-interactive';
+const CODE_TRIES = 3;
+const asksCode = text => /one.?time|verification|\botp\b|\bcode\b|passcode|token|dynamic|动态|動態|验证码|驗證碼|一次性/i.test(text);
+const asksPassword = text => /password|passwort|mot de passe|contrase|密码|密碼|口令/i.test(text) && !asksCode(text);
+const plain = (text, most) => String(text || '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim().slice(0, most);
+function signInSteps({ username, first, password = '', ask = null, onStop = () => {} }) {
+  let begun = false, tried = false, passwordSent = false, rounds = 0, asked = 0, together = false, last = '', stopped = false;
+  const stop = error => { stopped = true; onStop(error); };   // the caller ends the connection
+  const answer = (name, text, _lang, prompts, finish) => {
+    const questions = prompts.slice(0, 8).map(p => ({ text: plain(p.prompt, 200), hidden: !p.echo }));
+    // The password, asked for as a question: answered with the one already given, once.
+    const known = questions.findIndex(q => password && !passwordSent && q.hidden && asksPassword(q.text));
+    if (known >= 0) passwordSent = true;
+    const open = questions.filter((_q, i) => i !== known);
+    together ||= known >= 0;
+    const send = given => { let n = 0; finish(questions.map((_q, i) => i === known ? password : String(given[n++] ?? ''))); };
+    if (!open.length) return send([]);
+    if (!ask) { stop(new Error(tr('服务器登录时要求输入验证码，只有你自己在 Opsyn 里打开的连接才能输入'))); return; }
+    const again = asked > 0 && asked < rounds;   // a new attempt; not the next question of the same one
+    asked = rounds;
+    Promise.resolve().then(() => ask({ title: plain(name, 120), text: plain(text, 600), questions: open, again }))
+      .then(given => given ? send(given) : stop(new Error(tr('已取消登录'))), stop);
+  };
+  return (left, partial) => {
+    const step = name => { last = name; return name; };
+    if (!begun) { begun = true; return 'none'; }      // the server says what it takes; not counted as an attempt
+    if (stopped) return false;
+    const takes = name => !left?.length || left.includes(name);
+    if (!tried && takes(first.name)) { tried = true; if (first.name === 'password') passwordSent = true; step(first.name); return first.method; }
+    // Refused, not "right so far": nothing else to offer, except the code typed again after a slip.
+    if (tried && !partial && last === first.name) return false;
+    if (last === QUESTIONS && !partial && !asked) return false;
+    if (left?.includes(QUESTIONS)) {
+      if (rounds++ < CODE_TRIES) {
+        step(QUESTIONS);
+        if (together) passwordSent = false;
+        return { type: QUESTIONS, username, prompt: answer };
+      }
+      stop(new Error(together ? tr('密码或验证码没有通过，请重新连接') : tr('验证码没有通过，请重新连接')));
+      return false;
+    }
+    // A key that was accepted, and a password on top of it.
+    if (partial && left?.includes('password') && !passwordSent) {
+      if (password) { passwordSent = true; step('password'); return { type: 'password', username, password }; }
+      if (ask) { passwordSent = true; step('password'); return 'ask-password'; }
+      stop(new Error(tr('服务器在私钥之外还要求密码，只有你自己在 Opsyn 里打开的连接才能输入')));
+    }
+    return false;
+  };
+}
+// The same, for ssh2: the one step that has to wait for the person before it can be sent.
+function signIn(options) {
+  const next = signInSteps(options);
+  return (left, partial, done) => {
+    const method = next(left, partial);
+    if (method !== 'ask-password') return done(method);
+    Promise.resolve().then(() => options.ask({ title: '', text: '', questions: [{ text: tr('密码'), hidden: true }], again: false }))
+      .then(given => { if (given) return done({ type: 'password', username: options.username, password: String(given[0] ?? '') }); options.onStop(new Error(tr('已取消登录'))); }, options.onStop);
+  };
+}
+
+// The terminal edition's methods in order. It has no place to ask for a code in the middle of a
+// conversation, so a server that wants one is left with the reason, never sent the password instead.
+function signInWith(methods, { password, username, onStop }) {
+  let at = 0, last = '', refused = false;
+  const questions = { type: QUESTIONS, username, prompt: (_name, _text, _lang, prompts, finish) => {
+    if (password && !refused && prompts.length === 1 && !prompts[0].echo && !asksCode(prompts[0].prompt)) { refused = true; return finish([password]); }
+    if (!prompts.some(p => asksCode(p.prompt))) return finish([]);   // refused: the password is then asked for
+    onStop(new Error(tr('服务器登录时要求输入验证码，终端版暂不支持，请使用桌面版连接')));
+  } };
+  return (left, partial) => {
+    if (last === 'password' && !partial && left?.includes('password')) refused = true;   // really tried, not merely not offered
+    if (partial && left?.includes(QUESTIONS)) { last = QUESTIONS; return questions; }
+    for (;;) {
+      const method = methods[at++];
+      if (!method) return false;
+      if (method.type === QUESTIONS && refused) continue;
+      last = method.type;
+      return method.type === QUESTIONS ? questions : method;
+    }
+  };
+}
+
 class SSHSession extends EventEmitter {
   constructor() {
     super(); this.client = new Client(); this.closed = false; this.connected = false; this.transferring = false; this.hops = [];
     this.client.on('close', () => this.close());
     this.client.on('error', error => this.emit('fault', error.message));
   }
-  async connectRoute(route, credentials, verifyHost) {
+  // ask: how to put a server's sign-in questions to the person; without it such a server is refused with the reason.
+  async connectRoute(route, credentials, verifyHost, ask = null) {
     try {
       if (!Array.isArray(route) || !route.length || route.length > 5) throw new Error(tr('连接路径无效'));
       let previous;
@@ -104,7 +195,7 @@ class SSHSession extends EventEmitter {
         // Remote name resolution happens on the preceding SSH server, never locally.
         const socket = previous ? await previous.forward(host).catch(error => { throw Object.assign(error, { lost: error.reason !== 1 }); }) : undefined;   // 1: forwarding is forbidden there
         if (this.closed) { socket?.destroy(); throw new Error(tr('连接已取消')); }
-        try { await peer.connect(host, credentials[host.id] || {}, fingerprint => verifyHost(host, fingerprint), socket); }
+        try { await peer.connect(host, credentials[host.id] || {}, fingerprint => verifyHost(host, fingerprint), socket, ask && (question => ask(host, question, peer))); }
         catch (error) { socket?.destroy(); throw Object.assign(new Error(tr('{0}：{1}', host.name, error.message)), { hostId: host.id, denied: error.level === 'client-authentication', lost: unreached(error) }); }
         previous = peer;
       }
@@ -125,7 +216,7 @@ class SSHSession extends EventEmitter {
       try { this.client.forwardOut('127.0.0.1', 0, host.address, host.port, done); } catch (error) { done(error); }
     });
   }
-  async connect(host, credentials, verifyHost, socket) {
+  async connect(host, credentials, verifyHost, socket, ask = null) {
     if (this.closed) throw new Error(tr('连接已取消'));
     const client = this.client;
     let refusal = null, noKey = null;
@@ -140,21 +231,28 @@ class SSHSession extends EventEmitter {
         Promise.resolve().then(() => verifyHost(fingerprint)).then(accept => callback(!!accept), error => { refusal = error; callback(false); });
       },
     };
+    const onStop = error => { refusal ||= error; client.destroy(); };
+    const steps = (name, method, password) => signIn({ username: host.username, first: { name, method }, password, ask, onStop });
     if (host.auth === 'key') {
       if (host.needsKeyFile || !host.keyPath || host.keyPath === '__OPSYN_KEY_REQUIRED__') throw new Error(tr('这台主机的私钥需在本机重新选择'));
       const stat = fs.statSync(host.keyPath);
       if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error(tr('私钥文件无效或大于 1 MB'));
       options.privateKey = fs.readFileSync(host.keyPath);
       options.passphrase = credentials.passphrase || undefined;
+      options.authHandler = steps('publickey', 'publickey');
     } else if (host.auth === 'agent') {
-      options.authHandler = [await agentMethod(host)];
+      options.authHandler = steps('publickey', await agentMethod(host));
       if (this.closed) throw new Error(tr('连接已取消'));
     } else if (host.auth === 'ssh') {
       // Without any key the server is still reached first: a changed host key or a server that is down
       // is what is said then, not the missing key.
-      try { options.authHandler = sshAuthMethods(host, { password: credentials.password || '' }); }
+      const password = credentials.password || '';
+      try { options.authHandler = signInWith(sshAuthMethods(host, { password }), { password, username: host.username, onStop }); }
       catch (error) { noKey = error; options.authHandler = [{ type: 'none', username: host.username }]; }
-    } else { options.password = credentials.password; }
+    } else {
+      options.password = credentials.password;
+      options.authHandler = steps('password', 'password', credentials.password);
+    }
     await new Promise((resolve, reject) => {
       // Asking again would not help: there is nothing to type.
       const refusedKeys = error => Object.assign(new Error(tr('服务器没有接受 ssh-agent 里的密钥：请把对应的公钥加到服务器，或改用其他登录方式')), { level: error.level });
@@ -328,4 +426,4 @@ class SSHSession extends EventEmitter {
     this.emit('status', 'closed');
   }
 }
-module.exports = { SSHSession, remotePath, sshAuthMethods, agentMethod, agentPath, withNetworkHint };
+module.exports = { SSHSession, signInSteps, remotePath, sshAuthMethods, agentMethod, agentPath, withNetworkHint };

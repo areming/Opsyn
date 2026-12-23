@@ -173,6 +173,17 @@ function verifier({ quiet = false, again = false } = {}) {
   };
 }
 
+// A server's sign-in questions (a one-time code), put to the person in the window. Only for connections
+// the person opens: other agents' work and a terminal reopening itself never bring up a dialog.
+async function askSignIn(host, { title, text, questions, again }, ssh) {
+  const gone = new AbortController();
+  const closed = () => gone.abort();
+  ssh.client.once('close', closed);
+  try { return await prompts.askText({ host: { name: host.name, address: host.address, port: host.port, username: host.username }, title, text, questions, again }, { signal: gone.signal }); }
+  finally { ssh.client.off('close', closed); }
+}
+const noAskAgain = () => { throw new Error(tr('重新登录需要输入验证码，没有自动重连')); };
+
 function credentialsFor(route, supplied = {}) {
   return Object.fromEntries(route.map(host => {
     const input = supplied[host.id] || {};
@@ -214,7 +225,7 @@ async function openConnection(id, hostId, credentials, kind, size = {}, again = 
     if (status === 'closed') { connections.delete(id); edits.dropConnection(id); }
   });
   try {
-    await ssh.connectRoute(route, credentialsFor(route, credentials), verifier({ again }));
+    await ssh.connectRoute(route, credentialsFor(route, credentials), verifier({ again }), again ? noAskAgain : askSignIn);
     if (ssh.closed) throw new Error(tr('连接已取消'));
     if (kind === 'sftp') {
       const channel = await ssh.sftp();
@@ -242,7 +253,7 @@ const forwards = new PortForwards({
     ssh.kind = 'forward';
     ssh.on('fault', () => {});   // the connection ends with it, and the forwards say so
     onSession(ssh);
-    try { await ssh.connectRoute(route, credentialsFor(route, credentials), verifier()); return ssh; }
+    try { await ssh.connectRoute(route, credentialsFor(route, credentials), verifier(), askSignIn); return ssh; }
     catch (error) { ssh.close(); throw error; }
   },
 });
@@ -413,6 +424,7 @@ function installHandlers() {
     return saved;
   });
   handle('answerPrompt', (id, response) => prompts.answer(id, response));
+  handle('answerQuestion', (id, answers) => prompts.answerText(id, answers));
 
   // hosts
   handle('saveHost', input => store.save(input));
@@ -1166,7 +1178,7 @@ app.whenReady().then(() => {
     directory: dataPath,
     vault: safeStorage,
     hosts: { get: id => store.get(id), list: () => store.list(), route: id => store.route(id), password: id => store.password(id) },
-    verify: verifier({ quiet: true }),
+    verify: verifier({ quiet: true }), ask: askSignIn,
     notify: message => { send(message); delegation?.changed(); activityChanged(); },
   });
   own = new OwnActivity(agent, ids => ids.map(id => { try { return store.get(id).name; } catch { return ''; } }).filter(Boolean));

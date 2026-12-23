@@ -25,7 +25,17 @@ async function keepOwner(sftp, file, { uid, gid, mode }) {
 }
 
 class AgentRemote {
-  constructor({ routes, credentials, verify, signal, recoveryId=null, onFileChange=()=>{}, onStagingChange=()=>{}, onOutput = ()=>{} }) { this.routes = routes; this.credentials = credentials; this.verify = verify; this.signal = signal; this.onOutput=onOutput; this.onFileChange=onFileChange;this.onStagingChange=onStagingChange;this.connections = new Map(); this.jobs = new Map(); this.connecting = new Map();this.recoveryId=/^[a-f0-9-]{36}$/.test(recoveryId||'')?recoveryId:null; }
+  constructor({ routes, credentials, verify, ask = null, signal, recoveryId=null, onFileChange=()=>{}, onStagingChange=()=>{}, onOutput = ()=>{} }) { this.routes = routes; this.credentials = credentials; this.verify = verify; 
+    // A code nobody typed (cancelled, or away) is not asked for again in this run: the model may try the
+    // host several times, and each would bring the window up. The person's next message starts anew.
+    this.declined = new Set();
+    this.ask = ask && (async (host, question, ssh) => {
+      if (this.declined.has(host.id)) throw new Error(tr('登录需要验证码，用户没有输入。请先处理不需要这台主机的部分，或结束并说明'));
+      const given = await ask(host, question, ssh);
+      if (!given) this.declined.add(host.id);
+      return given;
+    });
+    this.signal = signal; this.onOutput=onOutput; this.onFileChange=onFileChange;this.onStagingChange=onStagingChange;this.connections = new Map(); this.jobs = new Map(); this.connecting = new Map();this.recoveryId=/^[a-f0-9-]{36}$/.test(recoveryId||'')?recoveryId:null; }
   async connection(hostId) {
     this.signal.throwIfAborted();
     if (!this.routes.has(hostId)) throw new Error(tr('主机不在本次任务授权范围内'));
@@ -34,7 +44,7 @@ class AgentRemote {
     const promise = (async () => {
       const ssh = isLocalRoute(this.routes.get(hostId)) ? new LocalSession() : new SSHSession(); ssh.on('fault', () => {}); this.connections.set(hostId, ssh);
       const cancel = () => ssh.close(); this.signal.addEventListener('abort', cancel, { once: true });
-      try { await ssh.connectRoute(this.routes.get(hostId), this.credentials, this.verify); this.signal.throwIfAborted(); return ssh; }
+      try { await ssh.connectRoute(this.routes.get(hostId), this.credentials, this.verify, this.ask); this.signal.throwIfAborted(); return ssh; }
       catch (error) { ssh.close(); throw error; }
       finally { this.signal.removeEventListener('abort', cancel); }
     })();
