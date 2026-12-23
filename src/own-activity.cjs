@@ -25,7 +25,7 @@ class OwnActivity {
     const ids = new Set(own.map(t => t.id));
     for (const id of [...this.news.keys(), ...this.working]) if (!ids.has(id)) { this.news.delete(id); this.working.delete(id); }
     const view = task => ({ id: task.id, title: String(task.title || task.goal || '').slice(0, 40), hosts: this.names(task.hostIds || []), status: task.status, needs: NEEDS.has(task.status) });
-    return { working: runs.map(view), news: own.filter(t => this.news.has(t.id)).map(view), fresh };
+    return { working: runs.map(view), news: own.filter(t => this.news.has(t.id)).map(view).sort((a, b) => b.needs - a.needs), fresh };   // what waits for them comes first
   }
 }
 module.exports = { OwnActivity };

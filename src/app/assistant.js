@@ -1118,6 +1118,21 @@ export function createAssistantPage(element, app) {
     scheduleRefresh();
   }
 
+  async function exportTask(id) {
+    const { value, data } = await dialog({
+      icon: 'download', title: tr('导出对话'),
+      body: html`
+        <p>${tr('包含你的要求、执行过的命令、确认记录、改动和结论。密码、私钥和常见令牌会隐藏；主机名、路径等信息会保留，分享前请先检查文件内容。')}</p>
+        <label class="check"><input type="checkbox" name="output"><span>${tr('包含命令输出')}</span></label>`,
+      actions: [{ label: tr('取消'), value: 'cancel' }, { label: tr('选择保存位置…'), value: 'ok', tone: 'primary' }],
+    });
+    if (value !== 'ok') return;
+    try {
+      const saved = await api.agentExport({ id, output: !!data?.output });
+      if (saved) toast(tr('已导出对话'), { tone: 'success', action: tr('在文件夹中显示'), onAction: () => api.showInFolder(saved.path), timeout: 8000 });
+    } catch (error) { fail(error); }
+  }
+
   async function removeTask(id) {
     const summary = state.tasks.find(t => t.id === id);
     if (!summary) return false;
@@ -1226,6 +1241,7 @@ export function createAssistantPage(element, app) {
       { label: tr('打开'), icon: 'assistant', run: () => openTask(id) },
       { label: tr('在新对话里继续这台主机'), icon: 'plus', run: () => newConversation(summary?.hostIds || []) },
       pinItem(id),
+      { label: tr('导出为 Markdown…'), icon: 'download', run: () => exportTask(id) },
       'separator',
       ...(state.runningIds?.includes(id) ? [] : [summary?.archived
         ? { label: tr('移回对话列表'), icon: 'undo', run: () => archiveTask(id, false) }
@@ -1281,6 +1297,7 @@ export function createAssistantPage(element, app) {
         { label: tr('复制第一句话'), icon: 'copy', run: () => api.writeClipboard(task.prompt).then(() => toast(tr('已复制'))).catch(fail) },
         { label: tr('加主机…'), icon: 'host', run: addHosts },
         pinItem(task.id),
+        { label: tr('导出为 Markdown…'), icon: 'download', run: () => exportTask(task.id) },
         'separator',
         ...(task.status === 'running' ? [] : [task.archived
           ? { label: tr('移回对话列表'), icon: 'undo', run: () => archiveTask(task.id, false) }

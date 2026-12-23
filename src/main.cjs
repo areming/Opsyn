@@ -25,6 +25,8 @@ const atomicFile = require('./atomic-file.cjs');
 const { readJson, writeJson } = require('./json-file.cjs');
 const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir, withDot } = require('./app-icon.cjs');
 const { OwnActivity } = require('./own-activity.cjs');
+const { conversationMarkdown } = require('./agent/export.cjs');
+const { createRedactor } = require('./agent/redact.cjs');
 const { macMenu } = require('./app-menu.cjs');
 const { isPinName, pinKind, validSaved, pinWindowOptions, inside, dockEdge, stripBounds, dockedWindow, cardBounds, PIN_MIN, PIN_STRIP, PIN_PAD } = require('./pin.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
@@ -800,6 +802,23 @@ function installHandlers() {
     throw new Error(tr('不支持的智能体'));
   });
   handle('agentTask', id => agent.task(id));
+  // A conversation as a Markdown file. What was saved had its secrets hidden as it came in; hidden once
+  // more here, with everything saved on this computer, as the file is meant to leave it.
+  handle('agentExport', async ({ id, output } = {}) => {
+    const task = agent.store.get(String(id)), secrets = [];
+    for (const host of store.data.hosts) if (host.encryptedPassword) try { secrets.push(store.password(host.id)); } catch { /* unreadable here: it was never used either */ }
+    for (const channel of settingsHere().channels) if (channel.encryptedKey) try { secrets.push(agent.store.key(channel.id)); } catch { /* the same */ }
+    const names = ids => ids.map(hostId => store.data.hosts.find(h => h.id === hostId)?.name || tr('已删除的主机'));
+    const text = createRedactor(secrets).text(conversationMarkdown(task, { names, output: output === true }));
+    const name = String(task.title || tr('对话')).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').trim().slice(0, 60);
+    const result = await dialog.showSaveDialog(window, {
+      title: tr('导出对话'), defaultPath: path.join(app.getPath('documents'), `${name} ${new Date().toISOString().slice(0, 10)}.md`),
+      filters: [{ name: 'Markdown', extensions: ['md'] }],
+    });
+    if (result.canceled || !result.filePath) return null;
+    fs.writeFileSync(result.filePath, text, { mode: 0o600 });
+    return { path: result.filePath };
+  });
   handle('agentConfigure', input => agent.configure(input));
   handle('agentTest', input => agent.test(input || {}));
   handle('agentModels', input => agent.models(input || {}));
