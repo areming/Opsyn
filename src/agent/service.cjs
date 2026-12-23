@@ -20,32 +20,12 @@
 const { tr, N_ } = require('../i18n.cjs');
 const { randomUUID, createHash } = require('node:crypto');
 const { TaskStore, now } = require('./store.cjs');
-const { TOOLS, VERIFY_TOOLS, MUTATING, FILE_WRITES, filePage, applyEdits, editsText, toolsFor, validate, define } = require('./tools.cjs');
-const prompt = require('./prompt.cjs');
+const { TOOLS, MUTATING, FILE_WRITES, filePage, applyEdits, toolsFor, validate } = require('./tools.cjs');
 const memory = require('./memory.cjs');
 const footprint = require('./footprint.cjs');
 const model = require('./model.cjs');
 const { createRedactor, MIN_LITERAL_LENGTH } = require('./redact.cjs');
-const { riskOf, approvalKey, opaqueExecution, inlineProgramRisk, scriptTargets, scriptRisk, levelRules, LEVELS, EXTRA_RULES } = require('./risk.cjs');
-const VERIFY_ROUNDS = 8;           // model calls the independent check may take (P49 R3)
-const PARALLEL_LOOKS = 4;          // calls that only look, run side by side in one round (P49 R5)
-// Calls that only look at a server or the web: run side by side, and still run after the user speaks.
-function looksOnly(call) {
-  const name = call.function?.name;
-  if (name === 'inspect' || name === 'read_file' || name === 'web') return true;
-  if (name !== 'run') return false;
-  try { return isReadOnly(JSON.parse(call.function.arguments).command); } catch { return false; }
-}
-// A call as the user would name it: what it is for, or what it runs.
-function callLabel(call) {
-  let args = {};
-  try { args = JSON.parse(call.function?.arguments || '{}'); } catch {}
-  const what = args.purpose || args.command || args.path || (args.topic ? args.topic + (args.target ? ' ' + args.target : '') : '') || args.query || args.url || '';
-  return (call.function?.name || '') + (what ? ' ' + String(what).replace(/\s+/g, ' ').slice(0, 60) : '');
-}
-const SCRIPT_LIMIT = 64 * 1024;   // a script larger than this is not read whole: its run needs approval
-const SCRIPT_FILES = 8;           // scripts read for one command, the ones they run included
-const APPROVAL_FRESH_MS = 10 * 60 * 1000;   // an approval given later than this is not carried out unseen (P49 R8)
+const { LEVELS, EXTRA_RULES } = require('./risk.cjs');
 const { LOCAL } = require('../local-session.cjs');
 const scope = require('./scope.cjs');
 const { isReadOnly } = require('./readonly.cjs');
@@ -55,27 +35,38 @@ const { AgentAttachments } = require('../agent-attachments.cjs');
 const questions = require('../agent-questions.cjs');
 const network = require('../agent-network.cjs');
 const { identityKey } = require('../host-os.cjs');
+const { meter, delegated, streakOf, redactReply, runningJobs, callLabel, PAGE_MIN, ROUND_BUDGET, clip } = require('./service-common.cjs');
+// The kernel's other parts. Their methods are the service's own (see the end of this file).
+const { Channels } = require('./service-channels.cjs');
+const { Approvals } = require('./service-approvals.cjs');
+const { Traces } = require('./service-traces.cjs');
+const { ModelCalls } = require('./service-model.cjs');
+const { Checker } = require('./service-checker.cjs');
 
+const PARALLEL_LOOKS = 4;          // calls that only look, run side by side in one round (P49 R5)
+// Calls that only look at a server or the web: run side by side, and still run after the user speaks.
+function looksOnly(call) {
+  const name = call.function?.name;
+  if (name === 'inspect' || name === 'read_file' || name === 'web') return true;
+  if (name !== 'run') return false;
+  try { return isReadOnly(JSON.parse(call.function.arguments).command); } catch { return false; }
+}
+const APPROVAL_FRESH_MS = 10 * 60 * 1000;   // an approval given later than this is not carried out unseen (P49 R8)
 const SYNC_WAIT_SECONDS = 60;
 const OUTPUT_LIMIT = 8000;
 // What one round of tool calls may bring into the conversation. Reads and output past it come in
 // smaller pages (never less than PAGE_MIN), so reading many files at once cannot fill the context.
 const READ_PAGE = 16000;
-const ROUND_BUDGET = 48000;
-const PAGE_MIN = 2000;
 const MAX_EVENTS = 3000;
 // Conversations executing at the same time. A fuse, not a product limit: dozens of runs opening
 // connections to one host at once would trip sshd's MaxStartups (10 by default) and fail at random.
 const MAX_RUNS = 16;
-const RUNNING_STATES = new Set(['running']);
-
 const INSPECT = {
   overview: "printf '=== SYSTEM ===\\n'; uname -srm; grep PRETTY_NAME /etc/os-release 2>/dev/null; uptime; printf '\\n=== LOGIN ===\\n'; id 2>/dev/null; printf 'shell: %s\\n' \"$SHELL\"; printf 'available:'; for c in sudo systemctl rc-service apt-get dnf yum apk pacman zypper brew pkg docker podman nginx caddy apache2 httpd ufw firewall-cmd nft iptables bt 1pctl pm2 supervisorctl python3 node java php; do command -v $c >/dev/null 2>&1 && printf ' %s' $c; done; printf '\\n'; printf '\\n=== RESOURCES ===\\n'; nproc 2>/dev/null; free -m 2>/dev/null; df -hP -x tmpfs -x devtmpfs -x overlay 2>/dev/null; printf '\\n=== NETWORK ===\\n'; ip -brief address 2>/dev/null; ss -lntup 2>/dev/null | head -40; printf '\\n=== SERVICES ===\\n'; systemctl list-units --type=service --state=running --no-pager --no-legend 2>/dev/null | head -60; systemctl --failed --no-pager --no-legend 2>/dev/null",
   docker: "docker ps -a --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}\\t{{.Ports}}' 2>&1 | head -80; printf '\\n=== IMAGES ===\\n'; docker images --format 'table {{.Repository}}:{{.Tag}}\\t{{.Size}}' 2>&1 | head -60",
   service: target => `systemctl status --no-pager --lines=0 -- ${quote(target)} 2>&1 | head -20; printf '\\n=== LOG ===\\n'; journalctl -u ${quote(target)} -n 60 --no-pager 2>&1 | tail -60`,
   process: target => `ps -eo pid,ppid,user,stat,etime,pcpu,pmem,args | grep -F -- ${quote(target)} | grep -v 'grep -F' | head -40`,
 };
-
 // Failures that come from working over SSH rather than from the command itself, said with what to do:
 // otherwise a model tries the same thing again in other words.
 const SSH_FAILURES = [
@@ -91,39 +82,14 @@ function sshHint(exitCode, output) {
   if (known) return tr(known[1]);
   return exitCode === 127 ? tr('找不到命令：可能没有安装，也可能不在非登录 shell 的 PATH 里；用 command -v 或绝对路径确认') : '';
 }
-
-// What is kept of a reply: what the model wrote, redacted; provider fields (signatures and the like,
-// model.cjs) kept byte for byte, since the provider checks them when they go back (P49 R10).
-function redactReply(redact, message) {
-  const out = { ...message };
-  for (const key of ['content', 'reasoning_content']) if (typeof out[key] === 'string') out[key] = redact.text(out[key]);
-  if (out.tool_calls) out.tool_calls = out.tool_calls.map(call => ({ ...call, function: redact.deep(call.function) }));
-  return out;
-}
-
-function clip(text, limit) {
-  if (!text || text.length <= limit) return text || '';
-  const head = Math.floor(limit * 0.25);
-  return text.slice(0, head) + tr('\n…（省略 {0} 字符）…\n', text.length - limit) + text.slice(-(limit - head));
-}
-
-// What the model is told after its reply was cut off (model-facing, so Chinese like the prompts).
-function cutOffNote({ tools, content, thought }) {
-  const head = '[系统提醒，非用户消息] 你上一次的回复达到单次输出上限，被截断了。';
-  if (tools.length) return head + `其中的工具调用（${[...new Set(tools)].join('、')}）不完整，没有执行，服务器没有因此改动。不要原样重发，把它拆小：改已有文件用 edit_file，一次只改几处；很长的新文件先写骨架，再用 edit_file 分次补全；很长的脚本拆成几步。`;
-  if (content) return head + '从断开的地方直接接着写，不要重复已经写出的内容，也不要道歉或说明。其余部分尽量简短。';
-  return head + (thought ? '额度都用在了思考上，还没有给出任何内容。' : '还没有给出任何内容。') + '少想一些，直接给出下一步：一个简短的工具调用或简短的回答。';
-}
 // Redaction leaves these in what the model reads; written to a file they would replace the real secret.
 const REDACTED = /\[已隐藏(?:凭据|私钥|令牌)?\]/;
-
 // JSON with sorted keys: the same call written with its arguments in another order is the same call.
 function stable(value) {
   if (Array.isArray(value)) return '[' + value.map(stable).join(',') + ']';
   if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(k => JSON.stringify(k) + ':' + stable(value[k])).join(',') + '}';
   return JSON.stringify(value);
 }
-
 // How long the model may go on without the user. Counted since the user's last message, answer or
 // plan confirmation, across runs: allowing a risky step at the gate is not new input, so it neither
 // refills the budget nor forgets what has already failed.
@@ -131,10 +97,6 @@ function stable(value) {
 // again, longer each time (seconds; the last repeats), for up to `patience` seconds in all. The run
 // stays where it is meanwhile; past that it pauses (not fails) and carries on when told to continue.
 const MODEL_RETRY = { delays: [2, 5, 10, 20, 30, 60], patience: 600 };
-// A reply cut off by the output limit is gone on with, this many times in a row at most. When the
-// channel sets no limit, going on asks for a larger one than the service's default.
-const CUT_OFF_TRIES = 4;
-const RAISED_OUTPUT = 32768;
 // Work goes on as long as it gets somewhere: there is no setting for how long. Every REVIEW_EVERY calls
 // without a word from the user the model looks back at whether it does; MAX_ROUNDS is only the fuse
 // for one that never notices (the repeat brakes below stop the ordinary ways of going in circles).
@@ -143,31 +105,8 @@ const REVIEW_EVERY = 40;
 const REPEAT_FAILURES = 3;      // the same failing call (or the same refusal) this many times: stop
 const REPEAT_DISCONNECTS = 2;   // the same command dropped the connection this many times: stop
 const ATTEMPTS_KEPT = 200;
-function streakOf(task) {
-  return (task.streak ||= { rounds: 0, attempts: {}, reviewedAt: 0 });
-}
 function resetStreak(task) {
   task.streak = { rounds: 0, attempts: {}, reviewedAt: 0 };
-}
-
-// Model usage per conversation, for the meter on the assistant page: every call the conversation
-// paid for (its own rounds, the progress summary, the title), what went in and out, how long the
-// model took, and how big the last request was (the context the next one starts from).
-function meter(task, { result, model, ms, kind = 'round', failed = false }) {
-  const u = (task.usage ||= { calls: 0, failed: 0, prompt: 0, completion: 0, cached: 0, tokens: 0, ms: 0, lastPrompt: 0, models: {} });
-  u.ms += Math.max(0, Math.round(ms || 0));
-  if (failed) { u.failed++; return; }
-  const usage = result?.usage || {};
-  u.calls++;
-  u.prompt += usage.prompt || 0;
-  u.completion += usage.completion || 0;
-  u.cached += usage.cached || 0;
-  u.tokens += result?.tokens || 0;
-  if (kind === 'round' && usage.prompt) u.lastPrompt = usage.prompt;
-  if (model) {
-    u.models[model] = (u.models[model] || 0) + 1;
-    (u.modelTokens ||= {})[model] = (u.modelTokens[model] || 0) + (result?.tokens || 0);
-  }
 }
 
 class AgentService {
@@ -256,119 +195,6 @@ class AgentService {
     return this.store.configure(input);
   }
 
-  // timeout: one deadline (ms) for the whole check, for a caller that can't wait as long as a person.
-  async test({ id, timeout } = {}) {
-    const deadline = timeout ? AbortSignal.timeout(timeout) : null;
-    const channel = this.store.config.channels.find(c => c.id === (id || this.store.config.activeId));
-    if (!channel) throw new Error(tr('请先保存模型设置'));
-    const target = { baseUrl: channel.baseUrl, model: channel.model, apiKey: this.store.key(channel.id), maxOutput: channel.maxOutput || 0, effort: channel.effort || '' };
-    // First the plainest request (address, key, model), then the assistant's own kind (streamed, with a
-    // tool): a failure says which of the two, not only that something failed.
-    try {
-      await this.probe({ ...target, signal: deadline || AbortSignal.timeout(30000) });
-    } catch (error) {
-      // An address in a native protocol's form that the service does not offer: look for its
-      // OpenAI-compatible address and offer it; the person (or the agent that asked) decides.
-      if (!error.unsupported || deadline?.aborted) throw error;
-      const to = await this.findCompat(target, deadline);
-      if (!to) throw new Error(this.noCompat(error.message));
-      const protocol = model.protocolOf(channel.baseUrl);
-      return { ok: false, toolCalling: false, format: { channelId: channel.id, protocol, from: channel.baseUrl, to, message: error.message } };
-    }
-    let toolCalling;
-    const heard = {};
-    try {
-      toolCalling = await this.callsTool(target, deadline || AbortSignal.timeout(60000), heard);
-    } catch (error) {
-      if (deadline?.aborted) throw error;
-      throw new Error(tr('地址、密钥和模型都正常，但接口不接受助手使用的请求（流式输出、工具调用）：{0}', error.message));
-    }
-    return { ok: true, toolCalling, ...heard };
-  }
-
-  // Whether the model calls a tool when asked to: the assistant's own kind of request (streamed, with a tool).
-  // heard: takes effortRefused when the model does not accept the channel's thinking effort.
-  async callsTool(target, signal, heard = {}) {
-    const tool = define('connection_check', tr('测试工具调用'), {});
-    const result = await this.complete({ ...target, messages: [{ role: 'user', content: 'Call connection_check once with no arguments.' }], tools: [tool], signal });
-    if (result.effortRefused) heard.effortRefused = result.effortRefused;
-    return !!result.message.tool_calls?.some(call => call.function.name === 'connection_check');
-  }
-
-  // The OpenAI-compatible address of a native one that the service does not offer, tried with the
-  // same key and model the way the assistant asks (a plain request, then a tool call): the first
-  // that works, or '' when none does. Only addresses on the same origin (model.compatCandidates).
-  async findCompat({ baseUrl, model: name, apiKey }, signal) {
-    for (const candidate of model.compatCandidates(baseUrl)) {
-      const each = signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000);
-      try {
-        await this.probe({ baseUrl: candidate, model: name, apiKey, signal: each });
-        if (await this.callsTool({ baseUrl: candidate, model: name, apiKey }, each)) return candidate;
-      } catch { /* the next one */ }
-      if (signal?.aborted) return '';
-    }
-    return '';
-  }
-
-  noCompat(message) {
-    return tr('{0}。也没有找到这个服务可用的 OpenAI 兼容地址：请确认它提供哪种格式的接口，并在设置 → 模型里改填对应的地址', message);
-  }
-
-  // A channel's address changed to the OpenAI-compatible one found for it (findCompat): the key stays,
-  // as it goes to the same service. Only to an address that could have been found for the one it had.
-  moveChannel({ id, from, to }) {
-    if (!model.compatCandidates(from).includes(to)) throw new Error(tr('这个地址不能替换原来的地址'));
-    return this.store.configure({ op: 'address', id, from, to });
-  }
-
-  // Go on with an offered OpenAI-compatible address (accept), or stay stopped.
-  chooseFormat({ id, requestId, accept, credentials = {}, by = '', note = '' }) {
-    this.ensureHere(id);
-    if (this.runs.has(id)) throw new Error(tr('这个对话还在执行，可以直接补充要求，或先暂停'));
-    const task = this.store.get(id);
-    const offer = task.formatOffer;
-    if (offer?.status !== 'pending' || offer.id !== requestId) throw new Error(tr('这一步已经变化，请查看最新状态'));
-    const who = String(by || '').slice(0, 40);
-    const why = String(note || '').trim().slice(0, 500);
-    if (who) { offer.by = who; if (why) offer.note = why; }
-    if (!accept) {
-      offer.status = 'declined';
-      this.event(task, 'notice', who ? tr('{0} 决定不改用 OpenAI 兼容格式{1}', who, why ? tr('：') + why : '') : tr('没有改用 OpenAI 兼容格式，对话保持停止'));
-      this.store.save(task, true);
-      this.notify({ type: 'agent', taskId: task.id });
-      return task;
-    }
-    const channel = this.store.config.channels.find(c => c.id === offer.channelId);
-    if (channel?.baseUrl === offer.from) this.moveChannel({ id: channel.id, from: offer.from, to: offer.to });
-    else if (channel?.baseUrl !== offer.to) throw new Error(tr('这个模型通道已经改过或删除，请在设置 → 模型里检查后再继续'));
-    offer.status = 'accepted';
-    this.event(task, 'notice', who ? tr('{0} 选择改用 OpenAI 兼容格式，模型通道地址改为 {1}', who, offer.to) : tr('改用 OpenAI 兼容格式，模型通道地址改为 {0}', offer.to));
-    return this.resume({ id, credentials });
-  }
-
-  // Model names the API offers, as suggestions while a channel is filled in; nothing when it can't
-  // say (the name is typed by hand then). A saved key goes only to the address it was saved for.
-  // { models, error }: error says why there is no list, so the person knows whether to fix the
-  // address or the key, or just type the name.
-  async models({ baseUrl, apiKey, id } = {}) {
-    const base = String(baseUrl || '').trim().replace(/\/+$/, '');
-    const invalid = { models: [], error: tr('接口地址无效') };
-    let url;
-    try { url = new URL(base); } catch { return invalid; }
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return invalid;
-    let key = typeof apiKey === 'string' ? apiKey.trim() : '';
-    if (!key && id) {
-      const channel = this.store.config.channels.find(c => c.id === id);
-      if (channel?.baseUrl === base) { try { key = this.store.key(channel.id); } catch { key = ''; } }
-    }
-    try {
-      const models = await this.listModels({ baseUrl: base, apiKey: key, signal: AbortSignal.timeout(10000) });
-      return models.length ? { models } : { models, error: tr('接口返回的模型列表是空的') };
-    } catch (error) {
-      return { models: [], error: error?.name === 'TimeoutError' || error?.name === 'AbortError' ? tr('获取模型列表超时（10 秒）') : error?.message || tr('获取模型列表失败') };
-    }
-  }
-
   // context: extra material for the model only (e.g. the terminal screen); redacted at launch,
   // never shown as the user's message. origin 'terminal': answers are shown as plain text in a terminal.
   // channelId: a model channel for this conversation only; without it, the one in use.
@@ -450,54 +276,6 @@ class AgentService {
     }
     this.store.save(task, true);
     return { added: fresh, pending: this.runs.has(id) };
-  }
-
-  // Give a conversation a model channel of its own ('' : back to the one in use). What was said and
-  // done stays; a run in progress goes on with it from its next call — at once when it is waiting for
-  // a model that is down. by: who chose it, when it was not the person in this window.
-  setChannel({ id, channelId = '', by = '' }) {
-    this.ensureHere(id);
-    const task = this.store.get(id);
-    if (typeof channelId !== 'string' || (channelId && !this.store.hasChannel(channelId))) throw new Error(tr('通道不存在'));
-    const run = this.runs.get(id);
-    const before = run ? (run.nextChannel || run.settings).channelId : this.store.settingsFor(task.channelId).channelId;
-    const next = this.channelFor(channelId);   // throws when its key can't be read: nothing has changed then
-    if (channelId) task.channelId = channelId; else delete task.channelId;
-    if (next.channelId !== before) {
-      const name = this.store.config.channels.find(c => c.id === next.channelId)?.name || '';
-      const who = String(by || '').slice(0, 40);
-      this.event(task, 'notice', who ? tr('{0} 把这个对话的模型换成 {1}（{2}）', who, name, next.model) : tr('这个对话的模型换成 {0}（{1}）', name, next.model));
-      if (run) {
-        run.nextChannel = next;
-        run.wake?.();
-        if (run.attempt && !run.attempt.heard) run.attempt.abort.abort();   // nothing has come back yet: don't wait for it
-      }
-    } else if (run && next.channelId === run.settings.channelId) delete run.nextChannel;
-    this.store.save(task, true);
-    this.notify({ type: 'agent', taskId: task.id });
-    return { channelId: task.channelId || '' };
-  }
-
-  // A channel as a run uses it: address, model and key, with the fallback's if that key can be read.
-  channelFor(channelId) {
-    const settings = structuredClone(this.store.settingsFor(channelId));
-    settings.key = this.store.key(settings.channelId);
-    if (settings.fallback) {
-      try { settings.fallback.key = this.store.key(settings.fallback.channelId); } catch { delete settings.fallback; }
-    }
-    return settings;
-  }
-
-  // Go on with another channel within a run.
-  useChannel(run, { key, fallback, ...channel }) {
-    run.redact.add([key, fallback?.key]);
-    Object.assign(run.settings, channel);
-    if (fallback) run.settings.fallback = fallback; else delete run.settings.fallback;
-    run.key = key;
-    delete run.raisedOutput;
-    delete run.task.contextFit;   // measured on the other model
-    delete run.task.outage;
-    run.task.model = run.settings.model;
   }
 
   followup({ id, message, attachmentIds = [] }) {
@@ -652,157 +430,6 @@ class AgentService {
     task.interaction = null;
     this.launch(task, credentials);
     return task;
-  }
-
-  // Work done and something temporary left on the servers: ask whoever started the conversation
-  // (the person, or the delegating agent) whether to clean it up. Temporary is what this
-  // conversation made only for the work (footprint.attribute), or what the assistant named as such
-  // in its report; results and other programs' changes are never a reason to ask. Once per piece of
-  // work: not after a run that was itself the cleanup, nor when this run changed nothing. The caller notifies.
-  offerCleanup(run) {
-    const { task } = run;
-    if (this.runs.has(task.id) || task.status !== 'completed' || run.cleaning || !run.based.size) return;
-    const hosts = new Set(Object.entries(task.footprint || {})
-      .filter(([hostId, record]) => task.hostIds.includes(hostId) && record.result
-        && (record.temporary ? record.temporary.length : !footprint.empty(record.result)))   // records from before 3.2.4 have no split
-      .map(([hostId]) => hostId));
-    for (const item of task.report?.temporary || []) {
-      const hostId = item.hostId || (run.based.size === 1 ? [...run.based][0] : null);
-      if (hostId && task.hostIds.includes(hostId)) hosts.add(hostId);
-    }
-    if (!hosts.size) return;
-    task.cleanupOffer = { id: randomUUID(), status: 'pending', at: now(), hostIds: [...hosts] };
-    this.store.save(task, true);
-  }
-
-  // Clean up after the work: an ordinary request to the assistant, which has the record of what was
-  // left in its state and decides itself what was temporary. Its commands pass the guard and the risk
-  // gate like any other. Accepting an offer, the clean-up button and clean_up_leftovers all come here.
-  cleanup({ id, credentials = {}, requestId, by = '', note = '' }) {
-    this.ensureIdle(id);
-    const task = this.store.get(id);
-    const offer = task.cleanupOffer;
-    if (requestId && (offer?.status !== 'pending' || offer.id !== requestId)) throw new Error(tr('这一步已经变化，请查看最新状态'));
-    if (offer?.status === 'pending') {
-      offer.status = 'accepted';
-      const who = String(by || '').slice(0, 40);
-      if (who) { offer.by = who; if (note) offer.note = String(note).trim().slice(0, 500); }
-    }
-    task.cleaning = true;
-    return this.resume({ id, message: tr(CLEAN_REQUEST), credentials });
-  }
-
-  declineCleanup({ id, requestId, by = '', note = '' }) {
-    this.ensureHere(id);
-    if (this.runs.has(id)) throw new Error(tr('这个对话还在执行，可以直接补充要求，或先暂停'));
-    const task = this.store.get(id);
-    const offer = task.cleanupOffer;
-    if (offer?.status !== 'pending' || offer.id !== requestId) throw new Error(tr('这一步已经变化，请查看最新状态'));
-    offer.status = 'declined';
-    const who = String(by || '').slice(0, 40);
-    const why = String(note || '').trim().slice(0, 500);
-    if (who) { offer.by = who; if (why) offer.note = why; }
-    this.event(task, 'notice', who ? tr('{0} 决定保留留在服务器上的东西{1}', who, why ? tr('：') + why : '') : tr('保留留在服务器上的东西，没有清理'));
-    this.store.save(task, true);
-    return task;
-  }
-
-  // A host's security level and the extra rules it turns on (read live: making a host stricter
-  // takes effect at the next step, also in a conversation that is running).
-  hostLevel(hostId) {
-    let level = 'standard';
-    try { level = this.hosts.get(hostId)?.securityLevel || 'standard'; } catch {}
-    return { level, rules: levelRules(level, this.store.settings.securityLevels) };
-  }
-
-  // The script files a command runs, read from the server (P49 R1): the risk rules judge their
-  // content as they judge the command, and an approval is bound to that content. The scripts they
-  // run are read too, two levels down. What cannot be read whole is reported as a problem.
-  async scriptsOf(run, hostId, command) {
-    const found = [], seen = new Set();
-    const queue = scriptTargets(command).map(target => ({ ...target, depth: 0 }));
-    while (queue.length) {
-      const target = queue.shift();
-      if (seen.has(target.path)) continue;
-      if (found.length >= SCRIPT_FILES) { found.push({ path: target.path, problem: tr('调用的脚本太多，没有逐个检查') }); break; }
-      seen.add(target.path);
-      const script = { path: target.path, kind: target.kind };
-      found.push(script);
-      if (target.unresolved) { script.problem = tr('路径取决于变量、通配符或无法确定的目录，无法事先读取'); continue; }
-      if (target.rewritten) { script.problem = tr('同一条命令里先写入再运行，无法事先读取将要运行的内容'); continue; }
-      try {
-        const file = await run.remote.readFile(hostId, target.path, SCRIPT_LIMIT);
-        if (file.truncated || file.sha256 == null) { script.problem = tr('超过 64 KB，无法完整检查'); continue; }
-        Object.assign(script, { sha256: file.sha256, content: file.content });
-        if (target.depth < 2) queue.push(...scriptTargets(file.content).map(next => ({ ...next, depth: target.depth + 1 })));
-      } catch (error) {
-        // A compiled program run by its path is judged by its name, as an installed one is.
-        if (error.binary && target.kind === 'direct') { script.program = true; continue; }
-        script.problem = tr('无法读取（{0}）', clip(String(error.message || error), 200));
-      }
-    }
-    return found.filter(script => !script.program);
-  }
-
-  // Why running these scripts needs approval, or ''.
-  scriptReason(scripts, level) {
-    for (const script of scripts) {
-      if (script.problem) return tr('运行内容无法检查的脚本 {0}：{1}', script.path, script.problem);
-      const risk = scriptRisk(script.content, script.kind, level);
-      if (risk) return tr('脚本 {0} 中：{1}', script.path, risk);
-    }
-    return '';
-  }
-
-  // Risk gate (see risk.cjs): hold a dangerous call until the user allows exactly this call. A command
-  // is judged with what it runs that its text does not show: script files by their content, and forms
-  // whose content cannot be known beforehand (decoded, eval, piped into a shell) always.
-  async holdForApproval(run, name, args, event) {
-    const { task } = run;
-    const outside = this.outsideScope(run, name, args);
-    const level = this.hostLevel(args.hostId);
-    const scripts = name === 'run' ? await this.scriptsOf(run, args.hostId, args.command) : [];
-    const risk = riskOf(name, args, level) || (name === 'run' ? opaqueExecution(args.command) || inlineProgramRisk(args.command) || this.scriptReason(scripts, level) : null);
-    const reason = name === 'scope' ? tr('开工前对齐范围')
-      : [risk, outside.length ? tr('超出约定范围：{0}{1}', outside.slice(0, 5).join(tr('、')), outside.length > 5 ? tr(' 等') : '') : ''].filter(Boolean).join(tr('；'));
-    if (!reason) return null;
-    const key = createHash('sha256').update(approvalKey(name, args, scripts)).digest('hex');
-    const approved = (task.approvals || []).indexOf(key);
-    if (approved >= 0) { task.approvals.splice(approved, 1); return null; }   // allowed once
-    // Looks run side by side: another of this group is already waiting for the user, who answers one step at a time.
-    if (task.status !== 'running') return { notExecuted: true, status: 'refused', error: tr('任务已暂停等待用户，本工具未执行') };
-    // Waiting for the user ends this run, and with it whatever still runs over its connections: a change
-    // under way would be cut off halfway. It ends first.
-    if (runningJobs(run).some(job => !run.lookingJobs.has(job.id))) {
-      throw Object.assign(new Error(tr('这一步需要用户确认，而还有命令在运行，等待确认会中断它。先 wait 等它结束或 cancel，再调用这一步')), { refused: true });
-    }
-    const request = {
-      id: randomUUID(), kind: 'approval', status: 'pending', key, reason, tool: name, hostId: args.hostId, at: Date.now(),
-      ...(args.purpose ? { purpose: run.redact.text(args.purpose) } : {}),
-      ...(name === 'run' ? { command: run.redact.text(args.command) } : name === 'upload' ? { path: tr('{0}（上传附件）', args.directory) }
-        : name === 'scope' ? { scope: run.redact.deep({ summary: args.summary, change: args.change, keep: args.keep }), command: run.redact.text(scopeText(args)) } : { path: args.path }),
-      ...(name === 'edit_file' ? { changes: clip(run.redact.text(editsText(args.edits)), 6000) } : {}),
-      // What the approver must see to judge it: each script the command runs, as it is now.
-      ...(scripts.length ? { scripts: scripts.map(script => ({ path: script.path, ...(script.problem ? { problem: script.problem } : { content: clip(run.redact.text(script.content), 6000) }) })) } : {}),
-      ...(outside.length ? { outside } : {}),
-    };
-    // read: how much of the file the model had seen; the run that carries this out starts without it.
-    this.held.set(task.id, { key, name, args: structuredClone(args), read: FILE_WRITES.has(name) ? run.read.get(args.hostId + '\0' + args.path) : undefined });
-    task.interaction = request;
-    task.status = 'awaiting_approval';
-    this.event(task, 'approval-request', reason, { request: structuredClone(request), toolEvent: event.id });
-    return { notExecuted: true, waitingForUser: true, status: 'awaiting_approval', reason: tr('需要用户确认：{0}', reason) };
-  }
-
-  // Delegated change work, past its agreed scope: what it would change that was there before (a file
-  // written over, or a path a command writes to) and is neither in the scope nor made by this conversation.
-  outsideScope(run, name, args) {
-    const { task } = run;
-    if (!delegated(task) || !task.scope || !args.hostId) return [];
-    const where = { change: task.scope.change, created: task.created || [], scratch: [footprint.workDirectory(task.id)] };
-    if (FILE_WRITES.has(name)) return name === 'write_file' && args.sha256 === 'missing' ? [] : scope.outside([args.path], where);
-    if (name === 'run') return scope.outside(scope.writeTargets(args.command), where);
-    return [];
   }
 
   // How many failures since the requester last spoke make the assistant stop and report: the
@@ -1211,247 +838,6 @@ class AgentService {
         this.event(task, 'notice', task.notice);
       }
     }
-  }
-
-  // Room left for one tool result in this round, up to `most` characters.
-  room(run, most) {
-    const scale = memory.scaleOf(run.task);
-    return Math.floor(Math.max(PAGE_MIN, Math.min(most * scale, ROUND_BUDGET * scale - (run.taken || 0), run.share || Infinity)));
-  }
-
-  // The model refused the conversation as longer than its context window: halve what is sent of it
-  // (memory.cjs), from now on in this conversation, and summarise what no longer fits. False when
-  // it is already as short as it gets.
-  async shrink(run, tools) {
-    const { task, settings } = run;
-    const scale = memory.scaleOf(task) / 2;
-    if (scale < memory.limits.SCALE_MIN) return false;
-    task.contextFit = { model: settings.model, scale };
-    await this.manageContext(run, tools);
-    this.store.save(task);
-    return true;
-  }
-
-  async callModel(run, tools) {
-    const { task, settings, controller } = run;
-    let base = this.context(run);
-    const revision = task.inputRevision || 0;
-    let messages = base;
-    let outage = null;   // { since, tries, event }: the endpoint has been failing since
-    // A reply cut off by the output limit: the text so far (the rest is joined to it, so the
-    // conversation keeps one whole reply), its place in the conversation, and how often in a row.
-    const cut = { text: '', event: null, tries: 0 };
-    for (;;) {
-      if (run.nextChannel) {   // changed meanwhile (setChannel)
-        const next = run.nextChannel;
-        delete run.nextChannel;
-        this.useChannel(run, next);
-        if (outage) this.editEvent(task, outage.event, tr('模型接口不可用，重试 {0} 次后换用 {1}。', outage.tries, settings.model));
-        outage = null;
-        const note = messages.slice(base.length);
-        base = this.context(run);
-        messages = [...base, ...note];
-      }
-      let event = cut.event;
-      let thinking = '', thinkingSent = 0;
-      const started = Date.now();
-      const attempt = run.attempt = { abort: new AbortController(), heard: false };
-      try {
-        const result = await this.complete({
-          baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, messages, tools,
-          maxOutput: settings.maxOutput || run.raisedOutput || 0, effort: settings.effort || '',
-          signal: AbortSignal.any([controller.signal, attempt.abort.signal]),
-          // Live thinking preview: a redacted rolling window, last line only, at most ~4 updates a second.
-          onReasoning: text => {
-            attempt.heard = true;
-            thinking = (thinking + text).slice(-400);
-            const now = Date.now();
-            if (now - thinkingSent < 250 || (!thinkingSent && thinking.trim().length < 12)) return;
-            thinkingSent = now;
-            const line = run.redact.text(thinking).split('\n').map(l => l.trim()).filter(Boolean).at(-1) || '';
-            this.notify({ type: 'agent-thinking', taskId: task.id, preview: line.slice(-120) });
-          },
-          onText: text => {
-            attempt.heard = true;
-            if (!event) event = this.event(task, 'assistant', '', { streaming: true });
-            const safe = run.redact.text(text);
-            event.content += safe;
-            this.notify({ type: 'agent-delta', taskId: task.id, eventId: event.id, text: safe });
-          },
-        });
-        if (cut.text) result.message.content = cut.text + (result.message.content || '');
-        const content = result.message.content;
-        if (content) {
-          event ||= this.event(task, 'assistant', '');
-          event.content = run.redact.text(content);
-        }
-        if (event) { event.streaming = false; this.store.save(task); }
-        delete task.outage;
-        if (result.effortRefused) {
-          const note = tr('{0} 不支持所选的思考强度，按服务的默认强度运行。', settings.model);
-          if (!task.events.some(e => e.type === 'notice' && e.content === note)) this.event(task, 'notice', note);   // once per conversation
-        }
-        if (outage) this.editEvent(task, outage.event, tr('模型接口一度不可用，重试 {0} 次后恢复。', outage.tries));
-        meter(task, { result, model: settings.model, ms: Date.now() - started });
-        return { ...result, event };
-      } catch (error) {
-        if (attempt.abort.signal.aborted && !controller.signal.aborted) continue;   // given up for another channel
-        if (error.truncated && !controller.signal.aborted) {
-          const part = error.truncated;
-          meter(task, { result: part, model: settings.model, ms: Date.now() - started });
-          task.tokens += part.tokens;
-          outage = null;
-          // Text alone is kept and gone on with; the words before a cut-off tool call are said again with it.
-          if (part.content && !part.tools.length) cut.text += part.content;
-          if (cut.text) {
-            cut.event = event || this.event(task, 'assistant', '', { streaming: true });
-            cut.event.content = run.redact.text(cut.text);
-          } else if (event) task.events = task.events.filter(e => e !== event);
-          this.store.save(task);
-          this.notify({ type: 'agent', taskId: task.id });
-          const partial = { message: { role: 'assistant', content: cut.text || null }, tokens: 0, usage: part.usage, event: cut.event };
-          if (revision !== (task.inputRevision || 0)) {   // the user has spoken meanwhile: the loop drops this reply
-            if (cut.event) cut.event.streaming = false;
-            return partial;
-          }
-          if (++cut.tries >= CUT_OFF_TRIES) {
-            if (cut.event) { cut.event.streaming = false; task.messages.push(run.redact.deep(partial.message)); }
-            const cap = settings.maxOutput || run.raisedOutput;
-            throw Object.assign(new Error(tr('模型的回复连续 {0} 次达到输出上限{1}，先停下来，进度已保存。可以在设置 → 模型里调高这个通道的单次输出上限，或换用输出上限更大的模型，再继续。', cut.tries, cap ? tr('（{0} tokens）', cap) : '')), { cutOff: true });
-          }
-          if (!settings.maxOutput && run.raisedOutput === undefined) run.raisedOutput = RAISED_OUTPUT;
-          task.rounds++;
-          streakOf(task).rounds++;
-          messages = [...base, ...(cut.text ? [{ role: 'assistant', content: run.redact.text(cut.text) }] : []), { role: 'user', content: cutOffNote(part) }];
-          continue;
-        }
-        // The service refuses the larger limit asked for here, not one the person set (too large for the model,
-        // or for the credit left: some reserve it up front): back to its default.
-        if (run.raisedOutput && !settings.maxOutput && [400, 402, 422].includes(error.status) && !controller.signal.aborted) {
-          run.raisedOutput = 0;
-          // Refused because reply and conversation together do not fit: the window was what cut it off.
-          if (error.overflow && await this.shrink(run, tools)) {
-            const note = messages.slice(base.length);
-            base = this.context(run);
-            messages = [...base, ...note];
-          }
-          continue;
-        }
-        if (error.overflow && !controller.signal.aborted) {
-          meter(task, { model: settings.model, ms: Date.now() - started, failed: true });
-          if (!await this.shrink(run, tools)) {
-            throw Object.assign(new Error(tr('对话已经整理到最短，仍然超出模型的上下文窗口，先停下来，进度已保存。请换用上下文更大的模型，或调大自建模型的上下文长度，再继续。')), { cutOff: true });
-          }
-          const note = messages.slice(base.length);
-          base = this.context(run);
-          messages = [...base, ...note];
-          continue;
-        }
-        // Nothing more to say after a cut: the text so far was the whole reply.
-        if (cut.text && error.empty && !controller.signal.aborted) {
-          cut.event.streaming = false;
-          this.store.save(task);
-          return { message: { role: 'assistant', content: cut.text }, tokens: 0, usage: {}, event: cut.event };
-        }
-        if (!controller.signal.aborted) meter(task, { model: settings.model, ms: Date.now() - started, failed: true });
-        if (cut.event) cut.event.content = run.redact.text(cut.text);   // the next attempt goes on from here
-        else if (event) task.events = task.events.filter(e => e !== event);
-        // The address does not offer its protocol (Anthropic or Responses): find its OpenAI-compatible
-        // address, then stop for a person to choose (launch); never switched without being asked.
-        const protocol = model.protocolOf(settings.baseUrl);
-        if (error.unsupported && protocol !== 'chat' && !controller.signal.aborted) {
-          this.notify({ type: 'agent-thinking', taskId: task.id, preview: tr('接口不支持 {0} 格式，正在检查能否改用 OpenAI 兼容格式…', model.PROTOCOL_NAMES[protocol]) });
-          const to = await this.findCompat({ baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key }, controller.signal);
-          if (controller.signal.aborted) throw error;
-          if (!to) throw Object.assign(new Error(this.noCompat(error.message)), { modelRefused: true });
-          throw Object.assign(error, { formatOffer: { channelId: settings.channelId, protocol, from: settings.baseUrl, to } });
-        }
-        // Rate-limited or out of quota: switch this run to the fallback channel, once.
-        const fallback = settings.fallback;
-        if (!controller.signal.aborted && [402, 429].includes(error.status) && fallback) {
-          const note = tr('{0} 限流或额度用完，改用备用通道的 {1}。', settings.model, fallback.model);
-          if (!task.events.some(e => e.type === 'notice' && e.content === note)) this.event(task, 'notice', note);   // once per conversation
-          this.useChannel(run, fallback);
-          outage = null;
-          continue;
-        }
-        if (controller.signal.aborted) throw error;
-        if (run.nextChannel) continue;
-        if (!error.retryable) {
-          if (error.status || error.retryable === false) error.modelRefused = true;   // key, quota, model name: another channel may work
-          throw error;
-        }
-        outage ||= { since: Date.now(), tries: 0, event: null };
-        const { delays, patience } = this.modelRetry;
-        const delay = delays[Math.min(outage.tries, delays.length - 1)] * 1000;
-        if (Date.now() - outage.since + delay > patience * 1000) throw Object.assign(error, { unavailable: Math.max(1, Date.now() - outage.since) });
-        outage.tries++;
-        // For whoever handed the work over: they can check the models and choose another one meanwhile.
-        task.outage = { since: new Date(outage.since).toISOString(), tries: outage.tries, model: settings.model, error: run.redact.text(error.message).slice(0, 300) };
-        const text = tr('模型接口暂时不可用（{0}），{1} 秒后第 {2} 次重试…', run.redact.text(error.message).slice(0, 160), Math.round(delay / 1000), outage.tries);
-        if (outage.event) this.editEvent(task, outage.event, text); else outage.event = this.event(task, 'notice', text);
-        await new Promise(resolve => {
-          const timer = setTimeout(resolve, delay);
-          run.wake = () => { clearTimeout(timer); resolve(); };
-          controller.signal.addEventListener('abort', run.wake, { once: true });
-        });
-        delete run.wake;
-        controller.signal.throwIfAborted();
-      }
-    }
-  }
-
-  // last: the closing message (the per-round state, or the request for a progress summary).
-  context(run, last) {
-    const { task } = run;
-    const name = id => run.resources.find(h => h.id === id)?.name || id;
-    const tail = last ?? prompt.tail({
-      task, roundsLeft: this.maxRounds - streakOf(task).rounds,
-      work: { since: run.startedAt, calls: streakOf(task).rounds, lastSaid: [...task.events].reverse().find(e => e.type === 'user')?.at },
-      unverified: this.unverified(run).map(name),
-      approvedPlan: task.approvedPlan,
-      footprints: Object.entries(task.footprint || {})
-        .filter(([hostId, record]) => task.hostIds.includes(hostId) && record.result)
-        .map(([hostId, record]) => ({ name: name(hostId), at: record.scannedAt, text: footprintText(record) })),
-    });
-    const memo = memory.memoryMessage(task, name);
-    return [
-      { role: 'system', content: prompt.system(task.mode, prompt.standing({ task, hosts: run.resources })) },
-      task.messages[0],
-      ...(memo ? [memo] : []),
-      ...memory.history(task),
-      { role: 'user', content: tail },
-    ];
-  }
-
-  // Keep a long conversation within what the model handles well (see memory.cjs). Compacting asks
-  // the model, with the same tools and prefix (so the request is mostly cached), for a progress
-  // summary; if that fails, the user's words, the plan and the file record are still carried.
-  async manageContext(run, tools) {
-    const { task, settings, controller } = run;
-    memory.advanceSlim(task);
-    const cut = memory.compactionPoint(task);
-    if (!cut) return;
-    this.notify({ type: 'agent-thinking', taskId: task.id, preview: tr('整理较早的对话…') });
-    const started = Date.now();
-    try {
-      const result = await this.complete({
-        baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, tools, maxOutput: settings.maxOutput || run.raisedOutput || 0, effort: settings.effort || '',
-        messages: this.context(run, memory.SUMMARY_REQUEST), signal: controller.signal,
-      }).catch(error => {   // a summary cut off near its end is still better than none
-        if (!error.truncated?.content) throw error;
-        return { message: { content: error.truncated.content }, tokens: error.truncated.tokens, usage: error.truncated.usage };
-      });
-      task.tokens += result.tokens;
-      meter(task, { result, model: settings.model, ms: Date.now() - started, kind: 'summary' });
-      const summary = run.redact.text(result.message.content || '').trim().slice(0, 8000);
-      if (summary) task.memory = { summary, at: now() };
-    } catch (error) {
-      if (controller.signal.aborted) throw error;   // otherwise carry on with the previous summary, if any
-    }
-    task.contextStart = cut;
-    task.slimUntil = Math.max(task.slimUntil || 0, cut);
-    this.store.save(task);
   }
 
   deliverFollowups(task) {
@@ -1869,74 +1255,6 @@ class AgentService {
     return { outcome };
   }
 
-  // The independent check (P49 R3): a fresh context with what was asked and what was claimed, the
-  // conversation's own model, only looking tools, at most VERIFY_ROUNDS calls. Never changes anything.
-  async checkIndependently(run, args) {
-    const { task, settings, controller } = run;
-    const name = id => run.resources.find(h => h.id === id)?.name || id;
-    const said = task.events.filter(e => e.type === 'user' || e.type === 'answer').map(e => clip(e.content, 2000)).slice(-12);
-    const changes = [...run.changed.keys()].map(hostId => ({ name: name(hostId), text: footprintText(task.footprint?.[hostId] || {}) || tr('（没有统计结果）') }));
-    const brief = prompt.verifyBrief({ said, checks: task.approvedPlan?.checks, progress: task.progress?.items, changes, report: args });
-    const hosts = run.resources.map(h => `${h.id}（${h.name}）`).join('；');
-    const messages = [{ role: 'system', content: prompt.VERIFY }, { role: 'user', content: run.redact.text(brief) + '\n主机：' + hosts }];
-    const event = this.event(task, 'verify', '', { status: 'running', steps: [] });
-    let verdict = { result: 'unclear', findings: [tr('核验没有在限定次数内得出结论')] };
-    try {
-      for (let round = 0; round < VERIFY_ROUNDS; round++) {
-        controller.signal.throwIfAborted();
-        if (round === VERIFY_ROUNDS - 1) messages.push({ role: 'user', content: '这是最后一次调用：现在就用 verdict 给出结论。' });
-        const response = await this.complete({ baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, messages, tools: VERIFY_TOOLS, maxOutput: settings.maxOutput || 0, effort: settings.effort || '', signal: controller.signal });
-        task.tokens += response.tokens || 0;
-        const message = redactReply(run.redact, response.message);
-        messages.push(message);
-        const calls = response.message.tool_calls || [];
-        if (!calls.length) { messages.push({ role: 'user', content: '用工具查看，查清楚后调用 verdict。' }); continue; }
-        let done = false;
-        for (const call of calls) {
-          let out;
-          try {
-            const a = JSON.parse(call.function.arguments || '{}');
-            if (call.function.name === 'verdict') {
-              validate(VERIFY_TOOLS[3].function.parameters, a);
-              verdict = { result: a.result, findings: a.result === 'passed' ? [] : a.findings.filter(Boolean).slice(0, 8) };
-              if (verdict.result !== 'passed' && !verdict.findings.length) verdict.findings = [tr('核验员没有写明原因')];
-              done = true; out = { ok: true };
-            } else {
-              out = await this.verifyLook(run, call.function.name, a);
-              event.steps.push({ label: callLabel(call), ok: !out.error && (out.exitCode === undefined || out.exitCode === 0) });
-            }
-          } catch (error) {
-            out = { error: error.message };
-            if (call.function.name !== 'verdict') event.steps.push({ label: callLabel(call), ok: false });
-          }
-          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(out) });
-        }
-        this.store.save(task);
-        this.notify({ type: 'agent', taskId: task.id });
-        if (done) break;
-      }
-    } catch (error) {
-      if (controller.signal.aborted) throw error;
-      verdict = { result: 'unclear', findings: [tr('核验没有完成：{0}', clip(String(error.message || error), 300))] };
-    }
-    Object.assign(event, { status: verdict.result, findings: verdict.findings, finishedAt: now() });
-    this.store.save(task);
-    this.notify({ type: 'agent', taskId: task.id });
-    return verdict;
-  }
-
-  // One look for the independent check: the host must be the task's, a command must only look.
-  async verifyLook(run, name, args) {
-    const tool = VERIFY_TOOLS.find(t => t.function.name === name);
-    if (!tool) throw new Error(tr('核验只能查看：inspect、read_file、只读命令'));
-    validate(tool.function.parameters, args);
-    if (!run.task.hostIds.includes(args.hostId)) throw new Error(tr('主机不在本任务范围内'));
-    if (name === 'run' && (!isReadOnly(args.command) || riskOf('run', args) || opaqueExecution(args.command) || inlineProgramRisk(args.command))) throw new Error(tr('核验只能执行只读命令，这条命令可能改动服务器，没有执行'));
-    run.taken = 0;
-    const result = await this.dispatch(run, name, name === 'run' ? { hostId: args.hostId, command: args.command, timeoutSeconds: 60 } : args);
-    return run.redact.deep(result);
-  }
-
   // ---- bookkeeping (done by the program, not the model) ----------------------
   tick() {
     return ++this.sequence;
@@ -2040,90 +1358,6 @@ class AgentService {
   }
 
   // ---- footprint (see footprint.cjs) --------------------------------------------
-  // Before the first change on a host in a run: make sure the host holds this task's baseline. A
-  // record, never a gate: when it cannot be taken the change still goes ahead and the gap is shown.
-  async footprintBaseline(run, hostId) {
-    const { task } = run;
-    if (run.based.has(hostId) || typeof run.remote.quietRun !== 'function') return;
-    run.based.add(hostId);
-    const record = ((task.footprint ||= {})[hostId] ||= {});
-    record.identity = identityKey(this.hosts.get(hostId));
-    try {
-      const { stdout } = await run.remote.quietRun(hostId, footprint.baselineScript(task.id), 60);
-      if (/^@@baseline/m.test(stdout)) {
-        if (record.baselineAt) record.restarted = now();   // the old one was gone (the server restarted?)
-        record.baselineAt = now();
-        delete record.error;
-      } else if (/^@@exists/m.test(stdout)) {
-        record.baselineAt ||= now();
-        delete record.error;
-      } else {
-        record.error = /^@@error (.*)$/m.exec(stdout)?.[1] || tr('没能记录改动前的状态');
-      }
-    } catch (error) {
-      if (run.controller.signal.aborted) throw error;
-      record.error = tr('没能记录改动前的状态：') + error.message;
-    }
-    this.store.save(task);
-  }
-
-  // After a run: compare each host it changed with the baseline. In the host's queue, so the picture
-  // is not taken halfway through another conversation's change.
-  async scanFootprints(run) {
-    const { task } = run;
-    for (const hostId of run.based) {
-      const record = task.footprint?.[hostId];
-      if (!record?.baselineAt) continue;
-      try {
-        const { stdout } = await this.withHostLock(hostId, () => run.remote.quietRun(hostId, footprint.scanScript(task.id), 120));
-        const result = footprint.parseScan(stdout);
-        if (result.missing) { record.missing = true; record.result = null; delete record.others; delete record.temporary; }
-        else {
-          const split = footprint.attribute(result, this.trail(task, hostId));
-          record.result = run.redact.deep(split.ours);
-          if (split.others) record.others = run.redact.deep(split.others); else delete record.others;
-          record.temporary = run.redact.deep(split.temporary);
-          delete record.missing;
-        }
-        record.scannedAt = now();
-        delete record.error;
-      } catch (error) {
-        record.error = tr('没能统计留下的改动：') + error.message;
-      }
-    }
-    this.store.save(task, true);
-    this.notify({ type: 'agent', taskId: task.id });
-  }
-
-  // What this conversation itself did on a host, for telling its changes from everyone else's:
-  // the commands it ran, the paths it wrote or uploaded to, files the requester handed over, and
-  // its results (the agreed scope, the paths it reported).
-  trail(task, hostId) {
-    const commands = [], paths = [], existed = [];
-    for (const e of task.events || []) {
-      if (e.type !== 'tool' || e.args?.hostId !== hostId || e.status === 'refused') continue;
-      if (e.name === 'run' && typeof e.args.command === 'string') commands.push(e.args.command);
-      if (FILE_WRITES.has(e.name) && typeof e.args.path === 'string') { paths.push(e.args.path); if (e.args.sha256 && e.args.sha256 !== 'missing') existed.push(e.args.path); }
-      if (e.name === 'upload' && typeof e.args.directory === 'string') paths.push(e.args.directory);
-    }
-    const arrived = task.arrived?.[hostId] || [];
-    const only = task.hostIds.length === 1;
-    const reported = (task.report?.artifacts || []).filter(a => a.hostId === hostId || (!a.hostId && only)).map(a => a.value);
-    return { commands, paths: [...paths, ...arrived], existed, kept: [...(task.scope?.change || []), ...reported, ...arrived] };
-  }
-
-  // A connection to the hosts that hold a task's footprint, refused when a host now points elsewhere.
-  footprintRemote(task, hostIds, credentials) {
-    const routes = new Map();
-    const auth = {};
-    for (const hostId of hostIds) {
-      const record = task.footprint?.[hostId];
-      if (!task.hostIds.includes(hostId) || !record) throw new Error(tr('主机不在这个对话里'));
-      if (record.identity && identityKey(this.hosts.get(hostId)) !== record.identity) throw new Error(tr('主机连接信息已变化，不能按旧记录清理'));
-      this.addRoute(hostId, routes, auth, credentials);
-    }
-    return this.remoteFactory({ routes, credentials: auth, verify: this.verify, signal: new AbortController().signal, recoveryId: task.id });
-  }
 
   recordChange(task, record) {
     const list = record.kind === 'staging' ? task.stagingChanges : task.fileChanges;
@@ -2182,30 +1416,16 @@ class AgentService {
   }
 }
 
-// The record as the assistant reads it: its own part, what of it looks temporary, and the rest.
-function footprintText(record) {
-  return [
-    footprint.brief(record.result),
-    record.temporary?.length ? tr('看起来是临时的：{0}', record.temporary.join(tr('；'))) : '',
-    footprint.othersBrief(record.others),
-  ].filter(Boolean).join('\n');
-}
-
-// Commands still running on the hosts of this run; they end with its connections.
-function runningJobs(run) { return [...(run.remote.jobs?.values() || [])].filter(job => RUNNING_STATES.has(job.status)); }
-
-// Another agent is the requester (delegation over MCP).
-function delegated(task) { return task.origin?.kind === 'agent'; }
-
-function scopeText(args) {
-  return [args.summary, '', tr('会改动：'), ...args.change.map(p => '  ' + p), ...(args.keep.length ? [tr('不碰：'), ...args.keep.map(p => '  ' + p)] : [])].join('\n');
-}
-
-// The requester's words when asking for the clean-up (prompt.cjs tells the model how to go about it).
-const CLEAN_REQUEST = '清理这个对话在服务器上留下的临时东西，保留我要的结果。';
-
 function checkContext(context) {
   if (typeof context !== 'string' || context.length > 8000) throw new Error(tr('附带的终端内容过长'));
+}
+
+for (const part of [Channels, Approvals, Traces, ModelCalls, Checker]) {
+  for (const [name, method] of Object.entries(Object.getOwnPropertyDescriptors(part.prototype))) {
+    if (name === 'constructor') continue;
+    if (Object.hasOwn(AgentService.prototype, name)) throw new Error('two methods named ' + name);
+    Object.defineProperty(AgentService.prototype, name, method);
+  }
 }
 
 module.exports = { AgentService };
