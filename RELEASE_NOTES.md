@@ -1,10 +1,16 @@
-# Opsyn 4.6.0
+# Opsyn 4.6.1
 
 **你和你的智能体的运维协作者。** SSH 终端、文件，加一个守规矩的服务器助手：你说要做什么，它在服务器上查清楚、动手、验证；有不同意见会先说，危险操作先问你，密钥只留在本机。介绍页：https://opsyn.online
 
-*Remote control through your own Telegram bot: start tasks, follow progress and read reports from your phone. Risky steps still wait for your approval at the computer.*
+*Remote control through your own Telegram bot (new in 4.6.0) can now work on several hosts at once, checks its connections, and no longer gets mixed up when two computers use the same bot.*
 
-## 用 Telegram 远程控制
+## 本版改进
+
+- **一次操作多台主机**：在聊天里可以勾选几台主机一起做；消息里写了两台以上的主机名会自动勾好；也可以交给助手判断涉及哪几台。进行中提到另一台已勾选的主机，会自动加入。
+- **几台电脑填了同一个机器人时不再互相抢消息**：后连上的接管，先前那台停止接收并在聊天里说明，可以在设置里换回来。建议一台电脑用一个机器人。
+- **链路检查**：在 设置 → 远程控制 点“检查”，或在聊天里发送 `/status`，可以看到 Telegram、模型和每台主机哪一段不通以及原因。
+
+## 用 Telegram 远程控制（4.6.0 新增）
 
 不在电脑前时，可以在手机上给助手布置任务、看进度和汇报、回答它的提问，也可以查看和暂停正在进行的任务。
 
@@ -28,9 +34,9 @@ macOS 3.6.2 及以上可以在 设置 → 关于 里直接更新到本版；3.6.
 
 ## 下载
 
-- Windows：`Opsyn-Setup-4.6.0-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
-- macOS（Apple 芯片）：`Opsyn-4.6.0-arm64.dmg`
-- macOS（Intel）：`Opsyn-4.6.0-x64.dmg`
+- Windows：`Opsyn-Setup-4.6.1-x64.exe`（3.2.x 及以上可以在 设置 → 关于 里直接更新）
+- macOS（Apple 芯片）：`Opsyn-4.6.1-arm64.dmg`
+- macOS（Intel）：`Opsyn-4.6.1-x64.dmg`
 - Linux 终端版：`opsyn-linux-x64.gz`，安装或更新：
 
 ```sh

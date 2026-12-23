@@ -890,6 +890,7 @@ input, textarea, [contenteditable="true"], .xterm, .msg, .output, pre, code, .de
 .bind-text { display: grid; gap: var(--sp-3); }
 .bind-text p { margin: 0; }
 .qr { flex: none; width: calc(var(--sp-8) * 6); height: calc(var(--sp-8) * 6); background: white; fill: black; border-radius: var(--r-sm); }
+.remote-links { padding: var(--sp-3) 0 var(--sp-2); }
 /* What the server says while signing in: its words, not Opsyn's. */
 .signin-said { margin: 0; padding: var(--sp-2) var(--sp-3); border-left: 2px solid var(--line-strong); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
 .fingerprint {

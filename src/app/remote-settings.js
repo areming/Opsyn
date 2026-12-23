@@ -4,7 +4,8 @@ import { tr, LOCALE } from './i18n.mjs';
 import { api, html, raw, ico, on, confirm, dialog, toast, fail, copied, sectionRows } from './ui.js';
 import { groupHosts } from './host-order.mjs';
 
-const STATES = { online: [tr('已连接'), 'connected'], connecting: [tr('连接中…'), 'connecting'], offline: [tr('连不上，正在自动重试'), 'failed'], conflict: [tr('被占用'), 'failed'], refused: [tr('令牌无效'), 'failed'], off: [tr('已关闭'), 'disconnected'] };
+const STATES = { online: [tr('已连接'), 'connected'], connecting: [tr('连接中…'), 'connecting'], offline: [tr('连不上，正在自动重试'), 'failed'], conflict: [tr('被占用'), 'failed'], replaced: [tr('已在别处启用'), 'failed'], refused: [tr('令牌无效'), 'failed'], off: [tr('已关闭'), 'disconnected'] };
+const TIME = new Intl.DateTimeFormat(LOCALE, { hour: '2-digit', minute: '2-digit' });
 const DAY = new Intl.DateTimeFormat(LOCALE, { year: 'numeric', month: 'numeric', day: 'numeric' });
 
 export function createRemoteSection(element, app, redraw) {
@@ -19,7 +20,7 @@ export function createRemoteSection(element, app, redraw) {
         <div class="field">
           <label class="field-label" for="r-token">${tr('机器人令牌')}</label>
           <input class="input mono" id="r-token" name="token" type="password" required autocomplete="off" spellcheck="false" placeholder="123456789:AA…" aria-describedby="r-token-help">
-          <p class="field-help" id="r-token-help">${tr('在 Telegram 里打开 @BotFather，发送 /newbot 并按提示起名，把它给出的令牌粘贴到这里。令牌用系统加密保存在本机。')}</p>
+          <p class="field-help" id="r-token-help">${tr('在 Telegram 里打开 @BotFather，发送 /newbot 并按提示起名，把它给出的令牌粘贴到这里。每台电脑各用一个机器人；令牌用系统加密保存在本机。')}</p>
         </div>
         <div class="btn-group settings-actions">
           <button class="btn" type="button" data-action="remote-botfather">${ico('external', 'sm')}${tr('打开 @BotFather')}</button>
@@ -40,6 +41,7 @@ export function createRemoteSection(element, app, redraw) {
         <div class="setting">
           <span class="setting-text"><span>${tr('机器人')}</span><span class="text-xs text-muted"><span class="status" data-state="${tone}"><span class="dot"></span>${word}</span> · <span translate="no">@${bot?.username || ''}</span></span></span>
           <div class="btn-group">
+            ${info.state === 'replaced' ? html`<button class="btn btn-sm btn-primary" type="button" data-action="remote-take">${tr('在这台电脑上使用')}</button>` : ''}
             <button class="btn btn-sm" type="button" data-action="remote-change">${tr('更换令牌')}</button>
             <button class="btn btn-sm btn-ghost" type="button" data-action="remote-forget">${ico('trash', 'sm')}${tr('移除')}</button>
           </div>
@@ -55,7 +57,8 @@ export function createRemoteSection(element, app, redraw) {
           <div class="setting">
             <span class="setting-text"><span>${tr('可以操作的主机')}</span><span class="text-xs text-muted">${info.hosts.length ? tr('已选 {0} 台', info.hosts.length) + (ready < info.hosts.length ? tr('，其中 {0} 台需要先保存密码并连接一次', info.hosts.length - ready) : '') : tr('还没有选择，暂时不能远程操作')}</span></span>
             <button class="btn btn-sm ${owner && !info.hosts.length ? 'btn-primary' : ''}" type="button" data-action="remote-hosts">${tr('选择主机…')}</button>
-          </div>` : ''}
+          </div>
+          ${links()}` : ''}
       </div>`;
   }
 
@@ -65,6 +68,21 @@ export function createRemoteSection(element, app, redraw) {
       ${info.hasToken && !changing ? rows() : tokenForm()}
       <p class="text-xs text-muted">${tr('任务内容和汇报会经过 Telegram 的服务器，机器人聊天不是端到端加密；密码、私钥和常见令牌会先隐藏。')}</p>
     </section>`;
+
+  // The ways a task needs, one line each; tried when asked.
+  function links() {
+    const { links: last, checking } = info, row = (what, item) => html`<li data-state="${item.ok ? 'pass' : 'fail'}">${ico(item.ok ? 'check' : 'close', 'sm')}<span>${what}<span class="${item.ok ? 'text-muted' : 'text-danger'} text-xs"> ${item.ok ? (item.ms === undefined ? '' : tr('{0} 秒', (item.ms / 1000).toFixed(1))) : item.error}</span></span></li>`;
+    return html`
+      <div class="setting">
+        <span class="setting-text"><span>${tr('链路')}</span><span class="text-xs text-muted" aria-live="polite">${checking ? tr('正在检查…') : last ? tr('{0} 检查', TIME.format(new Date(last.at))) : tr('检查模型和选中的主机现在能不能连上')}</span></span>
+        <button class="btn btn-sm" type="button" data-action="remote-check" ${checking ? raw('disabled aria-busy="true"') : ''}>${tr('检查')}</button>
+      </div>
+      ${last ? html`<ul class="checks remote-links">
+        ${row('Telegram', { ok: info.state === 'online', error: (STATES[info.state] || STATES.off)[0] })}
+        ${row(last.model.name ? tr('模型 {0}', last.model.name) : tr('模型'), last.model)}
+        ${last.hosts.map(h => row(h.name, h))}
+      </ul>` : ''}`;
+  }
 
   async function bind() {
     let made;
@@ -128,6 +146,14 @@ export function createRemoteSection(element, app, redraw) {
   act('botfather', () => api.remoteOpen('botfather').catch(fail));
   act('change', () => { changing = true; redraw(); element.querySelector('#r-token')?.focus(); });
   act('keep', () => { changing = false; redraw(); });
+  act('take', async () => { try { take(await api.remoteEnable(true)); } catch (error) { fail(error); } });
+  act('check', async () => {
+    info = { ...info, checking: true };
+    redraw();
+    try { await api.remoteCheck(); } catch (error) { fail(error); }
+    await load();
+    redraw();
+  });
   act('bind', bind);
   act('hosts', pickHosts);
   act('unbind', async () => {

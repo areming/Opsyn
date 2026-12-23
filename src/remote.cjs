@@ -23,6 +23,8 @@ const DRAFT_MS = 30 * 60000;
 const REST_MS = 12 * 3600000;        // finished work this long ago: the next message is new work
 const EDIT_MS = 5000, SETTLE_MS = 400;
 const MAX_FOLLOWED = 40, MAX_MESSAGES = 300;
+const CHECK_MS = 20000, CHECKS_AT_ONCE = 5;
+const MAX_HOSTS = 20, MAX_OFFERED = 40;   // in one conversation (the kernel's limit); as buttons
 const ACTIVE = new Set(['running', 'awaiting_input', 'awaiting_approval', 'plan_ready']);
 const MARKS = { done: '✓', doing: '▸', todo: '·', dropped: '–' };
 const CODE_LETTERS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
@@ -30,14 +32,16 @@ const newCode = () => Array.from(crypto.randomBytes(12), b => CODE_LETTERS[b % C
 const same = (a, b) => { const [x, y] = [a, b].map(v => crypto.createHash('sha256').update(String(v)).digest()); return crypto.timingSafeEqual(x, y); };
 const clip = (text, most) => { const chars = [...String(text || '').trim()]; return chars.length > most ? chars.slice(0, most).join('') + '…' : chars.join(''); };
 const line = (text, most = 200) => clip(String(text || '').replace(/\s+/g, ' '), most);
+// A host's name in the person's words: whole, so that web-1 is not found in web-10.
+const names = (text, name) => new RegExp(`(?<![\\w-])${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(text);
 const code = text => '```\n' + String(text).replace(/```/g, "'''") + '\n```';
 
 class RemoteControl {
   // platform({ token, ...handlers }): a connected-to-be platform. hosts: { list, route }.
   // blocked(host): why a host cannot be worked on without the person, or ''. redact(text): secrets out.
   // seen(task): the person has it in front of them at the computer.
-  constructor({ dataPath, agent, hosts, vault, platform, name, blocked, redact = text => text, seen = () => false, onChange = () => {}, onBound = () => {}, now = Date.now }) {
-    Object.assign(this, { agent, hosts, vault, platform, name, blocked, redact, seen, onChange, onBound, now });
+  constructor({ dataPath, agent, hosts, vault, platform, name, computer = '', checkModel, checkHost, blocked, redact = text => text, seen = () => false, onChange = () => {}, onBound = () => {}, now = Date.now }) {
+    Object.assign(this, { agent, hosts, vault, platform, name, computer, checkModel, checkHost, blocked, redact, seen, onChange, onBound, now });
     this.file = path.join(dataPath, 'remote.json');
     const saved = readJson(this.file, {});
     this.config = {
@@ -49,6 +53,7 @@ class RemoteControl {
     this.link = null; this.state = 'off'; this.error = ''; this.pairing = null;
     this.draft = null; this.answering = null;
     this.timer = null; this.syncing = null;
+    this.links = null; this.checking = null;
   }
 
   save() { writeJson(this.file, this.config, { indent: 2 }); }
@@ -66,6 +71,7 @@ class RemoteControl {
       owner: owner && { name: owner.name, username: owner.username, at: owner.at },
       hosts: hosts.filter(id => list.some(h => h.id === id)),
       blocked: Object.fromEntries(list.map(h => [h.id, this.blocked(h)]).filter(([, why]) => why)),
+      links: this.links, checking: !!this.checking,
       pairing: this.pairing && { ...this.pairing, tries: undefined },
     };
   }
@@ -93,6 +99,7 @@ class RemoteControl {
   async setEnabled(on) {
     this.config.enabled = !!on;
     this.save();
+    if (on && ['replaced', 'refused'].includes(this.state)) await this.stop();   // it had given up: begin again
     if (on) this.start(); else await this.stop();
     this.onChange();
     return this.info();
@@ -137,9 +144,13 @@ class RemoteControl {
       token, offset: this.config.offset,
       onOffset: offset => { this.config.offset = offset; this.save(); },
       onMessage: message => this.onMessage(message), onButton: press => this.onButton(press),
-      onState: ({ state, error }) => { if (this.link === link) this.setState(state, error); },
+      onState: ({ state, error }) => {
+        if (this.link !== link) return;
+        this.setState(state, error);
+        if (state === 'replaced') this.say(tr('**{0} 已停止接收消息**\n\n这个机器人刚在别处启用，之后的消息由那边处理。这台电脑上正在进行的任务会继续，结果请回到这台电脑上查看。要同时使用几台电脑，请为每台各建一个机器人。', this.computer || tr('这台电脑'))).catch(() => {});
+      },
     });
-    link.commands([['new', tr('开始一个新任务')], ['tasks', tr('查看任务')], ['pause', tr('暂停正在进行的任务')], ['help', tr('使用说明')]]);
+    link.commands([['new', tr('开始一个新任务')], ['tasks', tr('查看任务')], ['pause', tr('暂停正在进行的任务')], ['status', tr('检查链路')], ['help', tr('使用说明')]]);
     link.start();
   }
   async stop() {
@@ -150,6 +161,40 @@ class RemoteControl {
     await link?.stop();
   }
 
+  // Whether the ways a task needs are open: the platform (known all the time), the model in use and the
+  // ticked hosts. Tried only when asked: a model call costs, and each host logs the sign-in.
+  check() {
+    return this.checking ||= (async () => {
+      const attempt = async run => {
+        const started = this.now();
+        let timer;
+        try {
+          const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error(tr('{0} 秒内没有回应', CHECK_MS / 1000))), CHECK_MS); });
+          const said = await Promise.race([run(), late]);
+          return said?.ok === false ? { ...said } : { ok: true, ...(said?.name ? { name: said.name } : {}), ms: this.now() - started };
+        } catch (error) { return { ok: false, error: error.message }; } finally { clearTimeout(timer); }
+      };
+      const list = this.hosts.list().filter(h => this.config.hosts.includes(h.id)), hosts = [], left = list.map((h, i) => [h, i]);
+      const worker = async () => {
+        for (let next; (next = left.shift());) {
+          const [h, i] = next, why = this.blocked(h);
+          hosts[i] = { id: h.id, name: h.name, ...(why ? { ok: false, error: why } : await attempt(() => this.checkHost(h.id))) };
+        }
+      };
+      const [model] = await Promise.all([attempt(() => this.checkModel()), ...Array.from({ length: CHECKS_AT_ONCE }, worker)]);
+      const tidy = item => item.ok ? item : { ...item, error: line(this.redact(item.error || ''), 200) };
+      return this.links = { at: this.now(), model: tidy(model), hosts: hosts.map(tidy) };
+    })().finally(() => { this.checking = null; this.onChange(); });
+  }
+  async status() {
+    const id = await this.say(tr('正在检查链路…'), { quiet: true });
+    const { model, hosts } = await this.check(), took = item => tr('（{0} 秒）', (item.ms / 1000).toFixed(1));
+    const row = (what, item) => item.ok ? `✓ ${what}${took(item)}` : `✕ ${what}${tr('：')}${item.error}`;
+    const text = [`**${this.computer || tr('这台电脑')}**`, `✓ ${this.name}`, row(model.name ? tr('模型 {0}', model.name) : tr('模型'), model),
+      ...(hosts.length ? hosts.map(h => row(h.name, h)) : [tr('还没有可以操作的主机：请在电脑上打开 Opsyn，在 设置 → 远程控制 里选择。')])].join('\n');
+    await this.link?.edit({ chat: this.config.owner.chat, messageId: id, text: this.redact(text) });
+  }
+
   // ---- out ----
   async say(text, { buttons = [], quiet = false, taskId = '' } = {}) {
     if (!this.link || !this.config.owner) return 0;
@@ -158,7 +203,10 @@ class RemoteControl {
     return id;
   }
   clean(buttons) { return buttons.map(row => row.map(b => ({ ...b, label: this.redact(b.label) }))); }
-  names(ids) { const list = this.hosts.list(); return ids.map(id => list.find(h => h.id === id)?.name || tr('已删除的主机')).join(tr('、')); }
+  names(ids, most = 3) {
+    const list = this.hosts.list(), all = ids.map(id => list.find(h => h.id === id)?.name || tr('已删除的主机'));
+    return all.length > most + 1 ? tr('{0} 等 {1} 台', all.slice(0, most).join(tr('、')), all.length) : all.join(tr('、'));
+  }
 
   // ---- in ----
   mine(user, chat) { const { owner } = this.config; return !!owner && owner.id === user.id && owner.chat === chat; }
@@ -176,6 +224,7 @@ class RemoteControl {
       if (start || command?.[1] === 'help') return void await this.say(this.help());
       if (command?.[1] === 'tasks') return await this.list();
       if (command?.[1] === 'pause') return await this.pause();
+      if (command?.[1] === 'status') return await this.status();
       if (command && command[1] !== 'new') return void await this.say(tr('没有这个命令。发送 /help 查看用法。'));
       const fresh = !!command, words = (command ? command[2] || '' : text).trim();
       if (words.length > 12000) return void await this.say(tr('内容过长，最多 12000 字。'));
@@ -208,7 +257,7 @@ class RemoteControl {
     return [
       ready.length ? tr('可以操作的主机：{0}', ready.map(h => h.name).join(tr('、'))) : tr('还没有可以操作的主机：请在电脑上打开 Opsyn，在 设置 → 远程控制 里选择。'), '',
       tr('直接发送要做的事，例如“看看磁盘为什么快满了”。做完会在这里汇报；继续发消息就是接着这个任务谈，回复某条消息则是谈那条消息所属的任务。'), '',
-      tr('/new 开始一个新任务\n/tasks 查看任务\n/pause 暂停正在进行的任务'), '',
+      tr('/new 开始一个新任务\n/tasks 查看任务\n/pause 暂停正在进行的任务\n/status 检查模型和主机能不能连上'), '',
       tr('有风险的步骤需要回到电脑上确认。请不要在这里发送密码。'),
     ].join('\n');
   }
@@ -240,22 +289,51 @@ class RemoteControl {
     const { ready, out } = this.reach();
     if (!ready.length) throw new Error(out.length ? this.blocked(out[0]) : tr('还没有可以操作的主机：请在电脑上打开 Opsyn，在 设置 → 远程控制 里选择。'));
     if (ready.length === 1) return this.begin(text, [ready[0].id]);
-    // Hosts named in the text come first; which one it is, is still for the person to say.
-    const lower = text.toLowerCase(), named = h => lower.includes(h.name.toLowerCase());
-    const sorted = [...ready.filter(named), ...ready.filter(h => !named(h))].slice(0, 40);
-    const draft = this.keep({ text, hostIds: sorted.map(h => h.id) });
-    const buttons = [];
-    sorted.forEach((h, i) => { const b = { label: h.name, data: `h:${draft.id}:${i}` }; if (i % 2 && buttons.length) buttons.at(-1).push(b); else buttons.push([b]); });
-    await this.say(tr('在哪台主机上做？\n\n{0}', line(text, 300)), { buttons: [...buttons, [{ label: tr('取消'), data: 'n:' + draft.id }]] });
+    // Hosts named in the text come first; which ones it is about, is still for the person to say.
+    // One tap for one host; several named: they are ticked already.
+    const named = ready.filter(h => names(text, h.name));
+    const sorted = [...named, ...ready.filter(h => !named.includes(h))].slice(0, MAX_OFFERED);
+    const draft = this.keep({ text, hostIds: sorted.map(h => h.id), picked: named.length > 1 ? named.slice(0, MAX_HOSTS).map(h => h.id) : null });
+    const { text: words, buttons } = this.choice(draft);
+    draft.messageId = await this.say(words, { buttons });
+  }
+  // The question which hosts: a button for each; with several (picked), they are ticks and "begin".
+  choice(draft) {
+    const { id, hostIds, picked } = draft, rows = [];
+    hostIds.forEach((hostId, i) => {
+      const b = { label: (picked?.includes(hostId) ? '✓ ' : '') + this.names([hostId]), data: `${picked ? 't' : 'h'}:${id}:${i}` };
+      if (i % 2) rows.at(-1).push(b); else rows.push([b]);
+    });
+    const last = [{ label: tr('取消'), data: 'n:' + id }];
+    if (picked) return { text: tr('在哪几台主机上做？选好后点“开始”。\n\n{0}', line(draft.text, 300)), buttons: [...rows, ...(picked.length ? [[{ label: tr('开始（{0} 台）', picked.length), data: 'g:' + id }]] : []), last] };
+    const more = [{ label: tr('多台…'), data: 'm:' + id }];
+    if (hostIds.length <= MAX_HOSTS) more.push({ label: tr('交给助手判断'), data: 'a:' + id });
+    return { text: tr('在哪台主机上做？\n\n{0}', line(draft.text, 300)), buttons: [...rows, more, last] };
+  }
+  async choose(op, id, at, ack) {
+    const draft = this.drafted(id), hostId = draft.hostIds?.[Number(at)], late = () => new Error(tr('这个选择已过期，请重新发送要做的事'));
+    if (!draft.hostIds) throw late();
+    if (op === 'h') { if (!hostId) throw late(); await this.begin(draft.text, [hostId]); return ack(); }
+    if (op === 'a') { await this.begin(draft.text, draft.hostIds, true); return ack(); }
+    if (op === 'g') { if (!draft.picked?.length) throw late(); await this.begin(draft.text, draft.picked); return ack(); }
+    if (op === 't') {
+      if (!hostId || !draft.picked) throw late();
+      if (!draft.picked.includes(hostId) && draft.picked.length >= MAX_HOSTS) throw new Error(tr('最多选择 20 台主机'));
+      draft.picked = draft.picked.includes(hostId) ? draft.picked.filter(h => h !== hostId) : [...draft.picked, hostId];
+    } else draft.picked ||= [];
+    await ack();
+    const { text, buttons } = this.choice(draft);
+    await this.link.edit({ chat: this.config.owner.chat, messageId: draft.messageId, text: this.redact(text), buttons: this.clean(buttons) });
   }
 
-  async begin(text, hostIds) {
+  // open: the person left it to the assistant which of these hosts it is about.
+  async begin(text, hostIds, open = false) {
     for (const id of hostIds) {   // looked at again: the tick or the host may have changed since the question
       const host = this.hosts.list().find(h => h.id === id), why = this.config.hosts.includes(id) ? this.blocked(host) : tr('这台主机没有允许远程操作');
       if (why) throw new Error(why);
     }
     this.draft = this.answering = null;
-    const task = this.agent.start({ prompt: text, hostIds, origin: { kind: 'remote', name: this.name } });
+    const task = this.agent.start({ prompt: text, hostIds, origin: { kind: 'remote', name: this.name, ...(open ? { open } : {}) } });
     this.follow(task, true);
   }
 
@@ -273,15 +351,23 @@ class RemoteControl {
   async talk(task, text) {
     for (const id of task.hostIds) { const why = this.blocked(this.hosts.list().find(h => h.id === id)); if (why) throw new Error(why); }
     const run = this.agent.runs.get(task.id);
+    // Another ticked host named on the way joins the conversation, as if added in the window.
+    const join = () => {
+      const more = this.reach().ready.filter(h => !task.hostIds.includes(h.id) && names(text, h.name)).map(h => h.id);
+      return more.length ? this.agent.addHosts({ id: task.id, hostIds: more }).added : [];
+    };
     if (run && task.status === 'running') {
+      const added = join();
       this.agent.followup({ id: task.id, message: text, by: this.name });
       this.follow(task);
-      return void await this.say(tr('已补充给正在进行的任务。'), { quiet: true, taskId: task.id });
+      return void await this.say(tr('已补充给正在进行的任务。') + (added.length ? tr('{0} 会在这一轮结束后加入，届时回复“继续”即可。', this.names(added)) : ''), { quiet: true, taskId: task.id });
     }
     if (run) await run.done;   // it is just letting go
     const request = this.waiting(task);
     if (request?.kind === 'approval') return void await this.say(tr('有一步在等你回到电脑上确认，处理之后才能继续。也可以选择不执行这一步。'), { buttons: this.decline(task, request), taskId: task.id });
     if (request) return this.answer(task, request, { text });
+    const added = join();
+    if (added.length) await this.say(tr('已加入主机 {0}', this.names(added)), { quiet: true, taskId: task.id });
     this.agent.resume({ id: task.id, message: text, by: this.name });
     this.follow(task, true);
   }
@@ -314,7 +400,7 @@ class RemoteControl {
     try {
       if (op === 'n') { if (this.draft?.id === id) this.draft = null; await ack(tr('已取消')); return; }
       if (op === 's') { const draft = this.drafted(id); this.draft = null; await ack(); return await this.take(draft); }
-      if (op === 'h') { const draft = this.drafted(id), hostId = draft.hostIds?.[Number(rest[0])]; if (!hostId) throw new Error(tr('这个选择已过期，请重新发送要做的事')); await this.begin(draft.text, [hostId]); return await ack(); }
+      if ('hmtga'.includes(op)) return await this.choose(op, id, rest[0], ack);
       const task = this.find(id);
       if (!task) throw new Error(tr('这个任务已删除，或不再允许远程查看'));
       if (op === 'o') { await ack(); this.follow(task); return this.working(task) ? void await this.say(this.progress(task), { buttons: this.pauseButton(task), taskId: task.id }) : await this.outcome(task); }

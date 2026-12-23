@@ -829,6 +829,7 @@ function installHandlers() {
     const size = qr.getModuleCount();
     return { ...info, qr: Array.from({ length: size }, (_r, y) => Array.from({ length: size }, (_c, x) => (qr.isDark(y, x) ? '1' : '0')).join('')).join('') };
   });
+  handle('remoteCheck', () => remote.check());
   handle('remoteCancelPair', () => remote.cancelPair());
   handle('remoteUnbind', () => remote.unbind());
   handle('remoteOpen', what => {
@@ -1208,19 +1209,20 @@ app.whenReady().then(() => {
     verify: verifier({ quiet: true }), ask: askSignIn,
     notify: message => { send(message); delegation?.changed(); remote?.changed(); activityChanged(); },
   });
+  // A session of its own on the host's route, with the saved credentials and the quiet fingerprint
+  // check (only hosts already confirmed get here): nothing is asked of the person.
+  const connectQuietly = async hostId => {
+    const route = store.route(hostId);
+    const ssh = new SSHSession();
+    ssh.on('fault', () => {});
+    try { await ssh.connectRoute(route, credentialsFor(route), verifier({ quiet: true })); return ssh; }
+    catch (error) { ssh.close(); throw error; }
+  };
   own = new OwnActivity(agent, ids => ids.map(id => { try { return store.get(id).name; } catch { return ''; } }).filter(Boolean));
   // Other agents hand work to Opsyn over MCP (src/delegate.cjs); off until the person turns it on.
   delegation = new Delegation({
     dataPath, agent, vault: safeStorage,
-    // Transfers the agent runs itself: a session of their own on the host's route, with the saved
-    // credentials and the quiet fingerprint check (only hosts already confirmed get here).
-    connect: async hostId => {
-      const route = store.route(hostId);
-      const ssh = new SSHSession();
-      ssh.on('fault', () => {});
-      try { await ssh.connectRoute(route, credentialsFor(route), verifier({ quiet: true })); return ssh; }
-      catch (error) { ssh.close(); throw error; }
-    },
+    connect: connectQuietly,   // transfers the agent runs itself
     // The Files page lists them beside the person's own, with who asked; the person can cancel.
     onTransfer: view => send({ type: 'delegate-transfer', ...view }),
     // Never sent anywhere or overwritten by a download: the private keys of saved hosts.
@@ -1242,9 +1244,11 @@ app.whenReady().then(() => {
   delegation.listen();
   // Reaching Opsyn from a phone through a chat platform's bot (src/remote.cjs); off until turned on.
   remote = new RemoteControl({
-    dataPath, agent, vault: safeStorage, name: 'Telegram',
+    dataPath, agent, vault: safeStorage, name: 'Telegram', computer: require('node:os').hostname(),
     platform: options => new Telegram({ ...options, base: apiBase(process.env.OPSYN_TELEGRAM_URL), fetch: (url, init) => net.fetch(url, init) }),   // net.fetch: through the system's proxy
     hosts: { list: () => store.list() }, blocked: host => delegation.blocked(host),
+    checkModel: async () => (await delegation.checkModels({ models: [agent.store.config.activeId] })).models[0],
+    checkHost: async id => (await connectQuietly(id)).close(),
     redact: text => createRedactor([...savedSecrets(), remote.token()].filter(Boolean)).text(text), seen,
     onChange: () => send({ type: 'remote' }), onBound: name => send({ type: 'remote', bound: name }),
   });

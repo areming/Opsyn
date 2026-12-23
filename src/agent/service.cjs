@@ -214,7 +214,7 @@ class AgentService {
     // Delegated by another agent (src/delegate.cjs): it is the requester and answers the risk gates.
     else if (origin?.kind === 'agent' && typeof origin.name === 'string') task.origin = { kind: 'agent', name: origin.name.slice(0, 40) || tr('智能体') };
     // Begun from a chat platform (src/remote.cjs): the person's own work, with nobody at the computer.
-    else if (origin?.kind === 'remote' && typeof origin.name === 'string') task.origin = { kind: 'remote', name: origin.name.slice(0, 40) };
+    else if (origin?.kind === 'remote' && typeof origin.name === 'string') task.origin = { kind: 'remote', name: origin.name.slice(0, 40), ...(origin.open === true ? { open: true } : {}) };
     if (channelId) task.channelId = channelId;
     if (context) task.pendingContext = context;
     const attachments = this.attachments.bind(attachmentIds, task);

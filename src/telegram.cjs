@@ -5,6 +5,7 @@ const { tr } = require('./i18n.cjs');
 
 const API = 'https://api.telegram.org';
 const WAIT_SECONDS = 50, AWAY_MS = 60000;
+const START_TRIES = 5;
 const BACKOFF = [2000, 5000, 10000, 20000, 40000, 60000];
 const TOKEN = /^\d{5,16}:[\w-]{30,80}$/;
 const MAX_TEXT = 3800;   // Telegram takes 4096 characters
@@ -76,6 +77,12 @@ class Telegram {
         const updates = await this.call('getUpdates', { offset: this.offset, timeout: heard && !failures ? WAIT_SECONDS : 0, allowed_updates: ['message', 'callback_query'] }, (WAIT_SECONDS + 15) * 1000);
         failures = 0;
         this.onState({ state: 'online', error: '' });
+        // Confirmed before anything is carried out: a computer that takes the bot over now does not get
+        // the same messages again. If one already has (409), they are its to handle.
+        if (updates.length) {
+          try { await this.call('getUpdates', { offset: updates.at(-1).update_id + 1, limit: 1, timeout: 0 }); }
+          catch (error) { if (error.code === 409 || this.stopped) throw error; }
+        }
         // Buttons carry no time: ones that waited while nobody was listening are known by the gap.
         const away = Date.now() - heard > (WAIT_SECONDS * 1000 + AWAY_MS);
         for (const update of updates) {
@@ -88,6 +95,10 @@ class Telegram {
       } catch (error) {
         if (this.stopped) return;
         if (error.code === 401 || error.code === 404) { this.onState({ state: 'refused', error: error.message }); return; }
+        // Telegram gives a bot's messages to whoever asked last. Asking again would take them back, and two
+        // computers would go on taking them from each other: the one that was here first steps back.
+        // While starting it may only be this computer's own last request ending: a few more tries.
+        if (error.code === 409 && (heard || failures >= START_TRIES)) { this.onState({ state: 'replaced', error: tr('这个机器人正在另一台电脑或程序上使用。每台电脑请各用一个机器人') }); return; }
         this.onState({ state: error.code === 409 ? 'conflict' : 'offline', error: error.message });
         await this.sleep(Math.max(error.retryAfter * 1000 || 0, BACKOFF[Math.min(failures++, BACKOFF.length - 1)]));
       }
