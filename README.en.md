@@ -31,7 +31,7 @@ The full overview and a product demo are at **[www.opsyn.online](https://www.ops
 
 1. **Install** from [Releases](https://github.com/areming/Opsyn/releases/latest): `Opsyn-Setup-*.exe` for Windows; for macOS (preview) `Opsyn-*-arm64.dmg` (M1 and later) or `Opsyn-*-x64.dmg` (Intel); for Linux see the [terminal edition](#linux-terminal-edition).
 2. **Add hosts** with the **+** at the top right of the hosts page, or import `~/.ssh/config`. Check the server fingerprint on the first connection.
-3. **Set up a model** in Settings → Model: the address and key of DeepSeek, OpenRouter, OpenAI, Anthropic or a local Ollama. The model must support tool calls.
+3. **Set up a model** in Settings → Model: the address and key of DeepSeek, OpenRouter, OpenAI, Anthropic or a local Ollama. The model must support tool calls. Model requests follow the system proxy, and go direct when it doesn't work.
 4. **Say what you need**: type `# the disk is nearly full` in a terminal and press Enter, or open the assistant page, pick hosts and describe the job.
 
 <details>
@@ -90,12 +90,14 @@ It installs one file, `opsyn` (Linux x86_64, no Node needed), and changes no she
 - Assistant on the home page takes one or more hosts and starts a conversation directly, without the shell; `/hosts` shows its hosts and adds more, and `Ctrl+Z` leaves it working in the background, so several conversations can run at once. Hosts with a working key are ready at once; for the others you type the password once (kept in memory only) and can have your public key installed. Earlier conversations are opened, archived and deleted here.
 - `#/undo` puts changed files back, `#/clean` removes what the work left behind, and `#/mcp` lets Claude Code and other agents connect.
 - In scripts: `journalctl -u nginx | opsyn -p "why does it fail to start"` prints the answer on standard output; steps that need your approval are never decided there.
+- Model requests use the proxy from the environment: `https_proxy`, `all_proxy`, `no_proxy`.
 
 ## Safety in brief
 
 - The assistant works only on the hosts chosen for the job, with the rights of the SSH account you picked, and never types into your terminal.
 - Command output goes to the model service you configured; passwords, private keys and common tokens are hidden before sending.
 - Passwords, key passphrases and model keys are encrypted by the OS and stay on this machine. No account, no cloud; connected agents never see a password.
+- Nothing is installed on your servers, and backups kept for undo are removed after 30 days. On your computer there is no autostart and no background service, and uninstalling offers to delete your data too. What stays where, and how to remove it: [docs/storage.md](docs/storage.md) (Chinese).
 
 More in the app under Settings → Safety and at [www.opsyn.online](https://www.opsyn.online).
 

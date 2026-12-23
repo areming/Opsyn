@@ -252,6 +252,22 @@ export function createTerminalPage(element, app) {
     open(hostId, null, { background: true });
   }
 
+  // The cursor blinks by the clock, in the one terminal that has the focus. xterm's own way (off in
+  // app.css) is an endless animation, drawn at the screen's rate for as long as the terminal is open.
+  let blinking = null;   // { pane, win, timer }
+  function blink(tab) {
+    steady();
+    const pane = tab.pane, win = pane.ownerDocument.defaultView;
+    blinking = { pane, win, timer: win.setInterval(() => pane.toggleAttribute('data-cursor-off'), 500) };
+  }
+  function steady() {
+    if (!blinking) return;
+    const { pane, win, timer } = blinking;
+    blinking = null;
+    pane.removeAttribute('data-cursor-off');
+    if (!win.closed) win.clearInterval(timer);
+  }
+
   // The connection was lost while in use: open the shell again, by itself, a few times (reconnect.mjs).
   // Only when nothing has to be asked, and nothing typed or run before is sent again. Enter tries at
   // once, Ctrl+C stops it. All of it is told on one line of the terminal.
@@ -435,6 +451,9 @@ export function createTerminalPage(element, app) {
 
     // Clicking into a pane focuses it (without moving anything).
     term.textarea?.addEventListener('focus', () => { const g = groupOf(tab); if (active !== tab && g?.current === tab) { focused = groups.indexOf(g); place(); drawTabs(); } });
+    term.textarea?.addEventListener('focus', () => blink(tab));
+    term.textarea?.addEventListener('blur', steady);
+    term.onCursorMove(() => { if (blinking?.pane === pane) blink(tab); });   // typed or printed: shown at once
     target.tabs.push(tab);
     if (background) { if (!target.current) target.current = tab; place(); drawTabs(); publish(); }
     else select(tab);
@@ -464,6 +483,7 @@ export function createTerminalPage(element, app) {
   // closed window: the terminal stops drawing). Start them again in the new one. (xterm internals:
   // its version is pinned; the shell and pin smokes check drawing after a move.)
   function rehome(tab, from) {
+    steady();   // the focus that follows starts it in the new window
     const debouncer = tab.term._core?._renderService?._renderDebouncer;
     if (debouncer?._animationFrame !== undefined) {
       try { from.cancelAnimationFrame(debouncer._animationFrame); } catch { /* already closed */ }
@@ -575,6 +595,7 @@ export function createTerminalPage(element, app) {
   function close(tab) {
     if (!tabs.includes(tab)) return;
     clearTimeout(tab.retryTimer);
+    if (blinking?.pane === tab.pane) steady();
     if (tab.pin) { const handle = tab.pin; tab.pin = null; handle.close(); }
     ai.detach(tab);
     api.disconnect(tab.id).catch(() => {});

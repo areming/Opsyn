@@ -10,8 +10,7 @@ const prompt = require('../prompt.cjs');
 function offer(ctx, id = ctx.assistant.conversation) {
   if (!id) return null;
   try {
-    if (!ctx.agent.task(id).recovery) return null;
-    const records = ctx.agent.recoverable(id);
+    const task = ctx.agent.task(id), records = task.recovery ? ctx.agent.recoverable(task) : [];
     return records.length ? { id, records } : null;
   } catch { return null; }
 }

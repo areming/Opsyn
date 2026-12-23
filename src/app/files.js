@@ -176,7 +176,7 @@ export function createFilesPage(element, app) {
     const label = t.direction === 'upload' ? tr('上传') : tr('下载');
     const state = {
       started: tr('准备中…'), running: `${percent}% · ${bytes(t.bytesDone)} / ${bytes(t.bytesTotal)}${t.filesTotal > 1 ? tr(' · {0}/{1} 个文件', t.filesDone, t.filesTotal) : ''}`,
-      conflict: tr('等待你决定'), done: tr('完成 · {0} 个文件{1}', t.files, t.skipped ? tr('，跳过 {0} 个', t.skipped) : ''), failed: tr('失败：{0}', t.message), cancelled: tr('已取消'),
+      conflict: tr('等待你决定'), done: tr('完成 · {0} 个文件{1}', t.files, (t.skipped ? tr('，跳过 {0} 个', t.skipped) : '') + (t.renamedCount ? tr('，改名 {0} 个', t.renamedCount) : '')), failed: tr('失败：{0}', t.message), cancelled: tr('已取消'),
     }[t.state];
     return html`
       <div class="transfer-row" data-state="${t.state}">
@@ -184,12 +184,22 @@ export function createFilesPage(element, app) {
         <div class="transfer-main">
           <span class="transfer-title"><span class="truncate">${label} ${t.name || ''}</span>${t.by ? html`<span class="badge badge-outline" data-tip="${tr('{0} 通过 Opsyn 传的文件，你可以取消', t.by)}">${tr('来自')} <span translate="no">${t.by}</span></span>` : ''}</span>
           <span class="text-xs text-muted">${state}</span>
+          ${t.state === 'done' ? transferNotes(t).map(note => html`<span class="text-xs text-muted transfer-note" translate="no">${note}</span>`) : ''}
           ${t.state === 'running' ? html`<progress max="100" value="${percent}" aria-label="${tr('{0}进度', label)}"></progress>` : ''}
         </div>
         ${['started', 'running', 'conflict'].includes(t.state)
           ? html`<button class="btn btn-sm btn-ghost" type="button" data-cancel="${id}" ${t.by ? raw('data-delegated="1"') : ''}>${tr('取消')}</button>`
           : html`<button class="btn btn-icon btn-sm btn-ghost" type="button" data-dismiss="${id}" aria-label="${tr('移除')}" data-tip="${tr('移除')}">${ico('close', 'sm')}</button>`}
       </div>`;
+  }
+
+  // What did not come along and why, and what has another name now: a few by name, the rest counted.
+  function transferNotes(t) {
+    const name = path => String(path).split(/[\\/]/).pop(), few = (list, one, all) => list.slice(0, 3).map(one).join(tr('、')) + (all > 3 ? tr(' 等 {0} 个', all) : '');
+    return [
+      t.left?.length ? tr('没有传输：{0}', few(t.left, s => tr('{0}（{1}）', name(s.path), s.why), t.left.length)) : '',
+      t.renamed?.length ? tr('这台电脑不支持原文件名，已改名：{0}', few(t.renamed, r => `${name(r.path)} → ${r.name}`, t.renamedCount)) : '',
+    ].filter(Boolean);
   }
 
   function drawPicker() {
@@ -792,7 +802,7 @@ export function createFilesPage(element, app) {
     const entry = { ...(transfers.get(event.transferId) || {}), ...event };
     transfers.set(event.transferId, entry);
     if (event.state === 'conflict') resolveConflict(event);
-    if (event.state === 'done') setTimeout(() => { if (transfers.get(event.transferId)?.state === 'done') { transfers.delete(event.transferId); if (!element.hidden) draw(); } }, 6000);
+    if (event.state === 'done' && !event.left?.length && !event.renamedCount) setTimeout(() => { if (transfers.get(event.transferId)?.state === 'done') { transfers.delete(event.transferId); if (!element.hidden) draw(); } }, 6000);
     if (!element.hidden) draw();
   });
   // Files another agent moves on this host (MCP): same queue, marked with who asked.
@@ -801,7 +811,7 @@ export function createFilesPage(element, app) {
     const before = transfers.get(event.transferId)?.state;
     transfers.set(event.transferId, { ...(transfers.get(event.transferId) || {}), ...event });
     if (event.direction === 'upload' && event.state === 'done' && before !== 'done' && current.status === 'ready') list(current.path);   // show what arrived
-    if (event.state === 'done') setTimeout(() => { if (transfers.get(event.transferId)?.state === 'done') { transfers.delete(event.transferId); if (!element.hidden) draw(); } }, 6000);
+    if (event.state === 'done' && !event.left?.length && !event.renamedCount) setTimeout(() => { if (transfers.get(event.transferId)?.state === 'done') { transfers.delete(event.transferId); if (!element.hidden) draw(); } }, 6000);
     if (!element.hidden) draw();
   });
   app.on('status', event => {

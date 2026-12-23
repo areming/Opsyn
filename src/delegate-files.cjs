@@ -14,7 +14,8 @@
 //   is a fingerprint of the call AND of what it would touch, so an approval covers exactly that call.
 // - Undo: before a server file is overwritten or deleted, it is copied to ~/.opsyn/backups/<transfer>
 //   on that server (no copy, no change); permissions and owner come back. undo restores originals and
-//   removes what was added, but leaves alone anything changed since.
+//   removes what was added, but leaves alone anything changed since. The copies do not pile up:
+//   30 days, and 1 GB a server (tidy).
 // - Resume: large files keep their partial on the target when a transfer is cut; resume_transfer
 //   (an explicit call, never automatic) continues from there and skips files already in place.
 // - Keys stay local: Opsyn's data directory and saved hosts' private keys never go up, and nothing
@@ -27,11 +28,17 @@ const crypto = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
 const { localAdapter, remoteAdapter, transferTree, mkdirp, scanTree, replaceRemote } = require('./sftp-ops.cjs');
 const { riskOf } = require('./agent/risk.cjs');
+const { Partials, HERE } = require('./partials.cjs');
 const { readJson, writeJson } = require('./json-file.cjs');
 
 const LIMITS = { items: 20, files: 10000, bytes: 20 * 1024 ** 3 };
 const RESUMABLE = 16 * 1024 * 1024;   // files this large keep their partial when a transfer is cut
 const MAX_RECORDS = 200;
+const DAY = 24 * 60 * 60 * 1000;
+const KEEP_DAYS = 30, KEEP_BYTES = 1024 ** 3;   // copies kept on a server for undo
+const KEEP_PART_DAYS = 7;             // the parts of a cut transfer nobody resumed
+const CANCEL_GRACE_MS = 3000;         // for a cancelled transfer to remove its partial files itself
+const TIDY_MS = 60000;                // the most a connection stays for tidying after its transfer
 const SAVE_EVERY_MS = 2000;           // what is in place already is noted this often while files move
 const HASH_AT_ONCE = 8;               // local files read side by side for their sha256
 // Files that hold keys or credentials: reading them is the requester's call to make, knowingly.
@@ -46,6 +53,13 @@ const SECRET_FILES = [
 // Chinese keys, translated where used (the language is set after this module loads).
 const STATUS_TEXT = { queued: N_('排队中'), running: N_('传输中'), completed: N_('已完成'), failed: N_('失败'), cancelled: N_('已取消'), interrupted: N_('应用重启时中断'), undone: N_('已撤销') };
 const OVERWRITE = N_('覆盖已有文件'), DELETE = N_('删除多出的文件'), SECRET = N_('可能含密钥或凭据');
+const SKIPPED = { symlink: N_('符号链接'), other: N_('特殊文件'), unreadable: N_('文件名不是 UTF-8 编码，无法读取'), conflict: N_('目标已有同名文件') };
+const skipText = reason => (SKIPPED[reason] ? tr(SKIPPED[reason]) : reason);
+// For the Files page: what did not travel and why (not what the person chose to skip), and new names.
+const leftOut = ({ skipped = [], renamed = [] }) => ({
+  skipped: skipped.length, left: skipped.filter(s => s.reason !== 'conflict').slice(0, 20).map(s => ({ path: s.path, why: skipText(s.reason) })),
+  renamed: renamed.slice(0, 20), renamedCount: renamed.length,
+});
 const statusText = state => (STATUS_TEXT[state] ? tr(STATUS_TEXT[state]) : state);
 const STOPPED = ['failed', 'cancelled', 'interrupted'];
 
@@ -56,6 +70,11 @@ const sha256 = file => new Promise((resolve, reject) => {
   fs.createReadStream(file).on('error', reject).on('data', chunk => hash.update(chunk)).on('end', () => resolve(hash.digest('hex')));
 });
 const writesServer = record => record.kind !== 'download';
+const partName = (target, record) => `${target}.opsyn-${record.id.slice(2, 10)}.part`;
+const age = record => (Date.now() - Date.parse(record.finishedAt || record.createdAt)) / DAY;
+// The parts a stopped transfer keeps for a resume, and whether that never came.
+const partsOf = record => record.items.flatMap(i => i.files).filter(f => f.size >= RESUMABLE && !record.done.includes(f.target)).map(f => partName(f.target, record));
+const abandoned = record => STOPPED.includes(record.state) && !record.partsGone && age(record) > KEEP_PART_DAYS;
 
 class FileTransfers {
   /**
@@ -64,12 +83,14 @@ class FileTransfers {
    * hostLevel(hostId): { level, rules } for risk.cjs. names(ids): host names. onChange(): something moved.
    * onUpdate(view): one transfer's state and progress, for the Files page (progress at most 4 a second).
    * onStart(record): a transfer is about to change a server. onFinish(record): a transfer ended.
+   * partials: the partial files left behind (partials.cjs), shared with the Files page's transfers.
    */
-  constructor({ dataPath, connect, protectedPaths, hostLevel, names, onChange = () => {}, onUpdate = () => {}, onStart = () => {}, onFinish = () => {} }) {
-    Object.assign(this, { connect, protectedPaths, hostLevel, names, onChange, onUpdate, onStart, onFinish });
+  constructor({ dataPath, connect, protectedPaths, hostLevel, names, partials = new Partials(path.join(dataPath, 'partials.json')), onChange = () => {}, onUpdate = () => {}, onStart = () => {}, onFinish = () => {} }) {
+    Object.assign(this, { connect, protectedPaths, hostLevel, names, partials, onChange, onUpdate, onStart, onFinish });
     this.file = path.join(dataPath, 'delegate-transfers.json');
     this.reported = new Map();
     this.controllers = new Map();
+    this.undoing = new Set();
     this.waiters = new Set();
     this.load();
   }
@@ -116,6 +137,7 @@ class FileTransfers {
       if (typeof localPath !== 'string' || !path.isAbsolute(localPath) || localPath.includes('\0')) throw new Error(tr('local 必须是本机的绝对路径'));
       const remote = remotePath(item?.remote, 'remote'), local = path.resolve(localPath);
       this.checkLocal(local, kind);
+      if (kind === 'download' && localAdapter().fit(path.basename(local)) !== path.basename(local)) throw new Error(tr('文件名在 Windows 上不可用：{0}', path.basename(local)));
       return kind === 'upload' ? { source: local, target: remote, local, remote } : { source: remote, target: local, local, remote };
     });
   }
@@ -139,14 +161,15 @@ class FileTransfers {
     try {
       const plan = this.blank(kind, 'copy', host, source, { overwrite });
       for (const item of items) {
-        const entries = await scanTree(ends.from, item.source);
+        const entries = await scanTree(ends.from, item.source, undefined, ends.to);
         const top = await ends.to.stat(item.target);
         if (top && (top.type === 'directory') !== (entries[0].type === 'directory')) throw new Error(tr('{0} 已存在，但一个是文件一个是目录，不能覆盖', item.target));
         if (kind !== 'download' && !top) plan.newDirs.push(...await missingParents(ends.to, path.posix.dirname(item.target)));
         const files = [], fresh = new Set();   // inside a directory this call creates nothing can collide
         for (const entry of entries) {
+          this.note(plan, entry);
           if (entry.type !== 'file' && entry.type !== 'directory') continue;
-          const target = entry.rel.length ? ends.to.join(item.target, ...entry.rel) : item.target;
+          const target = entry.rel.length ? ends.to.join(item.target, ...entry.place) : item.target;
           const parentFresh = entry.rel.length > 0 && fresh.has(entry.rel.slice(0, -1).join('\0'));
           const existing = parentFresh ? null : entry.rel.length ? await ends.to.stat(target) : top;
           if (entry.type === 'directory') {
@@ -179,14 +202,15 @@ class FileTransfers {
       if (sourceTop.type !== 'directory') throw new Error(tr('sync_files 只用于目录；单个文件用 upload_files / download_files'));
       const targetTop = await ends.to.stat(item.target);
       if (targetTop && targetTop.type !== 'directory') throw new Error(tr('{0} 已存在且不是目录', item.target));
-      const ours = await scanTree(ends.from, item.source);
+      const ours = await scanTree(ends.from, item.source, undefined, ends.to);
       const theirs = targetTop ? await scanTree(ends.to, item.target) : [];
-      const key = entry => entry.rel.join('/');
+      // Compared by the names the target side has; this computer may not tell README from readme.
+      const key = entry => (kind === 'download' ? comparable(entry.place.join('/')) : entry.place.join('/'));
       const theirsByKey = new Map(theirs.map(e => [key(e), e])), oursByKey = new Map(ours.map(e => [key(e), e]));
       // Same size on both sides: compare sha256 (server side by sha256sum).
       const same = ours.filter(e => e.type === 'file' && theirsByKey.get(key(e))?.type === 'file' && theirsByKey.get(key(e)).size === e.size);
-      const serverPath = e => (kind === 'upload' ? ends.to.join(item.target, ...e.rel) : e.source);
-      const localPath = e => (kind === 'upload' ? e.source : ends.to.join(item.target, ...e.rel));
+      const serverPath = e => (kind === 'upload' ? ends.to.join(item.target, ...e.place) : e.source);
+      const localPath = e => (kind === 'upload' ? e.source : ends.to.join(item.target, ...e.place));
       let sums = new Map();
       if (same.length) {
         try { sums = await remoteSums((ends.target || ends.source).ssh, same.map(serverPath)); } catch {}
@@ -197,7 +221,8 @@ class FileTransfers {
       if (kind === 'download' && !targetTop) plan.newDirs.push(item.target);
       for (const entry of ours) {
         if (!entry.rel.length) continue;
-        const target = ends.to.join(item.target, ...entry.rel), existing = theirsByKey.get(key(entry));
+        this.note(plan, entry);
+        const target = ends.to.join(item.target, ...entry.place), existing = theirsByKey.get(key(entry));
         if (entry.type === 'directory') {
           if (!existing) plan.newDirs.push(target);
           else if (existing.type !== 'directory') throw new Error(tr('{0} 已存在且不是目录', target));
@@ -232,9 +257,16 @@ class FileTransfers {
   blank(kind, mode, host, source, extra) {
     return {
       kind, mode, hostId: host.id, ...(source ? { sourceHostId: source.id } : {}), items: [], files: 0, bytes: 0,
-      overwrites: [], newFiles: [], newDirs: [], deletes: [], removeDirs: [], risks: new Map(),
+      overwrites: [], newFiles: [], newDirs: [], deletes: [], removeDirs: [], skipped: [], renamed: [], risks: new Map(),
       level: kind !== 'download' ? this.hostLevel(host.id) : null, ...extra,
     };
+  }
+
+  // What will not travel (links, special files, names that cannot be read), and what gets another name
+  // because the target cannot hold its own: the requester hears of both.
+  note(plan, entry) {
+    if (entry.type !== 'file' && entry.type !== 'directory') { if (plan.skipped.length < 100) plan.skipped.push({ path: entry.source, reason: entry.type }); }
+    else if (entry.rel.length && entry.place.at(-1) !== entry.rel.at(-1) && plan.renamed.length < 100) plan.renamed.push({ path: entry.source, name: entry.place.at(-1) });
   }
 
   // One file that will move: count it, note what it replaces, judge the risk on each side.
@@ -308,12 +340,21 @@ class FileTransfers {
     this.changed(record);
     (async () => {
       const ends = await this.ends(record.kind, record.hostId, record.sourceHostId);
-      controller.signal.addEventListener('abort', ends.close, { once: true });
+      // Cancelled: the copying stops at once and tidies up after itself; the connections go soon after.
+      const cancelled = () => setTimeout(ends.close, CANCEL_GRACE_MS).unref?.();
+      controller.signal.addEventListener('abort', cancelled, { once: true });
+      // Meanwhile, and a little longer than the transfer if need be; it never delays or fails it.
+      const tidied = this.tidy(record.hostId, (ends.target || ends.source).sftp, record).catch(() => {});
+      ends.parts = this.partials.track(writesServer(record) ? record.hostId : HERE);
       try {
         if (writesServer(record)) await this.runToServer(record, ends, controller.signal);
         else await this.runToLocal(record, ends, controller.signal);
         record.state = 'completed';
-      } finally { controller.signal.removeEventListener('abort', ends.close); ends.close(); }
+      } finally {
+        controller.signal.removeEventListener('abort', cancelled);
+        ends.parts.end();
+        Promise.race([tidied, new Promise(resolve => setTimeout(resolve, controller.signal.aborted ? 0 : TIDY_MS).unref?.())]).then(ends.close);
+      }
     })().catch(error => {
       record.state = controller.signal.aborted ? 'cancelled' : 'failed';
       if (!controller.signal.aborted) record.error = error.message;
@@ -341,7 +382,9 @@ class FileTransfers {
         const now = await remote.stat(original.path);
         if (!now || now.size !== original.size || now.modified !== original.modified) throw new Error(tr('{0} 在批准后被改过，已停止（这个文件还没动），请重新调用', original.path));
         const backup = path.posix.join(folder, String(record.backups.length));
-        await pipeline(sftp.createReadStream(original.path), sftp.createWriteStream(backup, { flags: 'wx', mode: 0o600 }), { signal });
+        // Half a copy is no use to anyone and no record would know it: removed at once.
+        await pipeline(sftp.createReadStream(original.path), sftp.createWriteStream(backup, { flags: 'wx', mode: 0o600 }), { signal })
+          .catch(async error => { await call(sftp, 'unlink', backup).catch(() => {}); throw error; });
         record.backups.push({ path: original.path, backup });
         this.save();
       }
@@ -394,8 +437,9 @@ class FileTransfers {
           if (overwrites.has(conflict.target)) return 'overwrite';
           throw new Error(tr('{0} 在传输期间出现了，已停止', conflict.target));
         },
-        partialName: destination => `${destination}.opsyn-${record.id.slice(2, 10)}.part`,
+        partialName: destination => partName(destination, record),
         keepPartial: entry => entry.size >= RESUMABLE,
+        onPartial: ends.parts.onPartial,
         onFileDone: async destination => {
           record.done.push(destination);
           // What we put there, as it is now: undo leaves alone anything changed after this.
@@ -448,13 +492,76 @@ class FileTransfers {
     this.changed(record);
   }
 
+  // ---- what stays on a server ------------------------------------------------------------------------
+  // Done over a connection that is there anyway: at the start of a transfer to that server (`current`),
+  // and when the Files page opens it. Copies kept for undo go after 30 days, or the oldest first when
+  // they take more than 1 GB; the parts of a stopped transfer nobody resumed after 7 days.
+  async tidy(hostId, sftp, current = null) {
+    const unlink = target => call(sftp, 'unlink', target).catch(error => { if (error.lost) throw error; });   // gone already, or not ours to remove
+    await this.partials.sweep(hostId, target => call(sftp, 'unlink', target));
+    const ours = this.records.filter(r => r.hostId === hostId && writesServer(r) && r !== current && !['running', 'queued'].includes(r.state) && !this.undoing.has(r));
+    for (const record of ours.filter(abandoned)) {
+      for (const part of partsOf(record)) await unlink(part);
+      record.partsGone = true;
+      this.save();
+    }
+    const size = record => [...record.overwrites, ...record.deletes].reduce((n, original) => n + original.size, 0);
+    let kept = current && writesServer(current) ? size(current) : 0;
+    for (const record of ours.filter(r => r.backups.length).sort((a, b) => age(a) - age(b))) {
+      kept += size(record);
+      if (age(record) <= KEEP_DAYS && kept <= KEEP_BYTES && !record.backupsGone) continue;
+      record.backupsGone ||= new Date().toISOString();   // from the first one on, there is no undo; cut short, the next time goes on
+      this.save();
+      for (const { backup } of record.backups) await unlink(backup);
+      await call(sftp, 'rmdir', path.posix.dirname(record.backups[0].backup)).catch(() => {});
+      record.backups = [];
+      this.save();
+    }
+    await this.tidyUnknown(sftp);
+  }
+
+  // The same on this computer, for downloads: once this Opsyn is the one that does the transfers.
+  tidyHere() {
+    this.partials.sweepHere();
+    for (const record of this.records.filter(r => !writesServer(r) && abandoned(r))) {
+      for (const part of partsOf(record)) try { fs.rmSync(part, { force: true }); } catch {}
+      record.partsGone = true;
+      this.save();
+    }
+  }
+
+  // Copies no record knows (older transfers than are remembered here, another computer's Opsyn): by
+  // age alone, on the server's own clock, which may be far from this computer's.
+  async tidyUnknown(sftp) {
+    const root = path.posix.join(await call(sftp, 'realpath', '.'), '.opsyn', 'backups'), known = new Set(this.records.map(r => r.id));
+    const list = await call(sftp, 'readdir', root).catch(error => { if (error.lost) throw error; return []; });
+    const old = (entry, now) => now / DAY - entry.attrs.mtime * 1000 / DAY > KEEP_DAYS;
+    const found = list.filter(entry => /^x-[0-9a-f-]{36}$/.test(entry.filename) && !known.has(entry.filename) && entry.attrs.isDirectory() && old(entry, Date.now()));
+    if (!found.length) return;
+    const probe = path.posix.join(root, 'now-' + crypto.randomUUID().slice(0, 8));
+    await call(sftp, 'mkdir', probe, {});
+    const now = (await call(sftp, 'stat', probe).finally(() => call(sftp, 'rmdir', probe).catch(() => {}))).mtime * 1000;
+    for (const entry of found.filter(e => old(e, now)).slice(0, 100)) {
+      const folder = path.posix.join(root, entry.filename);
+      for (const file of await call(sftp, 'readdir', folder)) if (/^\d+$/.test(file.filename)) await call(sftp, 'unlink', path.posix.join(folder, file.filename));
+      await call(sftp, 'rmdir', folder).catch(() => {});
+    }
+  }
+
   // ---- undo -----------------------------------------------------------------------------------------
   async undo(record) {
     if (!writesServer(record)) throw new Error(tr('下载不改动服务器，不需要撤销'));
     if (record.state === 'undone') throw new Error(tr('这次传输已经撤销过了'));
+    if (record.backupsGone) throw new Error(tr('撤销用的备份已经清理（保留 {0} 天，每台服务器最多 1 GB），这次传输不能再撤销', KEEP_DAYS));
     if (record.state === 'running' || record.state === 'queued') throw new Error(tr('还在传输：先 cancel_transfer'));
+    this.undoing.add(record);
+    try { return await this.putBack(record); } finally { this.undoing.delete(record); }
+  }
+
+  async putBack(record) {
     const ssh = await this.connect(record.hostId);
     const report = { restored: [], removed: [], kept: [] };
+    const parts = this.partials.track(record.hostId);
     try {
       const sftp = await ssh.sftp();
       const remote = remoteAdapter(sftp);
@@ -475,7 +582,7 @@ class FileTransfers {
         report.removed.push(placed.path);
       }
       // Partial files a cut transfer left behind.
-      for (const file of record.items.flatMap(i => i.files)) if (file.size >= RESUMABLE) await call(sftp, 'unlink', `${file.target}.opsyn-${record.id.slice(2, 10)}.part`).catch(() => {});
+      for (const part of partsOf(record)) await call(sftp, 'unlink', part).catch(() => {});
       for (const { path: target, backup } of record.backups) {
         const original = record.overwrites.find(o => o.path === target) || record.deletes.find(d => d.path === target);
         const wasDeleted = record.deletes.includes(original);
@@ -492,8 +599,12 @@ class FileTransfers {
         }
         if (wasDeleted) await mkdirp(sftp, path.posix.dirname(target));
         const temporary = `${target}.opsyn-${crypto.randomUUID().slice(0, 8)}.part`;
-        await pipeline(sftp.createReadStream(backup), sftp.createWriteStream(temporary, { flags: 'wx', mode: original.mode || 0o600 }));
-        await replaceRemote(sftp, temporary, target);
+        parts.onPartial(temporary, true);
+        try {
+          await pipeline(sftp.createReadStream(backup), sftp.createWriteStream(temporary, { flags: 'wx', mode: original.mode || 0o600 }));
+          await replaceRemote(sftp, temporary, target);
+        } catch (error) { if (!error.lost) await call(sftp, 'unlink', temporary).then(() => parts.onPartial(temporary, false), () => {}); throw error; }
+        parts.onPartial(temporary, false);
         await call(sftp, 'setstat', target, { mode: original.mode }).catch(() => {});
         if (Number.isInteger(original.uid)) await call(sftp, 'setstat', target, { uid: original.uid, gid: original.gid }).catch(() => {});
         await call(sftp, 'unlink', backup).catch(() => {});
@@ -502,7 +613,7 @@ class FileTransfers {
       // Directories this transfer created, deepest first, if nothing else is in them now.
       for (const directory of [...record.newDirs].sort((a, b) => b.length - a.length)) await call(sftp, 'rmdir', directory).catch(() => {});
       if (!report.kept.length && record.backups.length) await call(sftp, 'rmdir', path.posix.dirname(record.backups[0].backup)).catch(() => {});
-    } finally { ssh.close(); }
+    } finally { parts.end(); ssh.close(); }
     record.state = 'undone';
     record.undo = report;
     record.undoneAt = new Date().toISOString();
@@ -534,6 +645,8 @@ class FileTransfers {
       ...(record.mode === 'sync' ? { unchanged: record.unchanged, changed: record.files } : {}),
       ...(record.overwrites.length ? { overwritten: record.overwrites.map(o => o.path).slice(0, 20) } : {}),
       ...(record.deleted.length ? { deleted: record.deleted.slice(0, 20) } : {}),
+      ...(record.skipped?.length ? { skipped: record.skipped.slice(0, 20).map(s => ({ path: s.path, why: skipText(s.reason) })) } : {}),
+      ...(record.renamed?.length ? { renamed: record.renamed.slice(0, 20) } : {}),
       ...(record.backups.length ? { backups: record.backups.length } : {}),
       ...(record.verified ? { verified: record.verified } : {}),
       ...(record.error ? { error: record.error } : {}),
@@ -541,7 +654,7 @@ class FileTransfers {
       ...(record.approval ? { approved: record.approval } : {}),
       next: record.state === 'running' || record.state === 'queued' ? tr('把 watch.command 放到后台运行，先做你自己的事；它在传完或出错时结束')
         : STOPPED.includes(record.state) ? tr('用 resume_transfer 从断开处接着传（已在位的 {0} 个文件会跳过）{1}', record.done.length, writesServer(record) ? tr('，或用 undo_transfer 还原') : '')
-        : record.state === 'completed' && writesServer(record) ? tr('需要还原就用 undo_transfer') : undefined,
+        : record.state === 'completed' && writesServer(record) && !record.backupsGone ? tr('需要还原就用 undo_transfer（备份保留 {0} 天）', KEEP_DAYS) : undefined,
     };
   }
 
@@ -592,7 +705,7 @@ class FileTransfers {
       name: record.mode === 'sync' ? tr('{0}（同步）', String(record.local).split(/[\\/]/).filter(Boolean).pop()) : record.items.length > 1 ? tr('{0} 等 {1} 项', name, record.items.length) : name,
       state: { queued: 'started', running: 'running', completed: 'done', undone: 'done', failed: 'failed' }[record.state] || 'cancelled',
       bytesDone: record.progress.bytes_done, bytesTotal: record.progress.bytes_total, filesDone: record.progress.files_done, filesTotal: record.progress.files_total,
-      files: record.files, message: record.error || '',
+      files: record.files, message: record.error || '', ...leftOut(record),
     };
   }
 
@@ -683,4 +796,4 @@ function comparable(target, platform = process.platform) {
   return platform === 'win32' || platform === 'darwin' ? target.normalize('NFC').toLowerCase() : target;
 }
 
-module.exports = { FileTransfers, comparable, SECRET_FILES, LIMITS };
+module.exports = { leftOut, FileTransfers, comparable, SECRET_FILES, LIMITS };

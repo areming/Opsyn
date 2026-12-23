@@ -114,7 +114,7 @@ export function when(value) {
   if (!value) return '';
   const date = new Date(value);
   const now = new Date();
-  const time = date.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false });
+  const time = date.toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   if (date.toDateString() === now.toDateString()) return tr('今天 {0}', time);
   const yesterday = new Date(now); yesterday.setDate(now.getDate() - 1);
   if (date.toDateString() === yesterday.toDateString()) return tr('昨天 {0}', time);
@@ -391,7 +391,7 @@ export function hostLauncher(sections, { attr, online = () => false }) {
     const port = h.port && h.port !== 22 ? ':' + h.port : '';
     return html`
       <li><button class="launch-line" type="button" ${raw(`data-${attr}="${escape(h.id)}"`)} data-online="${online(h.id)}">
-        <span class="host-glyph" aria-hidden="true">${os ? os.trim()[0].toUpperCase() : ico('host', 'sm')}</span>
+        <span class="host-glyph" data-light="${h.id}" aria-hidden="true">${os ? os.trim()[0].toUpperCase() : ico('host', 'sm')}</span>
         <span class="launch-main"><span class="launch-name truncate">${h.name}</span><span class="launch-target mono truncate" translate="no">${h.username}@${h.address}${port}</span></span>
         ${os ? html`<span class="launch-os truncate">${os.replace(/ LTS$/, '')}</span>` : ''}
         <span class="launch-go" aria-hidden="true">${ico('arrow-right', 'sm')}</span>
@@ -482,6 +482,35 @@ export function hoverTips(doc = document) {
   doc.addEventListener('focusout', () => aim(null));
   for (const type of ['pointerdown', 'keydown', 'wheel', 'scroll']) doc.addEventListener(type, () => aim(null), { capture: true, passive: true });
   view.addEventListener('blur', () => aim(null));
+}
+
+// Motion that lasts (a light that breathes, the working star, the light over a label) is moved on by
+// a clock, 18 times a second like the assistant in the terminal (terminal-ask.js). Left to the browser
+// it is drawn at the screen's own rate: at 144 Hz one breathing dot took 40% of a processor core, a
+// task pinned to a card more than a whole one. By their names in the styles; a spinner (spin) is
+// short and stays with the browser.
+export const PACED = new Set(['breathe', 'pulse', 'ripple', 'twinkle', 'glyph', 'shimmer', 'blink', 'pin-progress']);
+const PACE = 55;   // ms
+export function pacedMotion(doc = document) {
+  const view = doc.defaultView, zero = new WeakMap();   // animation -> the clock when it began
+  let clock = 0;
+  const tick = () => {
+    const now = view.performance.now();
+    let going = false;
+    for (const a of doc.getAnimations()) {
+      if (!PACED.has(a.animationName) || a.playState === 'finished') continue;
+      if (a.playState === 'running') { zero.set(a, now - (a.currentTime ?? 0)); a.pause(); }   // begun, or begun again
+      const at = now - (zero.get(a) ?? now);
+      if (at < a.effect.getComputedTiming().endTime) { a.currentTime = at; going = true; }
+      else a.finish();
+    }
+    if (!going) { view.clearInterval(clock); clock = 0; }
+  };
+  doc.addEventListener('animationstart', event => {
+    if (clock || !PACED.has(event.animationName)) return;
+    clock = view.setInterval(tick, PACE);
+    tick();
+  });
 }
 
 // The Opsyn wordmark: lowercase letters drawn with the mark's round strokes, so it needs no font.

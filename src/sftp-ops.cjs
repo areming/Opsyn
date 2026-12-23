@@ -92,6 +92,25 @@ async function freeName(adapter, directory, name, { directory: isDirectory = fal
   throw new Error(tr('无法为 {0} 找到可用的新名称', name));
 }
 
+// Names for the entries of one folder on a side that cannot hold every name: Windows refuses some
+// characters, and there and on macOS two names that differ only in case are one file. A name that fits
+// is kept; the others get "_" for what is refused, and a number when the result is taken.
+// Returns a Map: name -> name on that side.
+function placeNames(names, adapter) {
+  const same = name => (adapter.foldsCase ? name.normalize('NFC').toUpperCase().toLowerCase() : name);
+  const taken = new Set(), placed = new Map();
+  const put = (name, place) => { taken.add(same(place)); placed.set(name, place); };
+  for (const name of names) if (adapter.fit(name) === name && !taken.has(same(name))) put(name, name);
+  for (const name of names) {
+    if (placed.has(name)) continue;
+    const fit = adapter.fit(name);
+    let place = fit;
+    for (let n = 1; taken.has(same(place)); n++) place = numberedName(fit, n);
+    put(name, place);
+  }
+  return placed;
+}
+
 // Turns a policy (+ optional async `ask` callback) into a per-conflict resolver.
 // `ask(conflict)` may return 'overwrite' | 'skip' | 'rename' | 'cancel', or
 // { policy, applyToAll }. With applyToAll the answer is reused for later conflicts.
@@ -129,16 +148,19 @@ function describe(stats, mtimeMs) {
 
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com\d|lpt\d)(\..*)?$/i;
 
-function localAdapter() {
-  const windows = process.platform === 'win32';
+function localAdapter(platform = process.platform) {
+  const windows = platform === 'win32';
   return {
     kind: 'local',
     join: (...parts) => path.join(...parts),
     basename: value => path.basename(value),
-    checkName(name) {
-      if (windows && (/[<>:"\\|?*\x00-\x1f]/.test(name) || /[. ]$/.test(name) || WINDOWS_RESERVED.test(name))) {
-        throw new Error(tr('文件名在 Windows 上不可用：{0}', name));
-      }
+    foldsCase: windows || platform === 'darwin',
+    // The name as this disk can hold it: Windows refuses some characters, a dot or space at the end
+    // and the old device names.
+    fit(name) {
+      if (!windows) return name;
+      const fit = name.replace(/[<>:"\\|?*\x00-\x1f]/g, '_').replace(/[. ]$/, '_');
+      return WINDOWS_RESERVED.test(fit) ? fit.replace(/^[^.]+/, '$&_') : fit;
     },
     async stat(target) {
       try {
@@ -178,7 +200,8 @@ function remoteAdapter(sftp) {
     kind: 'remote',
     join: (...parts) => path.posix.join(...parts),
     basename: value => path.posix.basename(value),
-    checkName() {},
+    foldsCase: false,
+    fit: name => name,
     async stat(target) {
       try {
         const stats = await call(sftp, 'lstat', target);
@@ -195,6 +218,9 @@ function remoteAdapter(sftp) {
         .map(item => ({ name: item.filename, stat: describe(item.attrs, (item.attrs.mtime || 0) * 1000) }));
     },
     mkdir: target => call(sftp, 'mkdir', target, {}),
+    // A name that is not UTF-8 (often GBK, from an archive made on Windows) reads back with characters
+    // that stand for none, and the server knows no file by it.
+    readable: async target => !path.posix.basename(target).includes('\uFFFD') || !!(await remoteAdapter(sftp).stat(target)),
     createReadStream: (target, start = 0) => sftp.createReadStream(target, { highWaterMark: STREAM_CHUNK, start }),
     createWriteStream: (target, mode, start = 0) =>
       sftp.createWriteStream(target, start ? { flags: 'r+', start, highWaterMark: STREAM_CHUNK } : { flags: 'wx', mode: mode ?? 0o644, highWaterMark: STREAM_CHUNK }),
@@ -215,12 +241,23 @@ async function replaceRemote(sftp, from, to) {
   } catch (error) {
     if (!/does not support/i.test(error.message)) throw error;
   }
+  // Without it a rename never overwrites: the old file steps aside, and comes back when the new one
+  // cannot take its place.
+  const aside = `${from.replace(/\.part$/, '')}.old`;
+  let old = true;
   try {
-    await call(sftp, 'unlink', to);
+    await call(sftp, 'rename', to, aside);
   } catch (error) {
     if (error.code !== SFTP_NO_SUCH_FILE) throw error;
+    old = false;
   }
-  await call(sftp, 'rename', from, to);
+  try {
+    await call(sftp, 'rename', from, to);
+  } catch (error) {
+    if (old) await call(sftp, 'rename', aside, to).catch(() => {});
+    throw error;
+  }
+  if (old) await call(sftp, 'unlink', aside).catch(() => {});
 }
 
 // ---------------------------------------------------------------------------
@@ -352,26 +389,30 @@ function checkEntryName(name, adapter) {
   if (!name || name === '.' || name === '..' || name.includes('/') || name.includes('\0')) {
     throw new Error(tr('文件名无效：{0}', JSON.stringify(name)));
   }
-  adapter.checkName(name);
+  if (adapter.fit(name) !== name) throw new Error(tr('文件名在 Windows 上不可用：{0}', name));
 }
 
-// Lists the source tree in pre-order (directories before their contents).
-async function scanTree(adapter, root, signal) {
+// Lists the source tree in pre-order (directories before their contents). With the target's adapter,
+// each entry also has `place`, its path on that side: `rel`, except for names it cannot hold.
+// type 'unreadable': an entry whose name cannot be read (see remoteAdapter.readable).
+async function scanTree(adapter, root, signal, to = null) {
   const rootStat = await adapter.stat(root);
   if (!rootStat) throw new Error(tr('源路径不存在：{0}', root));
   const entries = [];
-  const visit = async (sourcePath, rel, stat) => {
+  const visit = async (sourcePath, rel, place, stat) => {
     signal?.throwIfAborted();
     if (entries.length >= MAX_ENTRIES) throw new Error(tr('文件数量超过 {0}，请分批传输', MAX_ENTRIES));
-    entries.push({ source: sourcePath, rel, ...stat });
+    if (adapter.readable && rel.length && !(await adapter.readable(sourcePath))) stat = { ...stat, type: 'unreadable', size: 0 };
+    entries.push({ source: sourcePath, rel, place, ...stat });
     if (stat.type !== 'directory') return;
     const children = await adapter.list(sourcePath);
     children.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const placed = to && placeNames(children.map(child => child.name), to);
     for (const child of children) {
-      await visit(adapter.join(sourcePath, child.name), [...rel, child.name], child.stat);
+      await visit(adapter.join(sourcePath, child.name), [...rel, child.name], [...place, placed ? placed.get(child.name) : child.name], child.stat);
     }
   };
-  await visit(root, [], rootStat);
+  await visit(root, [], [], rootStat);
   return entries;
 }
 
@@ -387,7 +428,10 @@ async function scanTree(adapter, root, signal) {
 //   partialName       (destination) => name of its partial file (default: a random one)
 //   keepPartial       (entry) => true to keep that file's partial on error or abort, and to
 //                     continue an existing partial (same partialName) from where it stopped
-// Resolves to { target, files, directories, bytes, skipped: [{ path, reason }] }.
+//   onPartial         (partial, there) a partial that is not kept: true before it is made, false once
+//                     it is gone. Never false: it could not be removed (partials.cjs)
+// Resolves to { target, files, directories, bytes, skipped: [{ path, reason }], renamed: [{ path, name }] };
+// renamed: what the target cannot hold under its own name.
 // On error or abort, files already completed stay in place; partial files are removed unless
 // keepPartial says otherwise. Retrying with conflict 'skip' therefore resumes an interrupted transfer.
 async function transferTree({
@@ -404,13 +448,14 @@ async function transferTree({
   onFileDone,
   partialName,
   keepPartial = () => false,
+  onPartial,
 }) {
   signal?.throwIfAborted();
   const resolve = createConflictResolver(conflict, resolveConflict);
   const targetStat = await to.stat(targetDirectory);
   if (targetStat?.type !== 'directory') throw new Error(tr('目标目录不存在：{0}', targetDirectory));
 
-  const entries = await scanTree(from, source, signal);
+  const entries = await scanTree(from, source, signal, to);
   const fileEntries = entries.filter(entry => entry.type === 'file');
   const state = {
     bytesDone: 0,
@@ -454,7 +499,7 @@ async function transferTree({
     running.add(task);
   };
 
-  const result = { target: null, files: 0, directories: 0, bytes: 0, skipped: [] };
+  const result = { target: null, files: 0, directories: 0, bytes: 0, skipped: [], renamed: [] };
   // rel key of a created/merged directory -> { path, fresh }. Nothing can conflict
   // inside a directory this transfer just created, so its children skip the stat.
   const destinations = new Map();
@@ -471,12 +516,14 @@ async function transferTree({
         dropFromTotals(entry); // inside a skipped directory
         continue;
       }
-      if (entry.type === 'symlink' || entry.type === 'other') {
+      if (entry.type !== 'file' && entry.type !== 'directory') {
         result.skipped.push({ path: entry.source, reason: entry.type });
         continue;
       }
-      let destName = top ? name ?? from.basename(source) : entry.rel.at(-1);
+      const ownName = top ? name ?? from.basename(source) : entry.rel.at(-1);
+      let destName = top ? name ?? to.fit(ownName) : entry.place.at(-1);
       checkEntryName(destName, to);
+      if (destName !== ownName) result.renamed.push({ path: entry.source, name: destName });
       let destination = to.join(parent.path, destName);
       let mode = 'create';
 
@@ -530,7 +577,7 @@ async function transferTree({
       await launch(async () => {
         state.currentFile = entry.source;
         report(true);
-        const written = await copyFile({ from, to, entry, destination, overwrite, state, report, signal: jobSignal, partialName, keep: keepPartial(entry) });
+        const written = await copyFile({ from, to, entry, destination, overwrite, state, report, signal: jobSignal, partialName, keep: keepPartial(entry), onPartial });
         await onFileDone?.(destination);
         result.files++;
         result.bytes += written;
@@ -552,7 +599,7 @@ async function transferTree({
   return result;
 }
 
-async function copyFile({ from, to, entry, destination, overwrite, state, report, signal, partialName, keep = false }) {
+async function copyFile({ from, to, entry, destination, overwrite, state, report, signal, partialName, keep = false, onPartial }) {
   // Only a partial that is kept gets the caller's stable name: a throwaway one left by a crash must
   // never collide with the next attempt.
   const temporary = keep && partialName ? partialName(destination) : `${destination}.opsyn-${randomUUID().slice(0, 8)}.part`;
@@ -578,7 +625,9 @@ async function copyFile({ from, to, entry, destination, overwrite, state, report
       callback(null, chunk);
     },
   });
+  const noted = there => { if (!keep) onPartial?.(temporary, there); };
   try {
+    noted(true);
     const output = to.createWriteStream(temporary, mode, offset);
     created = true;
     await pipeline(from.createReadStream(entry.source, offset), meter, output, { signal });
@@ -586,13 +635,15 @@ async function copyFile({ from, to, entry, destination, overwrite, state, report
     if (overwrite) await to.replace(temporary, destination);
     else await to.renameNew(temporary, destination);
     created = false;
+    noted(false);
     return written;
   } catch (error) {
     // Undo this file's contribution so totals stay meaningful.
     state.bytesDone -= written;
     throw error;
   } finally {
-    if (created && !keep) await to.unlink(temporary).catch(() => {});
+    // (A connection that is gone cannot remove it: it stays noted, for the next one.)
+    if (created && !keep) await to.unlink(temporary).then(() => noted(false), error => { if (!error.lost) noted(false); });
   }
 }
 
@@ -601,6 +652,7 @@ module.exports = {
   guardRemovalPath,
   splitExtension,
   numberedName,
+  placeNames,
   freeName,
   createConflictResolver,
   localAdapter,

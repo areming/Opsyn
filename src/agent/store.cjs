@@ -1,5 +1,11 @@
 // Settings and task persistence. One file per task; ordinary updates are coalesced,
 // while state that crash recovery depends on is written immediately (save(task, true)).
+//
+// A conversation is mostly what was said and put out: hundreds of kilobytes that only the one open
+// needs. Read at the start, each has the fields lists show (LISTED); the others are read from its file
+// the first time anything looks at one of them. Nobody using a conversation notices, and written it is
+// always whole. index.json keeps those lists' fields, so that starting does not read every file: a
+// copy only, and not used for a file whose time or size is another.
 const { tr } = require('../i18n.cjs');
 const { DEFAULT_LEVELS, EXTRA_RULES } = require('./risk.cjs');
 const fs = require('node:fs');
@@ -7,8 +13,13 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { readJson, writeJson } = require('../json-file.cjs');
 
-const MAX_TASKS = 200;
-const COALESCE_MS = 300;
+const MAX_TASKS = 2000;
+const COALESCE_MS = 300, RETRY_MS = 5000, INDEX_MS = 5000;
+// What lists show of a conversation, and what is looked up in all of them.
+const SHOWN = ['id', 'title', 'status', 'archived', 'createdAt', 'updatedAt', 'hostIds', 'pendingHostIds', 'origin', 'mode', 'channelId', 'usage', 'rounds', 'tokens'];
+const LISTED = new Set([...SHOWN, 'owner', 'attachments', 'fileChanges', 'stagingChanges']);
+const own = (task, key, value) => Object.defineProperty(task, key, { value, writable: true, enumerable: true, configurable: true });
+const isUnread = (task, key) => !!Object.getOwnPropertyDescriptor(task, key)?.get;
 const now = () => new Date().toISOString();
 
 // This process, as the owner of the conversations it runs: its pid and when it started (a pid is
@@ -31,29 +42,84 @@ function alive(owner) {
 class TaskStore {
   constructor(directory, vault, { shared = false } = {}) {
     this.shared = shared;
-    this.seen = new Map();   // file name -> its version on disk as last read or written here
+    this.seen = new Map();   // file -> its version on disk as last read or written here
+    this.traces = new Map();   // conversation -> hosts with a record of changes, while that record is unread
     this.vault = vault;
     this.directory = path.join(directory, 'agent');
     this.taskDirectory = path.join(this.directory, 'tasks');
     fs.mkdirSync(this.taskDirectory, { recursive: true });
     this.settingsFile = path.join(this.directory, 'settings.json');
+    this.indexFile = path.join(this.directory, 'index.json');
     this.config = channelsFrom(readJson(this.settingsFile, {}));
     this.note(this.settingsFile);
     this.tasks = [];
     this.dirty = new Set();
     this.timer = null;
-    for (const name of fs.readdirSync(this.taskDirectory)) {
-      if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
-      this.note(path.join(this.taskDirectory, name));
-      const task = readJson(path.join(this.taskDirectory, name), null);
-      if (task?.id) this.tasks.push(task);
+    let known = {};
+    try { const index = JSON.parse(fs.readFileSync(this.indexFile, 'utf8')); if (index.format === 1 && index.tasks) known = index.tasks; } catch { /* none, or of no use: the files are read */ }
+    let read = 0;
+    for (const id of this.ids()) {
+      const file = this.fileOf(id);
+      this.note(file);
+      let entry = Object.hasOwn(known, id) ? known[id] : null;
+      if (entry?.listed?.id !== id || entry.version !== this.seen.get(file)) {
+        const task = readJson(file, null);
+        entry = task?.id === id ? this.entryOf(task) : null;
+        read++;
+      }
+      if (entry) this.tasks.push(this.listed(entry));
     }
-    this.tasks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    this.tasks.sort(newestFirst);
+    this.indexDue = read > 0 || Object.keys(known).length !== this.tasks.length;
+    if (read) setTimeout(() => this.saveIndex(), INDEX_MS).unref();
+  }
+  fileOf(id) { return path.join(this.taskDirectory, `${id}.json`); }
+  ids() { return fs.readdirSync(this.taskDirectory).filter(name => /^[a-f0-9-]{36}\.json$/.test(name)).map(name => name.slice(0, -5)); }
+
+  // ---- what is read when --------------------------------------------------------
+  // A conversation as the index keeps it: the fields for lists, the names of the others.
+  entryOf(task) {
+    const listed = {}, rest = [];
+    for (const key of Object.keys(task)) if (LISTED.has(key)) listed[key] = task[key]; else rest.push(key);
+    return { listed, rest, traces: this.tracesOf(task) };
+  }
+  // The conversation from it, the other fields still unread. into: an object others hold.
+  listed({ listed, rest, traces }, into = {}) {
+    const store = this;
+    Object.assign(into, listed);
+    for (const key of rest) Object.defineProperty(into, key, {
+      enumerable: true, configurable: true,
+      get() { store.readRest(this); return this[key]; },
+      set(value) { own(this, key, value); },
+    });
+    this.traces.set(listed.id, traces || []);
+    return into;
+  }
+  // Reads the fields still unread. Those set or removed meanwhile stay as they are.
+  readRest(task) {
+    const all = readJson(this.fileOf(task.id), null);
+    if (all?.id !== task.id) throw new Error(tr('对话「{0}」的记录无法读取', task.title));
+    for (const key of Object.keys(task)) if (isUnread(task, key)) own(task, key, all[key]);
+    this.traces.delete(task.id);
+  }
+  // For lists: without reading the conversation.
+  shown(task) { return Object.fromEntries(SHOWN.filter(key => key in task).map(key => [key, task[key]])); }
+  tracesOf(task) {
+    if (isUnread(task, 'footprint')) return this.traces.get(task.id) || [];
+    return Object.entries(task.footprint || {}).filter(([, record]) => record.baselineAt).map(([hostId]) => hostId);
+  }
+  // Written now and then and when closing. The version is the one this copy was read or written at: what
+  // another process wrote since does not match it, and is read next time.
+  saveIndex() {
+    if (!this.indexDue) return;
+    const tasks = {};
+    for (const task of this.tasks) if (!this.dirty.has(task.id)) tasks[task.id] = { version: this.seen.get(this.fileOf(task.id)), ...this.entryOf(task) };
+    try { writeJson(this.indexFile, { format: 1, tasks }); this.indexDue = false; } catch { /* read from the files next time */ }
   }
 
   // ---- shared use ------------------------------------------------------------
   version(file) { try { const s = fs.statSync(file); return `${s.ino}:${s.mtimeMs}:${s.size}`; } catch { return ''; } }
-  note(file) { if (this.shared) this.seen.set(file, this.version(file)); }
+  note(file) { this.seen.set(file, this.version(file)); }
 
   // The conversation is running in another process that is still there.
   elsewhere(task) { return this.shared && task.status === 'running' && !!task.owner && !isMe(task.owner) && alive(task.owner); }
@@ -66,23 +132,23 @@ class TaskStore {
     if (!this.shared) return;
     const changed = file => { const now = this.version(file); if (now === (this.seen.get(file) || '')) return false; this.seen.set(file, now); return !!now; };
     if (changed(this.settingsFile)) this.config = channelsFrom(readJson(this.settingsFile, this.config));
-    const there = new Set();
-    for (const name of fs.readdirSync(this.taskDirectory)) {
-      if (!/^[a-f0-9-]{36}\.json$/.test(name)) continue;
-      const id = name.slice(0, -5);
-      there.add(id);
-      if (mine(id) || this.dirty.has(id) || !changed(path.join(this.taskDirectory, name))) continue;
-      const read = readJson(path.join(this.taskDirectory, name), null);
+    const there = new Set(this.ids());
+    for (const id of there) {
+      if (mine(id) || this.dirty.has(id) || !changed(this.fileOf(id))) continue;
+      const read = readJson(this.fileOf(id), null);
       if (read?.id !== id) continue;
+      this.indexDue = true;
       const known = this.tasks.find(t => t.id === id);
-      if (!known) this.tasks.push(read);
-      else {   // the same object: others here hold it
-        for (const key of Object.keys(known)) delete known[key];
-        Object.assign(known, read);
-      }
+      if (!known) { this.tasks.push(this.listed(this.entryOf(read))); continue; }
+      // The same object: others here hold it. One read here already is in use here, and stays read.
+      const unread = Object.keys(known).some(key => isUnread(known, key));
+      for (const key of Object.keys(known)) delete known[key];
+      if (unread) this.listed(this.entryOf(read), known); else Object.assign(known, read);
     }
+    const before = this.tasks.length;
     this.tasks = this.tasks.filter(t => there.has(t.id) || mine(t.id) || this.dirty.has(t.id));
-    this.tasks.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    if (this.tasks.length !== before) this.indexDue = true;
+    this.tasks.sort(newestFirst);
   }
 
   // ---- settings: saved model channels, one in use ------------------------------
@@ -241,7 +307,7 @@ class TaskStore {
   }
 
   create({ prompt, hostIds, mode }) {
-    if (this.tasks.length >= MAX_TASKS) throw new Error(tr('任务已达 {0} 个，请删除不需要的历史任务', MAX_TASKS));
+    if (this.tasks.length >= MAX_TASKS) throw new Error(tr('对话已达 {0} 个，请先删除不需要的旧对话', MAX_TASKS));
     const task = {
       id: randomUUID(), title: prompt.replace(/\s+/g, ' ').slice(0, 40), prompt, hostIds, mode,
       status: 'idle', notice: '', createdAt: now(), updatedAt: now(),
@@ -259,28 +325,40 @@ class TaskStore {
     task.updatedAt = now();
     this.dirty.add(task.id);
     if (immediate) return this.flush();
-    if (!this.timer) this.timer = setTimeout(() => this.flush(), COALESCE_MS);
+    this.later(COALESCE_MS);
   }
+  // With nobody waiting for it: what cannot be written now (the disk is full, the file is held) is tried again.
+  later(ms) { this.timer ||= setTimeout(() => { try { this.flush(); } catch { this.later(RETRY_MS); } }, ms); }
 
+  // Throws when one could not be written, after the others are.
   flush() {
     clearTimeout(this.timer);
     this.timer = null;
-    for (const id of this.dirty) {
+    let failed = null;
+    for (const id of [...this.dirty]) {
       const task = this.tasks.find(t => t.id === id);
-      if (!task) continue;
-      const file = path.join(this.taskDirectory, `${id}.json`);
-      if (this.shared) { if (task.status === 'running') task.owner = ME; else delete task.owner; }
-      writeJson(file, task);
-      this.note(file);
+      try {
+        if (task) {
+          if (this.shared) { if (task.status === 'running') task.owner = ME; else delete task.owner; }
+          writeJson(this.fileOf(id), task);
+          this.note(this.fileOf(id));
+          this.indexDue = true;
+        }
+        this.dirty.delete(id);
+      } catch (error) { failed ||= error; }
     }
-    this.dirty.clear();
+    if (failed) throw failed;
   }
+  close() { try { this.flush(); } finally { this.saveIndex(); } }
+  // What the conversations take up on this computer, in bytes.
+  size() { return this.tasks.reduce((sum, task) => sum + (Number(this.seen.get(this.fileOf(task.id))?.split(':')[2]) || 0), 0); }
 
   remove(id) {
     this.get(id);
     this.tasks = this.tasks.filter(t => t.id !== id);
-    this.dirty.delete(id);
-    fs.rmSync(path.join(this.taskDirectory, `${id}.json`), { force: true });
+    this.dirty.delete(id); this.traces.delete(id);
+    this.indexDue = true;
+    fs.rmSync(this.fileOf(id), { force: true });
   }
 
   // AgentAttachments compatibility: it stores its index next to the tasks.
@@ -288,6 +366,7 @@ class TaskStore {
   write(file, data) { writeJson(path.join(this.directory, file), data); }
 }
 
+const newestFirst = (a, b) => b.createdAt.localeCompare(a.createdAt);
 function fail(message) { throw new Error(message); }
 
 // How hard a channel's model thinks; without one the service's own default applies.

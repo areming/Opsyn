@@ -3,11 +3,15 @@
 // Text deltas are reported as they arrive; tool calls are returned only once complete.
 const { tr } = require('../i18n.cjs');
 const native = require('./native.cjs');
+const { wayTo } = require('./proxy.cjs');
 const http = require('node:http');
 const https = require('node:https');
 
-const IDLE_TIMEOUT_MS = 120000;
-const TOTAL_TIMEOUT_MS = 600000;
+// Silence: once the answer has begun, and before that. Some services say nothing at all while the
+// model thinks, long at a high effort. A connection that is dead is noticed by itself (KEEPALIVE_MS).
+const IDLE_MS = 120000, FIRST_MS = 300000, FIRST_HIGH_MS = 600000;
+const TOTAL_MS = 1800000;
+const KEEPALIVE_MS = 30000;
 const MAX_TOOL_CALLS = 200;   // a reply past this is broken; how many of one reply are carried out is service.cjs's to say
 
 class ModelError extends Error {
@@ -94,11 +98,17 @@ function httpError(status, detail, url) {
   if (status === 404) return new ModelError(url ? tr('{0} 不存在（HTTP 404）：请确认地址指向 OpenAI 兼容接口，通常以 /v1 结尾{1}', shown(url), more) : tr('接口地址不存在（HTTP 404）：请确认填写的是 OpenAI 兼容接口的地址，通常以 /v1 结尾{0}', more), { status });
   if ([400, 413, 422, 500].includes(status) && (status === 413 || OVERFLOW.test(detail))) return new ModelError(tr('对话内容超出了模型的上下文窗口（HTTP {0}）{1}', status, more), { status, overflow: true });
   if (status === 405) return new ModelError(tr('该地址不接受 POST 请求（HTTP 405）：请确认填写的是模型 API 地址（通常以 /v1 结尾），且反向代理放行了 POST'), { status });
-  return new ModelError(tr('模型接口返回 HTTP {0}{1}', status, more), { status, retryable: status === 429 || status >= 500 });
+  return new ModelError(tr('模型接口返回 HTTP {0}{1}', status, more), { status, retryable: status === 408 || status === 429 || status >= 500 });
 }
 
 // A request that never reached an answer: refused, no such name, timed out, or TLS spoken to a plain port.
-function networkError(error, url) {
+// way: the proxy it was to go through (proxy.cjs), named with whatever went wrong.
+function networkError(error, url, way, socket) {
+  if (way) {
+    const said = networkError(error, url);
+    said.message += socket?.direct ? tr('（系统代理 {0} 也没有连通）', way.name) : tr('（经系统代理 {0}）', way.name);
+    return said;
+  }
   const where = url.host;
   const code = error.code || '';
   if (code === 'ECONNREFUSED') return new ModelError(tr('无法连接 {0}：连接被拒绝，请确认服务在运行、端口正确且防火墙放行', where), { retryable: true });
@@ -360,10 +370,11 @@ function chatBody({ model, messages, tools, maxOutput }, { streamOptions, limitN
 }
 
 // One streamed request in any protocol: body is what is sent, accumulator what reads the stream.
-function request({ baseUrl, apiKey, signal }, { body: payload, accumulator: { state, add } }) {
+async function request({ baseUrl, apiKey, signal, effort = '' }, { body: payload, accumulator: { state, add } }) {
   const url = new URL(endpoint(baseUrl));
   url.given = baseUrl;
   const body = JSON.stringify(payload);
+  const way = await wayTo(url);
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -371,7 +382,7 @@ function request({ baseUrl, apiKey, signal }, { body: payload, accumulator: { st
     const done = () => { if (!settled) { try { const result = finalize(state); settled = true; cleanup(); resolve(result); } catch (error) { fail(error); } } };
 
     const req = (url.protocol === 'https:' ? https : http).request(url, {
-      method: 'POST',
+      method: 'POST', agent: way,
       headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream', ...headersFor(baseUrl, apiKey) },
     }, response => {
       const status = response.statusCode;
@@ -392,9 +403,9 @@ function request({ baseUrl, apiKey, signal }, { body: payload, accumulator: { st
       let raw = '';
       const feed = sseParser(add);
       response.on('data', chunk => {
-        idle.refresh();
         if (isStream) feed(chunk);
-        else if ((raw += chunk).length > 8 * 1024 * 1024) req.destroy(new ModelError(tr('模型响应过大')));
+        else if ((raw += chunk).length > 8 * 1024 * 1024) return stop(new ModelError(tr('模型响应过大')));
+        heard();
       });
       response.on('end', () => {
         if (!isStream) {
@@ -416,14 +427,22 @@ function request({ baseUrl, apiKey, signal }, { body: payload, accumulator: { st
 
     // Settled here, not by the request's own error event: once an answer has begun, that may never come.
     const stop = error => { fail(error); req.destroy(error); };
-    const idle = setTimeout(() => stop(new ModelError(tr('模型接口长时间无响应'), { retryable: true })), IDLE_TIMEOUT_MS);
-    const total = setTimeout(() => stop(new ModelError(tr('模型请求超时'), { retryable: true })), TOTAL_TIMEOUT_MS);
+    const silence = ms => setTimeout(() => stop(new ModelError(tr('模型接口长时间无响应'), { retryable: true })), ms);
+    let idle = silence(['high', 'xhigh', 'max'].includes(effort) ? FIRST_HIGH_MS : FIRST_MS), begun = false;
+    function heard() {
+      if (begun || !(state.content || state.reasoning || state.calls.length)) { idle.refresh(); return; }
+      begun = true;
+      clearTimeout(idle);
+      idle = silence(IDLE_MS);
+    }
+    const total = setTimeout(() => stop(new ModelError(tr('模型请求超时'), { retryable: true })), TOTAL_MS);
+    req.on('socket', socket => socket.setKeepAlive(true, KEEPALIVE_MS));
     const abort = () => stop(new ModelError(tr('已取消')));
     function cleanup() { clearTimeout(idle); clearTimeout(total); signal?.removeEventListener('abort', abort); }
 
     if (signal?.aborted) return fail(new ModelError(tr('已取消')));
     signal?.addEventListener('abort', abort, { once: true });
-    req.on('error', error => fail(error instanceof ModelError ? error : networkError(error, url)));
+    req.on('error', error => fail(error instanceof ModelError ? error : networkError(error, url, way, req.socket)));
     req.end(body);
   });
 }
@@ -431,9 +450,10 @@ function request({ baseUrl, apiKey, signal }, { body: payload, accumulator: { st
 // The plainest request the API must answer: one short message, no streaming, no tools. Run before
 // the assistant's own kind of request, so a failure says whether the address, key and model are
 // wrong or only the way the assistant asks.
-function probe({ baseUrl, model, apiKey, signal }) {
+async function probe({ baseUrl, model, apiKey, signal }) {
   const url = new URL(endpoint(baseUrl));
   url.given = baseUrl;
+  const way = await wayTo(url);
   const protocol = protocolOf(baseUrl);
   const body = JSON.stringify(protocol === 'responses' ? { model, input: 'ping', max_output_tokens: 16, stream: false, store: false }
     : { model, messages: [{ role: 'user', content: 'ping' }], max_tokens: 8, stream: false });
@@ -441,7 +461,7 @@ function probe({ baseUrl, model, apiKey, signal }) {
     : tr('接口有响应，但返回的不是 {0} 格式的模型数据：请确认这个服务提供该格式的接口', protocol === 'anthropic' ? 'Anthropic' : 'OpenAI Responses');
   return new Promise((resolve, reject) => {
     const req = (url.protocol === 'https:' ? https : http).request(url, {
-      method: 'POST',
+      method: 'POST', agent: way,
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...headersFor(baseUrl, apiKey) },
       signal,
     }, response => {
@@ -467,7 +487,7 @@ function probe({ baseUrl, model, apiKey, signal }) {
         resolve();
       });
     });
-    req.on('error', error => reject(error.name === 'AbortError' || error.name === 'TimeoutError' ? new ModelError(tr('连接 {0} 超时', url.host)) : networkError(error, url)));
+    req.on('error', error => reject(error.name === 'AbortError' || error.name === 'TimeoutError' ? new ModelError(tr('连接 {0} 超时', url.host)) : networkError(error, url, way, req.socket)));
     req.end(body);
   });
 }
@@ -475,12 +495,13 @@ function probe({ baseUrl, model, apiKey, signal }) {
 // The models the API offers (GET …/models), as suggestions for the model name. Only id is relied on;
 // supported_parameters (OpenRouter and others) says, where present, whether tools work: the
 // assistant needs them. Anything unexpected is no list, and the name is typed by hand.
-function listModels({ baseUrl, apiKey, signal }) {
+async function listModels({ baseUrl, apiKey, signal }) {
   // Anthropic's list comes 20 at a time unless asked for more.
   const url = new URL(apiRoot(baseUrl) + '/models' + (protocolOf(baseUrl) === 'anthropic' ? '?limit=1000' : ''));
+  const way = await wayTo(url);
   return new Promise((resolve, reject) => {
     const req = (url.protocol === 'https:' ? https : http).request(url, {
-      method: 'GET',
+      method: 'GET', agent: way,
       headers: { Accept: 'application/json', ...headersFor(baseUrl, apiKey) },
       signal,
     }, response => {
@@ -513,7 +534,7 @@ function listModels({ baseUrl, apiKey, signal }) {
         resolve(models);
       });
     });
-    req.on('error', error => reject(error instanceof ModelError || error?.name === 'AbortError' ? error : networkError(error, url)));
+    req.on('error', error => reject(error instanceof ModelError || error?.name === 'AbortError' ? error : networkError(error, url, way, req.socket)));
     req.end();
   });
 }

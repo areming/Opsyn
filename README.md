@@ -31,7 +31,7 @@ Opsyn 是一个 SSH 终端和文件客户端，带一个守规矩的服务器助
 
 1. **下载安装**：从 [Releases](https://github.com/areming/Opsyn/releases/latest) 下载。Windows 用 `Opsyn-Setup-*.exe`；macOS（预览版）用 `Opsyn-*-arm64.dmg`（M1 及以后）或 `Opsyn-*-x64.dmg`（Intel）；Linux 见 [终端版](#linux-终端版)。
 2. **添加主机**：点主机页右上角的 **+**，或从 `~/.ssh/config` 导入。第一次连接时核对服务器指纹。
-3. **配置模型**：设置 → 模型，填 DeepSeek、OpenRouter、OpenAI、Anthropic 或本机 Ollama 的接口地址和密钥。模型需支持工具调用。
+3. **配置模型**：设置 → 模型，填 DeepSeek、OpenRouter、OpenAI、Anthropic 或本机 Ollama 的接口地址和密钥。模型需支持工具调用；访问时跟随系统代理，代理不可用时直接连接。
 4. **直接说要做什么**：在终端里输入 `# 磁盘快满了` 回车；或者到助手页选好主机，说出目标。
 
 <details>
@@ -90,12 +90,14 @@ opsyn
 - 主页的「助手」可以选一台或多台主机，直接开始对话，不经过命令行；对话里用 `/hosts` 查看和增加主机，`Ctrl+Z` 放到后台继续，几个对话可以同时进行。有密钥的主机直接就绪，没有的输入一次密码（只在内存中保留），也可以顺手装好公钥。以前的对话在这里打开、归档或删除。
 - `#/undo` 撤销文件改动，`#/clean` 清理工作留下的临时文件，`#/mcp` 让 Claude Code 等智能体接入。
 - 脚本里用：`journalctl -u nginx | opsyn -p "为什么启动失败"`，回答打印到标准输出；需要你确认的操作不会在这里代你决定。
+- 访问模型服务时使用环境变量里的代理：`https_proxy`、`all_proxy`、`no_proxy`。
 
 ## 安全要点
 
 - 助手只操作这次选中的主机，权限就是你所选 SSH 账户的权限，不会往你的终端里敲字。
 - 命令输出会发给你配置的模型服务；密码、私钥和常见令牌发送前会被隐藏。
 - 密码、私钥口令和模型密钥用系统加密保存在本机。没有账户，没有云端；接入的智能体拿不到任何密码。
+- 服务器上不安装任何程序，撤销用的备份 30 天后自动清理；电脑上没有自启动和后台服务，卸载时可以连同数据一起删除。留下什么、怎么清掉，见 [docs/storage.md](docs/storage.md)。
 
 更多说明在应用的 设置 → 安全说明，以及 [www.opsyn.online](https://www.opsyn.online)。
 

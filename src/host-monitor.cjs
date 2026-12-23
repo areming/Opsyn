@@ -2,7 +2,8 @@
 // Sampling reuses that SSH connection: one read-only exec every few seconds, with the tools the
 // system ships with — Linux: /proc and df; FreeBSD: sysctl, netstat, df; macOS: the same plus
 // vm_stat, and a 1-second CPU sample from iostat (macOS has no cumulative CPU counters to read).
-// No connection is ever opened just for monitoring, and nothing is written to disk.
+// No connection is ever opened just for monitoring, and nothing is written to disk. Nothing is sampled
+// while the window is minimized or closed to the tray: nobody is looking.
 // The script is POSIX sh: a login shell of csh/tcsh (older FreeBSD root) reports unsupported.
 const { tr } = require('./i18n.cjs');
 const MONITOR_COMMAND = [
@@ -181,8 +182,9 @@ function readSample(ssh, timeout = 4000) {
 }
 
 class HostMonitor {
-  constructor({ notify = () => {}, interval = 5000, read = readSample } = {}) {
+  constructor({ notify = () => {}, interval = 5000, read = readSample, seen = () => true } = {}) {
     this.notify = notify;
+    this.seen = seen;
     this.interval = interval;
     this.read = read;
     this.hosts = new Map();   // hostId -> { sessions, previous, value, timer, busy }
@@ -225,6 +227,7 @@ class HostMonitor {
   async poll(host) {
     host.timer = null;
     if (host.busy || this.stopped || !host.sessions.size) return;
+    if (!this.seen()) { host.waiting = true; return; }
     host.busy = true;
     const ssh = [...host.sessions].find(s => s.connected && !s.closed);
     try {
@@ -245,6 +248,11 @@ class HostMonitor {
         if (!this.stopped) host.timer = setTimeout(() => this.poll(host), delay);
       }
     }
+  }
+
+  // The window can be seen again.
+  wake() {
+    for (const host of this.hosts.values()) if (host.waiting) { host.waiting = false; this.poll(host); }
   }
 
   close() {

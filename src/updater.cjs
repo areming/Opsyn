@@ -76,7 +76,7 @@ async function download({ fetch, installer, dir, onProgress, signal, alive }) {
     onProgress({ received: installer.size, total: installer.size });
     return target;
   }
-  for (const name of fs.readdirSync(dir)) fs.rmSync(path.join(dir, name), { force: true, recursive: true });
+  remove(dir, () => true);
 
   const partial = target + '.part';
   const response = await fetch(installer.url, { headers: HEADERS, signal });
@@ -114,13 +114,13 @@ async function download({ fetch, installer, dir, onProgress, signal, alive }) {
   return target;
 }
 
+// One file still in use (the install window has its log open until it closes) does not keep the rest.
+function remove(dir, which) {
+  for (const name of fs.readdirSync(dir).filter(which)) try { fs.rmSync(path.join(dir, name), { force: true, recursive: true }); } catch {}
+}
 // Left over from an update that has been installed (or is no longer newer): remove it.
 function cleanDownloads(dir, current) {
-  if (!fs.existsSync(dir)) return;
-  for (const name of fs.readdirSync(dir)) {
-    const version = versionOf(name);
-    if (!version || compareVersions(version, current) <= 0) fs.rmSync(path.join(dir, name), { force: true, recursive: true });
-  }
+  if (fs.existsSync(dir)) remove(dir, name => !versionOf(name) || compareVersions(versionOf(name), current) <= 0);
 }
 
 // Windows: only a copy installed by the NSIS installer (not a dev run or an unpacked build).
@@ -152,10 +152,13 @@ function checkInstaller(file) {
 }
 
 // Runs the installer silently once Opsyn has quit; --force-run has it open Opsyn when it is done
-// (the install window opens Opsyn itself, once its progress has run to the end).
-function runInstaller(file, { reopen }) {
+// (the install window opens Opsyn itself, once its progress has run to the end). Resolves once it has
+// started; rejects when it cannot (removed or blocked by an antivirus program).
+async function runInstaller(file, { reopen }, { spawnImpl = spawn } = {}) {
   checkInstaller(file);
-  spawn(file, installerArgs(reopen), { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+  const child = spawnImpl(file, installerArgs(reopen), { detached: true, stdio: 'ignore', windowsHide: true });
+  await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
+  child.unref();
 }
 
 // ---- the install window -----------------------------------------------------------------------

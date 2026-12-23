@@ -24,6 +24,7 @@ const OLD_MS = 5 * 60000;            // a message older than this is asked about
 const DRAFT_MS = 30 * 60000;
 const REST_MS = 12 * 3600000;        // finished work this long ago: the next message is new work
 const EDIT_MS = 5000, SETTLE_MS = 400;
+const RETRY_MS = 15000, RETRY_MOST_MS = 10 * 60000;   // for a result that could not be sent, longer each time
 const MAX_FOLLOWED = 40, MAX_MESSAGES = 300;
 const CHECK_MS = 20000, CHECKS_AT_ONCE = 5;
 const MAX_HOSTS = 20, MAX_OFFERED = 40;   // in one conversation (the kernel's limit); as buttons
@@ -71,7 +72,7 @@ class RemoteControl {
     };
     this.link = null; this.state = 'off'; this.error = ''; this.pairing = null;
     this.draft = null; this.answering = null;
-    this.timer = null; this.syncing = null;
+    this.timer = null; this.syncing = null; this.retry = null; this.missed = 0;
     this.links = null; this.checking = null;
   }
 
@@ -140,8 +141,9 @@ class RemoteControl {
   }
   pair() {
     if (!this.config.bot) throw new Error(tr('请先填写机器人令牌'));
+    if (!this.link) throw new Error(this.error || tr('请先开启远程控制'));
     const secret = newCode();
-    this.pairing = { code: secret, link: this.link?.pairLink(this.config.bot.username, secret) || '', until: this.now() + PAIR_MS, tries: 0 };
+    this.pairing = { code: secret, link: this.link.pairLink(this.config.bot.username, secret), until: this.now() + PAIR_MS, tries: 0 };
     return this.info();
   }
   cancelPair() { this.pairing = null; return this.info(); }
@@ -183,6 +185,7 @@ class RemoteControl {
     const { link } = this;
     this.link = null; this.pairing = null; this.draft = this.answering = null;
     clearTimeout(this.timer); this.timer = null;
+    clearTimeout(this.retry);
     this.setState('off');
     await link?.stop();
   }
@@ -596,37 +599,51 @@ class RemoteControl {
     return this.syncing = this.tell().catch(() => {}).finally(() => { this.syncing = null; if (this.again) { this.again = false; this.changed(); } });
   }
 
+  // One that cannot be sent keeps no other from being told; without a connection they all wait. Tried
+  // again by itself: when the work is over, no further change comes to do it.
   async tell() {
     if (!this.config.owner || this.state !== 'online') return;
+    let unsent = false;
     for (const entry of [...this.config.followed]) {
-      const task = this.find(entry.id);
-      if (!task) { this.config.followed = this.config.followed.filter(f => f !== entry); if (this.config.current === entry.id) this.config.current = ''; this.save(); continue; }
-      const chat = this.config.owner?.chat;
-      if (!chat) return;
-      if (this.working(task)) {
-        entry.working = true;
-        const text = this.progress(task), since = this.now() - (entry.at || 0);
-        if (text === entry.shown) continue;
-        if (entry.status && since < EDIT_MS) { this.changed(EDIT_MS - since); continue; }
-        entry.at = this.now(); entry.shown = text;
-        try {
-          if (entry.status) await this.link.edit({ chat, messageId: entry.status, text: this.redact(text), buttons: this.pauseButton(task) });
-          else { entry.status = await this.say(text, { buttons: this.pauseButton(task), quiet: true, taskId: task.id }); }
-        } catch { /* the next change writes it again */ entry.shown = ''; }
-        this.save();
-        continue;
-      }
-      // What it stopped at, by turn: a run may be over before it was ever seen working (approved at the
-      // computer and done at once). Taken up from the list and not run since: nothing new to tell.
-      const key = [task.status, this.waiting(task)?.id || '', task.rounds || 0, task.report?.at || ''].join('|');
-      if (key === entry.told && !entry.working) continue;
-      if (!entry.working && !entry.told) { entry.told = key; this.save(); continue; }
-      if (entry.status) await this.link.edit({ chat, messageId: entry.status, text: this.redact(this.progress(task)) }).catch(() => {});
-      // Also when it is open at the computer: asked in the chat, answered in the chat.
-      await this.outcome(task);   // not sent: tried again at the next change, or when back online
-      Object.assign(entry, { working: false, told: key, status: 0, shown: '' });
-      this.save();
+      try { await this.tellOf(entry); } catch (error) { unsent = true; if (error.code === 'network') break; }
     }
+    clearTimeout(this.retry);
+    this.missed = unsent ? this.missed + 1 : 0;
+    if (!unsent || !this.link) return;
+    this.retry = setTimeout(() => this.sync(), Math.min(RETRY_MS * 2 ** (this.missed - 1), RETRY_MOST_MS));
+    this.retry.unref?.();
+  }
+  async tellOf(entry) {
+    const task = this.find(entry.id);
+    if (!task) { this.config.followed = this.config.followed.filter(f => f !== entry); if (this.config.current === entry.id) this.config.current = ''; this.save(); return; }
+    const chat = this.config.owner?.chat;
+    if (!chat) return;
+    if (this.working(task)) {
+      entry.working = true;
+      const text = this.progress(task), since = this.now() - (entry.at || 0);
+      if (text === entry.shown) return;
+      if (entry.status && since < EDIT_MS) return this.changed(EDIT_MS - since);
+      entry.at = this.now(); entry.shown = text;
+      try {
+        if (entry.status) await this.link.edit({ chat, messageId: entry.status, text: this.redact(text), buttons: this.pauseButton(task) });
+        else { entry.status = await this.say(text, { buttons: this.pauseButton(task), quiet: true, taskId: task.id }); }
+      } catch { /* the next change writes it again */ entry.shown = ''; }
+      return this.save();
+    }
+    // What it stopped at, by turn: a run may be over before it was ever seen working (approved at the
+    // computer and done at once). Taken up from the list and not run since: nothing new to tell.
+    const key = [task.status, this.waiting(task)?.id || '', task.rounds || 0, task.report?.at || ''].join('|');
+    if (key === entry.told && !entry.working) return;
+    if (!entry.working && !entry.told) { entry.told = key; return this.save(); }
+    if (entry.status) await this.link.edit({ chat, messageId: entry.status, text: this.redact(this.progress(task)) }).catch(() => {});
+    // Also when it is open at the computer: asked in the chat, answered in the chat.
+    try { await this.outcome(task); }
+    catch (error) {
+      if (error.code !== 400) throw error;   // 400: this very message, however often it is tried
+      await this.say([this.head(task), tr('内容没能发送到这里，请在电脑上的 Opsyn 中查看。')].join('\n\n'), { taskId: task.id });
+    }
+    Object.assign(entry, { working: false, told: key, status: 0, shown: '' });
+    this.save();
   }
 }
 

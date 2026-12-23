@@ -95,7 +95,7 @@ export function createHostsPage(element, app) {
   // A small tile with the system's initial; lit when the host is online.
   function glyph(host) {
     const os = OS_LABEL(host);
-    return html`<span class="host-glyph" aria-hidden="true">${os ? os.trim()[0].toUpperCase() : ico('host', 'sm')}</span>`;
+    return html`<span class="host-glyph" data-light="${host.id}" aria-hidden="true">${os ? os.trim()[0].toUpperCase() : ico('host', 'sm')}</span>`;
   }
 
   // 谨慎 / 严格 hosts carry a tag; 标准 (the default) shows nothing.
@@ -115,7 +115,7 @@ export function createHostsPage(element, app) {
     return html`
       <article class="host-card" data-host="${host.id}" data-online="${online}" data-connecting="${connecting(host, online)}" aria-busy="${connecting(host, online)}" draggable="true" style="view-transition-name: host-${host.id}">
         <header class="host-card-head">
-          <span class="host-pulse" aria-hidden="true"></span>
+          <span class="host-pulse" data-light="${host.id}" aria-hidden="true"></span>
           <div class="host-card-main">
             <h3 class="host-card-title"><a class="card-link truncate" href="#terminal" data-action="connect" data-tip="${tr('单击连接，双击打开终端')}" draggable="false">${host.name}</a>${levelTag(host)}</h3>
             <p class="host-card-target"><span class="mono truncate" translate="no">${target}</span>${via(host)}${forwarding(host)}</p>
@@ -177,7 +177,7 @@ export function createHostsPage(element, app) {
     render(element, html`
       <div class="page">
         <div class="page-header">
-          <h2 class="page-title">${tr('主机')}<span class="count">${tr('{0} 台', hosts.length)}</span>${connected.size ? html`<span class="online-count"><span class="dot"></span>${tr('{0} 台在线', connected.size)}</span>` : ''}</h2>
+          <h2 class="page-title">${tr('主机')}<span class="count">${tr('{0} 台', hosts.length)}</span>${connected.size ? html`<span class="online-count"><span class="dot" data-light="*"></span>${tr('{0} 台在线', connected.size)}</span>` : ''}</h2>
           <div class="segmented" role="radiogroup" aria-label="${tr('显示方式')}" id="host-view">
             <button type="button" role="radio" data-view="grid" aria-checked="${view === 'grid'}" aria-label="${tr('卡片')}" data-tip="${tr('卡片')}">${ico('view-grid', 'sm')}</button>
             <button type="button" role="radio" data-view="list" aria-checked="${view === 'list'}" aria-label="${tr('列表')}" data-tip="${tr('列表')}">${ico('view-list', 'sm')}</button>
@@ -374,18 +374,22 @@ export function createHostsPage(element, app) {
   // ---- groups ------------------------------------------------------------------------
   // Ask for a group name; existing names are offered. Returns the trimmed name, '' for 未分组, or null.
   async function askGroup({ title, value = '', action, help, allowEmpty = false }) {
-    const names = groups(store.get().hosts).map(([name]) => name).filter(name => name !== UNGROUPED);
+    const names = groups(store.get().hosts).map(([name]) => name).filter(name => name !== UNGROUPED && name !== value);
     const { value: choice, form } = await dialog({
       icon: 'folder', title,
       body: html`
         <div class="field">
           <label class="field-label" for="g-name">${tr('分组名称')}</label>
-          <input class="input" id="g-name" name="group" list="g-names" value="${value}" maxlength="200" placeholder="${tr('例如 生产环境…')}" autocomplete="off" ${allowEmpty ? '' : raw('required')}>
-          <datalist id="g-names">${names.map(name => html`<option value="${name}">`)}</datalist>
+          <input class="input" id="g-name" name="group" value="${value}" maxlength="200" placeholder="${tr('例如 生产环境…')}" autocomplete="off" ${allowEmpty ? '' : raw('required')}>
+          ${names.length ? html`<div class="preset-row">${names.map(name => html`<button class="btn btn-sm btn-ghost" type="button" data-group="${name}">${name}</button>`)}</div>` : ''}
           ${help ? html`<p class="field-help">${help}</p>` : ''}
         </div>`,
       actions: [{ label: tr('取消'), value: 'cancel' }, { label: action, value: 'ok', tone: 'primary' }],
-      onOpen: element => $('#g-name', element).select(),
+      onOpen: element => {
+        const input = $('#g-name', element);
+        on(element, 'click', '[data-group]', (_e, button) => { input.value = button.dataset.group; input.focus(); });
+        input.select();
+      },
     });
     return choice === 'ok' ? form.group.value.trim() : null;
   }

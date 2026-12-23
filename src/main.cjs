@@ -29,6 +29,9 @@ const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir, withDot } = require
 const { OwnActivity } = require('./own-activity.cjs');
 const { conversationMarkdown } = require('./agent/export.cjs');
 const { claudeExtension } = require('./claude-desktop.cjs');
+const { leftOut } = require('./delegate-files.cjs');
+const { useProxy } = require('./agent/proxy.cjs');
+const { Partials, HERE } = require('./partials.cjs');
 const { createRedactor } = require('./agent/redact.cjs');
 const { macMenu } = require('./app-menu.cjs');
 const { isPinName, pinKind, validSaved, pinWindowOptions, inside, dockEdge, stripBounds, dockedWindow, cardBounds, PIN_MIN, PIN_STRIP, PIN_PAD } = require('./pin.cjs');
@@ -48,6 +51,8 @@ const indexUrl = pathToFileURL(path.join(root, 'dist/index.html')).href;
 const connections = new Map();   // id -> SSHSession (terminal or sftp)
 const transfers = new Map();     // id -> { controller }
 const conflicts = new Map();     // id -> resolve
+let partials;                    // partial files a transfer could not take back (partials.cjs)
+let connectQuietly;              // hostId -> a session of its own, asking nothing (set when ready)
 let window, store, agent, prompts, migration, preferences, delegation, remote;
 
 function send(message) {
@@ -205,7 +210,7 @@ function credentialsFor(route, supplied = {}) {
 const probed = new Map();
 // Live metrics ride on the terminals the user opened: a terminal open means "online". File
 // sessions linger in the background and the assistant's have no kind, so neither is sampled.
-const monitor = new HostMonitor({ notify: message => send(message) });
+const monitor = new HostMonitor({ notify: message => send(message), seen: () => !window || window.isDestroyed() || (window.isVisible() && !window.isMinimized()) });
 SSHSession.observe = (hostId, ssh) => {
   if (ssh.kind === 'terminal') monitor.attach(hostId, ssh);
   let key;
@@ -232,7 +237,7 @@ async function openConnection(id, hostId, credentials, kind, size = {}, again = 
   ssh.on('stage', message => send({ type: 'stage', id, message }));
   ssh.on('status', status => {
     send({ type: 'status', id, status, ...(ssh.ended ? { ended: true } : {}) });
-    if (status === 'closed') { connections.delete(id); edits.dropConnection(id); }
+    if (status === 'closed') connections.delete(id);   // a file being edited stays open: saving connects again
   });
   try {
     await ssh.connectRoute(route, credentialsFor(route, credentials), verifier({ again }), again ? noAskAgain : askSignIn);
@@ -241,6 +246,7 @@ async function openConnection(id, hostId, credentials, kind, size = {}, again = 
       const channel = await ssh.sftp();
       channel.on('close', () => ssh.close());
       ssh.emit('status', 'ready');
+      delegation?.files.tidy(hostId, channel).catch(() => {});   // what earlier transfers left on this server
     } else {
       const cols = Number.isInteger(size.cols) ? Math.max(2, Math.min(size.cols, 500)) : 100;
       const rows = Number.isInteger(size.rows) ? Math.max(2, Math.min(size.rows, 500)) : 30;
@@ -272,13 +278,14 @@ const forwards = new PortForwards({
 async function runTransfer(id, direction, name, run) {
   const transferId = randomUUID();
   const controller = new AbortController();
-  transfers.set(transferId, { controller });
   let asked = null;   // the conflict waiting for an answer
+  const parts = partials.track(direction === 'upload' ? session(id).hostId : HERE);
+  transfers.set(transferId, { controller });
   const notify = data => send({ type: 'transfer', id, transferId, direction, name, ...data });
   notify({ state: 'started' });
   try {
     const result = await run({
-      signal: controller.signal,
+      signal: controller.signal, onPartial: parts.onPartial,
       onProgress: progress => notify({ state: 'running', ...progress }),
       conflict: 'ask',
       resolveConflict: info => new Promise(resolve => {
@@ -287,13 +294,14 @@ async function runTransfer(id, direction, name, run) {
         notify({ state: 'conflict', conflictId, name: info.name, conflictType: info.type, incoming: info.incoming, existing: info.existing });
       }),
     });
-    notify({ state: 'done', files: result.files, bytes: result.bytes, skipped: result.skipped?.length || 0 });
+    notify({ state: 'done', files: result.files, bytes: result.bytes, ...leftOut(result) });
     return result;
   } catch (error) {
     notify({ state: error.name === 'AbortError' ? 'cancelled' : 'failed', message: error.message });
     if (error.name !== 'AbortError') throw error;
     return { cancelled: true };
   } finally {
+    parts.end();
     transfers.delete(transferId);
     conflicts.delete(asked);   // cancelled while it was being asked
   }
@@ -378,8 +386,11 @@ async function installMacUpdate() {
 }
 function scheduleUpdateChecks() {
   if (!app.isPackaged) return;   // development and test runs never reach out on their own
-  if (selfUpdate) try { cleanDownloads(updateDir, app.getVersion()); } catch {}
-  const tick = () => { if (preferences.updateCheck !== false) runUpdateCheck(); };
+  // Not at the very start: right after an update the install window still has files of its own open there.
+  const tick = () => {
+    if (selfUpdate && !installing && update.download?.state !== 'downloading') try { cleanDownloads(updateDir, app.getVersion()); } catch {}
+    if (preferences.updateCheck !== false) runUpdateCheck();
+  };
   setTimeout(tick, 15000).unref?.();
   setInterval(tick, 12 * 60 * 60 * 1000).unref?.();
 }
@@ -418,7 +429,15 @@ function installHandlers() {
         icon: iconFile(preferences),
       }, { dir: updateDir, script: path.join(__dirname, 'update-progress.ps1'), powershell: path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe') });
     } catch {}
-    if (!shown) runInstaller(file, { reopen: true });
+    // Without a window the installer is started here: when that fails (removed or blocked by an
+    // antivirus program), Opsyn stays open, says so and can download it again.
+    if (!shown) try { await runInstaller(file, { reopen: true }); }
+    catch (error) {
+      installing = false;
+      updateFile = '';
+      publishUpdate({ download: { ...update.download, state: 'failed', received: 0, error: tr('安装程序没能启动：{0}', error.message) } });
+      return;
+    }
     updateFile = '';
     quitting = true;
     app.quit();
@@ -709,6 +728,15 @@ function installHandlers() {
     if (response !== 1) return { cancelled: true };
     return ssh.removeDirectory(target, { force: true });
   });
+  // One file that fails does not hold up the others: each says so in the list of transfers.
+  const each = async (ssh, items, run) => {
+    const results = [], errors = [];
+    for (const item of items) {
+      try { results.push(await run(item)); } catch (error) { errors.push(error); if (ssh.closed) break; }
+    }
+    if (errors.length) throw errors.length === 1 ? errors[0] : new Error(tr('{0} 项没有传输成功，原因见传输列表', errors.length));
+    return results;
+  };
   handle('upload', async (id, remoteDirectory, localPaths) => {
     const ssh = session(id);
     let paths = Array.isArray(localPaths) ? localPaths.filter(p => typeof p === 'string' && path.isAbsolute(p)) : [];
@@ -717,9 +745,7 @@ function installHandlers() {
       if (result.canceled) return { cancelled: true };
       paths = result.filePaths;
     }
-    const results = [];
-    for (const local of paths) results.push(await runTransfer(id, 'upload', path.basename(local), options => ssh.upload(local, remoteDirectory, options)));
-    return results;
+    return each(ssh, paths, local => runTransfer(id, 'upload', path.basename(local), options => ssh.upload(local, remoteDirectory, options)));
   });
   handle('uploadFolder', async (id, remoteDirectory) => {
     const result = await dialog.showOpenDialog(window, { title: tr('上传文件夹'), properties: ['openDirectory'] });
@@ -736,7 +762,7 @@ function installHandlers() {
       if (result.canceled) return { cancelled: true };
       target = result.filePaths[0];
     }
-    for (const remote of remotePaths) await runTransfer(id, 'download', path.posix.basename(remote), options => ssh.download(remote, target, options));
+    await each(ssh, remotePaths, remote => runTransfer(id, 'download', path.posix.basename(remote), options => ssh.download(remote, target, options)));
     return { directory: target };
   });
   handle('cancelTransfer', transferId => transfers.get(transferId)?.controller.abort());
@@ -749,8 +775,8 @@ function installHandlers() {
   });
   // Editor dialog (files page). Opening reads the file and starts an edit session; a save names
   // that session (never a path from the page) and is refused when the file changed meanwhile.
-  const readForEdit = async (side, connectionId, target) => {
-    if (side === 'remote') return session(connectionId).readFile(target, MAX_EDIT_BYTES);
+  const readForEdit = async (side, ssh, target) => {
+    if (side === 'remote') return ssh.readFile(target, MAX_EDIT_BYTES);
     if (side !== 'local' || typeof target !== 'string' || !path.isAbsolute(target)) throw new Error(tr('文件路径无效'));
     const stats = await fs.promises.stat(target);
     if (!stats.isFile()) throw new Error(tr('这不是文件'));
@@ -758,20 +784,30 @@ function installHandlers() {
     return fs.promises.readFile(target);
   };
   handle('openText', async (side, connectionId, target) => {
-    const buffer = await readForEdit(side, connectionId, target);
+    const ssh = side === 'remote' ? session(connectionId) : null;
+    const buffer = await readForEdit(side, ssh, target);
     const { text, eol, bom } = decodeText(buffer);
-    const editId = edits.open({ side, connectionId: side === 'remote' ? connectionId : null, path: target, hash: digest(buffer), eol, bom });
+    const editId = edits.open({ side, connectionId: ssh ? connectionId : null, hostId: ssh?.hostId, path: target, hash: digest(buffer), eol, bom });
     return { editId, text, eol, bom, size: buffer.length };
   });
   handle('saveText', async (editId, text, options = {}) => {
     const edit = edits.get(editId);
     const next = encodeText(text, edit);
-    edits.check(editId, await readForEdit(edit.side, edit.connectionId, edit.path), { force: options?.force === true });
     if (edit.side === 'remote') {
-      await session(edit.connectionId).writeFileInPlace(edit.path, next);
-      const back = await readForEdit('remote', edit.connectionId, edit.path);
-      if (digest(back) !== digest(next)) throw new Error(tr('保存后读回的内容不一致，请重新打开文件检查'));
+      // The connection it was opened over; when that has gone meanwhile, one of its own for this save.
+      const open = connections.get(edit.connectionId);
+      const own = open?.connected ? null : await connectQuietly(edit.hostId).catch(error => { throw new Error(tr('连接已断开，重新连接没有成功：{0}。内容还在编辑框里', error.message)); });
+      const ssh = own || open;
+      try {
+        const now = await readForEdit('remote', ssh, edit.path);
+        edits.check(editId, now, { force: options?.force === true || edit.interrupted });
+        await ssh.writeFileInPlace(edit.path, next, now).catch(error => { edit.interrupted = error.damaged === true; throw error; });
+        const back = await readForEdit('remote', ssh, edit.path);
+        if (digest(back) !== digest(next)) throw new Error(tr('保存后读回的内容不一致，请重新打开文件检查'));
+        edit.interrupted = false;
+      } finally { own?.close(); }
     } else {
+      edits.check(editId, await readForEdit('local', null, edit.path), { force: options?.force === true });
       // This computer: write a temp file next to it and swap it in (keeps the old file intact on failure).
       // Through a link: the file it points to is replaced, the link stays.
       const target = await fs.promises.realpath(edit.path);
@@ -787,9 +823,11 @@ function installHandlers() {
   // Local pane (read only). No folder: where it starts.
   handle('listLocal', folder => localFiles.listLocal(folder === undefined || folder === null ? (process.env.OPSYN_LOCAL_START || localFiles.startFolder()) : folder));
   // A folder is opened; a file is shown where it lies, never opened with whatever program it belongs to.
+  // (On macOS a folder with an extension may be a program.)
   handle('showInFolder', target => {
     if (typeof target !== 'string' || !path.isAbsolute(target)) return;
-    if (fs.statSync(target, { throwIfNoEntry: false })?.isDirectory()) shell.openPath(target); else shell.showItemInFolder(target);
+    const folder = fs.statSync(target, { throwIfNoEntry: false })?.isDirectory() && !(process.platform === 'darwin' && path.extname(target));
+    if (folder) shell.openPath(target); else shell.showItemInFolder(target);
   });
 
   // known hosts
@@ -816,6 +854,8 @@ function installHandlers() {
 
   // assistant
   handle('agentState', () => agent.state());
+  handle('storage', () => ({ ...agent.storage(), folder: dataPath }));
+  handle('openDataFolder', () => shell.openPath(dataPath));
   // Remote control (Settings). The bot's token goes in here and never comes back out.
   handle('remoteInfo', () => remote.info());
   handle('remoteToken', token => remote.setToken(token));
@@ -930,6 +970,7 @@ function createWindow() {
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.once('ready-to-show', () => window.show());
   for (const event of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore']) window.on(event, activityChanged);
+  for (const event of ['show', 'restore']) window.on(event, () => monitor.wake());
   // Closing the window keeps Opsyn (and its terminals) running in the tray, like most desktop
   // tools; the tray menu quits. The first time, say where it went.
   window.on('close', event => {
@@ -1197,6 +1238,11 @@ app.whenReady().then(() => {
   fs.mkdirSync(dataPath, { recursive: true });
   migration = migrate(dataPath);
   preferences = loadPreferences();
+  // Nothing here is checked for spelling (see the window). Left at its default, Electron looks for a
+  // dictionary at every start all the same, and fetches one from Google where Windows has none.
+  electronSession.defaultSession.setSpellCheckerLanguages([]);
+  // Requests to the model go the way a browser's would.
+  useProxy(url => electronSession.defaultSession.resolveProxy(url.href));
   // One language for this run: the window, dialogs, the assistant's own text and MCP all use it.
   windowLanguage = uiLanguage();
   setLanguage(windowLanguage);
@@ -1211,7 +1257,7 @@ app.whenReady().then(() => {
   });
   // A session of its own on the host's route, with the saved credentials and the quiet fingerprint
   // check (only hosts already confirmed get here): nothing is asked of the person.
-  const connectQuietly = async hostId => {
+  connectQuietly = async hostId => {
     const route = store.route(hostId);
     const ssh = new SSHSession();
     ssh.on('fault', () => {});
@@ -1220,8 +1266,9 @@ app.whenReady().then(() => {
   };
   own = new OwnActivity(agent, ids => ids.map(id => { try { return store.get(id).name; } catch { return ''; } }).filter(Boolean));
   // Other agents hand work to Opsyn over MCP (src/delegate.cjs); off until the person turns it on.
+  partials = new Partials(path.join(dataPath, 'partials.json'));
   delegation = new Delegation({
-    dataPath, agent, vault: safeStorage,
+    dataPath, agent, vault: safeStorage, partials,
     connect: connectQuietly,   // transfers the agent runs itself
     // The Files page lists them beside the person's own, with who asked; the person can cancel.
     onTransfer: view => send({ type: 'delegate-transfer', ...view }),
@@ -1241,6 +1288,7 @@ app.whenReady().then(() => {
     // A host another agent added waits for the person: password and the first connection.
     onHostAdded: (host, by) => send({ type: 'delegate-host', hostId: host.id, name: host.name, by }),
   });
+  delegation.files.tidyHere();
   delegation.listen();
   // Reaching Opsyn from a phone through a chat platform's bot (src/remote.cjs); off until turned on.
   remote = new RemoteControl({
@@ -1277,7 +1325,7 @@ app.on('before-quit', () => {
   forgetExtension();
   // Downloaded but not restarted yet: install on the way out (no reopen; the next start is the new version).
   // (Windows only: on macOS the new app is put in place only when the user restarts to update.)
-  if (updateFile && process.platform === 'win32') { try { runInstaller(updateFile, { reopen: false }); } catch {} updateFile = ''; }
+  if (updateFile && process.platform === 'win32') { runInstaller(updateFile, { reopen: false }).catch(() => {}); updateFile = ''; }
   downloadAbort?.abort();
   // Stop everything that draws on the tray before it goes (the "working" animation and the pending
   // activity update would otherwise touch a destroyed tray and Electron shows an error box).
@@ -1293,5 +1341,6 @@ app.on('before-quit', () => {
   remote?.stop();
   for (const ssh of connections.values()) ssh.close();
   forwards.close();
+  partials?.flush();
 });
 app.on('window-all-closed', () => app.quit());

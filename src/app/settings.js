@@ -6,6 +6,8 @@ import { openHelp } from './guide.js';
 import { canUpdateInApp, downloadBar, startUpdate, restartToUpdate } from './update.js';
 import { exportConfig, importConfig } from './transfer.js';
 import { createRemoteSection } from './remote-settings.js';
+import { chooseOld, deleteOld, sayDeleted } from './old-conversations.js';
+import { MAC } from './keys.mjs';
 import { PALETTES } from '../ui/palettes.cjs';
 
 const PRESETS = [
@@ -46,7 +48,7 @@ function languageSetting(preferences, language = {}) {
 // The page's sections, in order: its list on the left, and Ctrl K.
 export const settingsSections = () => [
   ['look', tr('外观')], ['model', tr('模型')], ['delegate', 'MCP'], ['remote', tr('远程控制')], ['levels', tr('安全级别')], ['known', tr('已知主机')],
-  ['safety', tr('安全说明')], ['move', tr('迁移到其他电脑')], ['about', tr('关于')],
+  ['safety', tr('安全说明')], ['storage', tr('占用与清理')], ['move', tr('迁移到其他电脑')], ['about', tr('关于')],
 ];
 
 export function createSettingsPage(element, app) {
@@ -62,6 +64,30 @@ export function createSettingsPage(element, app) {
   let current = 'look';    // the section in view
 
   const remote = createRemoteSection(element, app, () => draw());
+
+  // What Opsyn keeps, where and for how long, and getting rid of it.
+  let storage = null, deleting = null;   // deleting: { done, total, stop } while old conversations go
+  function storageSection() {
+    if (!storage) return '';
+    return html`
+      <section class="settings-section" id="settings-storage" aria-labelledby="s-storage">
+        <header><h2 class="title-lg" id="s-storage">${tr('占用与清理')}</h2></header>
+        <div class="card settings-card">
+          <div class="setting">
+            <span class="setting-text"><span>${tr('对话记录')}</span><span class="text-xs text-muted update-line" aria-live="polite">${deleting ? tr('正在删除 {0} / {1}…', deleting.done, deleting.total) : tr('{0} 个，{1}，只保存在这台电脑上', storage.conversations, bytes(storage.bytes))}</span></span>
+            ${deleting ? html`<button class="btn btn-sm" type="button" data-action="old-stop" ${deleting.stop ? raw('disabled') : ''}>${tr('停止')}</button>`
+              : html`<button class="btn btn-sm" type="button" data-action="old-delete" ${storage.conversations ? '' : raw('disabled')}>${tr('清理旧对话…')}</button>`}
+          </div>
+          <div class="setting">
+            <span class="setting-text"><span>${tr('这台电脑')}</span><span class="text-xs text-muted">${MAC ? tr('主机、密码、对话和设置都在一个文件夹里，移除 Opsyn 后可以手动删除') : tr('主机、密码、对话和设置都在一个文件夹里，卸载时可以选择一起删除')}</span></span>
+            <button class="btn btn-sm" type="button" data-action="data-folder" data-tip="${storage.folder}">${tr('打开文件夹')}</button>
+          </div>
+          <div class="setting">
+            <span class="setting-text"><span>${tr('服务器')}</span><span class="text-xs text-muted">${tr('不安装任何程序。撤销备份和改动记录保留 30 天，之后再次使用那台服务器时自动删除；删除对话时可以立即清理')}</span></span>
+          </div>
+        </div>
+      </section>`;
+  }
 
   // Sections: jump to one, and mark the one being read. At the end of the page the last ones are too
   // short to reach the top, so a jump marks its own until the person scrolls.
@@ -89,7 +115,7 @@ export function createSettingsPage(element, app) {
 
   async function load() {
     try {
-      [settings, known, delegate] = await Promise.all([api.agentState().then(s => s.settings), api.knownHosts(), api.delegateInfo(), remote.load()]);
+      [settings, known, delegate, storage] = await Promise.all([api.agentState().then(s => s.settings), api.knownHosts(), api.delegateInfo(), api.storage(), remote.load()]);
     } catch (error) { fail(error); }
     draw();
   }
@@ -253,7 +279,7 @@ export function createSettingsPage(element, app) {
       : download?.state === 'installing' ? tr('正在安装 {0}…', download.version)
       : download?.state === 'ready' && download.error ? download.error
       : download?.state === 'ready' ? tr('{0} 已下载好，重启后完成更新', download.version)
-      : download?.state === 'failed' ? tr('没下载成功：{0}', download.error)
+      : download?.state === 'failed' ? tr('更新没有完成：{0}', download.error)
       : update?.checking ? tr('正在检查…')
       : update?.error ? update.error
       : result?.newer ? tr('有新版本 {0}', result.latest)
@@ -363,6 +389,7 @@ export function createSettingsPage(element, app) {
           </div>
         </section>
 
+        ${storageSection()}
         <section class="settings-section" id="settings-move" aria-labelledby="s-move">
           <header><h2 class="title-lg" id="s-move">${tr('迁移到其他电脑')}</h2><p class="text-muted">${tr('选好要带的内容导出成文件，在另一台电脑的 Opsyn 里导入')}</p></header>
           <div class="btn-group">
@@ -608,6 +635,23 @@ export function createSettingsPage(element, app) {
   scroller().addEventListener('scroll', follow, { passive: true });
   for (const type of ['wheel', 'pointerdown', 'keydown']) scroller().addEventListener(type, event => { if (!event.target.closest?.('[data-settings]')) jumped = false; }, { passive: true });
   on(element, 'click', '[data-action="help"]', () => openHelp());
+  on(element, 'click', '[data-action="data-folder"]', () => api.openDataFolder().then(problem => { if (problem) toast(problem, { tone: 'danger' }); }).catch(fail));
+  on(element, 'click', '[data-action="old-stop"]', () => { deleting.stop = true; draw(); });
+  on(element, 'click', '[data-action="old-delete"]', async () => {
+    const chosen = await chooseOld();
+    if (!chosen || deleting) return;
+    deleting = { done: 0, total: chosen.tasks.length, stop: false };
+    draw();
+    let shown = Date.now();
+    const result = await deleteOld(chosen, { secrets: app.credentialsFor, onProgress: done => {
+      deleting.done = done;
+      if (Date.now() - shown > 300) { shown = Date.now(); draw(); }
+      return !deleting.stop;
+    } });
+    deleting = null;
+    sayDeleted(result);
+    await load();
+  });
   on(element, 'click', '[data-action="delegate-copy"]', (_e, button) => api.writeClipboard(delegate.link).then(() => copied(button)).catch(fail));
   // Claude Desktop shows its own install dialog for the file Opsyn makes; not found, the file can be added by hand.
   const addToClaude = async () => {

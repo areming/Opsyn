@@ -84,7 +84,7 @@ class Delegation {
    * onHostAdded(host, by): tell the person a host waits for its password / first connection.
    * vault: safeStorage (the token is kept encrypted when it can be). onChange: the settings page redraws.
    */
-  constructor({ dataPath, agent, hosts, vault, onChange = () => {}, onHostAdded = () => {}, env = process.env, connect = null, protectedPaths = () => [], onTransfer = () => {}, always = false }) {
+  constructor({ dataPath, agent, hosts, vault, onChange = () => {}, onHostAdded = () => {}, env = process.env, connect = null, protectedPaths = () => [], onTransfer = () => {}, partials = null, always = false }) {
     this.agent = agent;
     this.onHostAdded = onHostAdded;
     this.hosts = hosts;
@@ -106,7 +106,7 @@ class Delegation {
     // Files the agent moves itself (delegate-files.cjs). connect(hostId) opens an SSH session on the
     // host's route; protectedPaths() are the local paths that never travel.
     this.files = new FileTransfers({
-      dataPath,
+      dataPath, ...(partials ? { partials } : {}),
       connect: connect || (() => { throw new Error(tr('文件传输不可用')); }),
       protectedPaths: () => [dataPath, ...protectedPaths()],
       hostLevel: id => this.agent.hostLevel?.(id) || { level: 'standard', rules: [] },
@@ -122,7 +122,8 @@ class Delegation {
   // The terminal edition: another opsyn served until now and this one takes over, with its records.
   takeOver() {
     this.tickets = this.readTickets();
-    if (!this.files.controllers.size) this.files.load();   // not while transfers of its own are under way
+    // (Not while transfers of its own are under way.)
+    if (!this.files.controllers.size) { this.files.load(); this.files.partials.load(); this.files.tidyHere(); }
     this.pump();
   }
 
@@ -918,6 +919,7 @@ class Delegation {
 
   async close() {
     this.closing = true;   // background watches end now, not at their deadline
+    this.files.partials.flush();
     for (const waiter of this.waiters) { clearTimeout(waiter.timer); waiter.resolve(); }
     this.waiters.clear();
     for (const waiter of [...(this.files.waiters || [])]) waiter.resolve();
@@ -1199,7 +1201,7 @@ class Delegation {
     }, call(({ transfer_id }) => this.resumeTransfer({ transferId: transfer_id })));
     server.registerTool('undo_transfer', {
       title: tr('撤销传输'),
-      description: tr('还原一次写到服务器的传输（上传、同步到服务器、主机之间复制）：恢复被覆盖或被删的原文件（含权限和属主），删掉新放上去的文件、留下的半截文件和新建的空目录。之后又被改过的文件不动，会在结果里列出。'),
+      description: tr('还原一次写到服务器的传输（上传、同步到服务器、主机之间复制）：恢复被覆盖或被删的原文件（含权限和属主），删掉新放上去的文件、留下的半截文件和新建的空目录。之后又被改过的文件不动，会在结果里列出。备份保留 30 天，每台服务器最多 1 GB，过期后不能撤销。'),
       inputSchema: { transfer_id: transferId },
     }, call(({ transfer_id }) => this.undoTransfer({ transferId: transfer_id })));
     return server;

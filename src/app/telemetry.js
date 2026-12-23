@@ -22,6 +22,14 @@ export function createTelemetry(app) {
       history.set(metrics.hostId, points);
     }
     for (const listener of listeners) listener(metrics.hostId);
+    if (metrics.status === 'live') beat(metrics.hostId);
+  }
+  // A host's lights (data-light; "*": any host's) beat once with each reading of it: what moves shows
+  // that data is coming in, and nothing moves when none is.
+  function beat(hostId) {
+    for (const light of $$(`[data-light="${CSS.escape(hostId)}"], [data-light="*"]`)) {
+      for (const a of light.getAnimations({ subtree: true })) if (a.playState === 'finished') a.play();
+    }
   }
 
   app.on('host-metrics', event => accept(event.metrics));

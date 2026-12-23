@@ -141,6 +141,7 @@ button.files-column:hover, .files-column[aria-pressed="true"] { color: var(--tex
 .transfer-main { display: grid; flex: 1; min-width: 0; gap: var(--sp-1); }
 .transfer-title { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
 .transfer-title .badge { flex: none; }
+.transfer-note { overflow-wrap: anywhere; }
 .transfer-main progress { width: 100%; height: var(--sp-1); accent-color: var(--accent); }
 
 /* ---- assistant ------------------------------------------------------------------------ */
@@ -280,7 +281,7 @@ button.files-column:hover, .files-column[aria-pressed="true"] { color: var(--tex
   background: var(--accent-soft); color: var(--accent-text);
   font-size: var(--fs-xs); font-weight: var(--fw-strong); font-variant-numeric: tabular-nums;
 }
-.online-count .dot { background: var(--accent); animation: breathe 2400ms var(--ease-in-out) infinite; }
+.online-count .dot { background: var(--accent); animation: breathe 1600ms var(--ease-in-out) both; }   /* once a reading (telemetry.js) */
 
 /* ---- host cards -------------------------------------------------------------------- */
 .host-grid { grid-template-columns: repeat(auto-fill, minmax(calc(var(--sp-8) * 9), 1fr)); gap: var(--sp-4); }
@@ -307,7 +308,8 @@ button.files-column:hover, .files-column[aria-pressed="true"] { color: var(--tex
   color: var(--muted); font-size: var(--fs-xs);
 }
 
-/* The heartbeat: hollow while offline, breathing while a connection is open. */
+/* The heartbeat: hollow while offline; with a connection open, one beat for each reading of the
+   server (telemetry.js), so a light that moves means data is coming in. */
 .host-pulse {
   position: relative; flex: none; width: 10px; height: 10px; margin-top: 5px;
   border-radius: var(--r-round); box-shadow: inset 0 0 0 1.5px var(--line-strong);
@@ -315,9 +317,9 @@ button.files-column:hover, .files-column[aria-pressed="true"] { color: var(--tex
 .host-card[data-online="true"] .host-pulse { background: var(--accent); box-shadow: none; }
 .host-card[data-online="true"] .host-pulse::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit; background: var(--accent);
-  animation: ripple 2400ms var(--ease-out) infinite;
+  animation: ripple 1700ms var(--ease-out) both;
 }
-@keyframes ripple { 0% { transform: scale(1); opacity: 0.55; } 70%, 100% { transform: scale(2.8); opacity: 0; } }
+@keyframes ripple { from { transform: scale(1); opacity: 0.55; } to { transform: scale(2.8); opacity: 0; } }
 @keyframes breathe { 50% { opacity: 0.45; } }
 /* Connecting from the hosts page (one click): the card's light turns into a small spinner, the
    line's tile breathes. Nothing else on the card changes; a failure just puts it back. */
@@ -404,6 +406,11 @@ button.files-column:hover, .files-column[aria-pressed="true"] { color: var(--tex
 .terminal-pane .xterm-viewport, .terminal-pane .xterm-scrollable-element { background-color: var(--terminal-bg) !important; }
 /* xterm draws its own scrollbar; the viewport's native one only adds arrow buttons in the corner. */
 .terminal-pane .xterm-viewport { scrollbar-width: none; }
+/* The cursor blinks by the clock (terminal.js), not by xterm's endless animation. */
+.terminal-pane .xterm-cursor-blink { animation: none !important; }
+.terminal-pane[data-cursor-off] .xterm-cursor-blink.xterm-cursor-bar { box-shadow: none !important; }
+.terminal-pane[data-cursor-off] .xterm-cursor-blink.xterm-cursor-underline { border-bottom-style: hidden !important; }
+.terminal-pane[data-cursor-off] .xterm-cursor-blink.xterm-cursor-block { background: none !important; color: inherit !important; }
 .terminal-pane .xterm-scrollable-element > .scrollbar > .slider { background: color-mix(in srgb, var(--text) 22%, transparent) !important; border-radius: var(--r-sm); }
 .terminal-pane .xterm-scrollable-element > .scrollbar > .slider:hover, .terminal-pane .xterm-scrollable-element > .scrollbar > .slider.active { background: color-mix(in srgb, var(--text) 36%, transparent) !important; }
 .terminal-status {
@@ -582,7 +589,7 @@ button.files-column:hover, .files-column[aria-pressed="true"] { color: var(--tex
 .host-line[data-online="true"] .host-glyph::after, .launch-line[data-online="true"] .host-glyph::after {
   content: ""; position: absolute; right: -3px; bottom: -3px; width: 9px; height: 9px;
   border: 2px solid var(--panel); border-radius: 50%; background: var(--accent);
-  animation: breathe 2.4s var(--ease-out) infinite;
+  animation: breathe 1600ms var(--ease-in-out) both;   /* once a reading (telemetry.js) */
 }
 .host-line-main { display: grid; gap: 2px; min-width: 0; }
 .host-line-name { color: var(--text); font-size: var(--fs-md); font-weight: var(--fw-strong); text-decoration: none; }
@@ -953,6 +960,13 @@ div.setting { cursor: default; }
 .sessions-group-title .icon { width: 12px; height: 12px; flex: none; transition: transform var(--dur-fast) var(--ease-out); }
 .sessions-group-title[aria-expanded="false"] .icon { transform: rotate(-90deg); }
 .sessions-group-title .count { margin-left: auto; font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
+.sessions-more {
+  width: 100%; min-height: 28px; padding: var(--sp-1) var(--sp-2);
+  border: 0; border-radius: var(--r-sm); background: transparent; color: var(--hint); font: inherit; font-size: var(--fs-xs); text-align: left; cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+.sessions-more:hover { background: var(--hover); color: var(--text); }
+.sessions-more:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .sessions-empty { margin: var(--sp-4) var(--sp-2); color: var(--muted); font-size: var(--fs-sm); }
 .sessions-archive {
   display: flex; align-items: center; gap: var(--sp-2); margin: 0 var(--sp-2) var(--sp-2); min-height: 32px; padding: var(--sp-1) var(--sp-2);
@@ -1415,7 +1429,11 @@ html:has(> body.pin-page) { background: transparent; }
 }
 .pin-label { display: inline-flex; align-items: center; gap: var(--sp-2); min-width: 0; color: var(--text-strong); font-size: var(--fs-xs); font-weight: 600; }
 .pin-bar .status { gap: 0; }
-.pin-card:not([data-attention="true"]) .pin-bar .status[data-state="connected"] .dot { animation: breathe 2400ms var(--ease-in-out) infinite; }
+/* A card stays on the screen for hours: its light breathes only while there is output. */
+@media (prefers-reduced-motion: no-preference) {
+  .pin-card[data-busy="true"] .pin-bar .status[data-state="connected"] .dot { animation: breathe 2400ms var(--ease-in-out) infinite; }
+}
+.pin-card[data-attention="true"] .pin-bar .status .dot { animation: none; }
 .pin-title { min-width: 0; }
 .pin-state { display: block; flex: none; min-width: 0; font-size: var(--fs-xs); color: var(--hint); white-space: nowrap; }
 .pin-card[data-attention="true"] .pin-state { color: var(--accent-text); }
@@ -1491,7 +1509,7 @@ html:has(> body.pin-page) { background: transparent; }
 }
 .pin-progress::after {
   content: ""; position: absolute; inset: 0; width: 40%;
-  background: var(--accent); animation: pin-progress 1.2s var(--ease-out) infinite;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: pin-progress 1.8s linear infinite;
 }
 @keyframes pin-progress { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 @media (prefers-reduced-motion: reduce) { .pin-progress::after { animation: none; width: 100%; opacity: .6; } }

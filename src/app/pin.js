@@ -3,7 +3,7 @@
 // like a note pinned up, with a pin in its top-right corner (unpin it: it goes back).
 // It is a blank page this page fills and drives; it loads no code of its own.
 import { tr } from './i18n.mjs';
-import { api, html, ico, render, hoverTips } from './ui.js';
+import { api, html, ico, render, hoverTips, pacedMotion } from './ui.js';
 
 // Docked at a screen edge, main.cjs sizes the window for its mode (strip, peek, card) and this page
 // lays the card out for it: name -> apply.
@@ -45,6 +45,7 @@ export async function openPin({ app, kind = 't', key, onBack, onResize, onOpen, 
   });
   doc.body.className = 'pin-page';
   hoverTips(doc);
+  pacedMotion(doc);
   doc.body.dataset.kind = kind;
   render(doc.body, html`
     <div class="pin-window">

@@ -20,7 +20,7 @@ class AgentConsole {
     const {job,type}=event, row=this.row(job.hostId);
     if(type==='start') {
       this.pending.set(job.id,{stdout:'',stderr:''}); row.activeJobs++; row.status='running';
-      this.append(job.hostId,`\n\x1b[36m[${new Date().toLocaleTimeString('zh-CN',{hour12:false})}] ${this.redact(row.name)} · ${job.id.slice(0,8)}\x1b[0m\n$ ${this.redact(job.command)}\n`);
+      this.append(job.hostId,`\n\x1b[36m[${new Date().toLocaleTimeString('zh-CN',{hourCycle:'h23'})}] ${this.redact(row.name)} · ${job.id.slice(0,8)}\x1b[0m\n$ ${this.redact(job.command)}\n`);
     } else if(type==='data') {
       const pending=this.pending.get(job.id); if(!pending) return;
       pending[event.channel]+=event.text;

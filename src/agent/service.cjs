@@ -176,16 +176,21 @@ class AgentService {
   // ---- public API -------------------------------------------------------------
   state() {
     if (this.store.shared && Date.now() - (this.refreshedAt || 0) > 1000) this.refresh();
+    const known = new Map(), has = id => { if (!known.has(id)) known.set(id, this.has(id)); return known.get(id); };
     return {
       settings: this.store.publicSettings(),
       activeId: this.active?.task.id || null,
       runningIds: [...this.runs.keys()],
-      tasks: this.store.tasks.map(({ messages, events, terminals, operations, fileChanges, stagingChanges, memory: _memory, streak, footprint: _footprint, ...summary }) => ({
-        ...summary,
-        recoverable: this.recoverable(summary.id).length,
-        traces: Object.values(_footprint || {}).filter(r => r.baselineAt).length,
+      tasks: this.store.tasks.map(task => ({
+        ...this.store.shown(task),
+        recoverable: this.recoverable(task, has).length,
+        traces: this.store.tracesOf(task).filter(has).length,
       })),
     };
+  }
+
+  storage() {
+    return { conversations: this.store.tasks.length, bytes: this.store.size() + this.attachments.items.reduce((sum, item) => sum + (item.size || 0), 0) };
   }
 
   task(id) {
@@ -207,6 +212,7 @@ class AgentService {
     if (!Array.isArray(hostIds) || hostIds.length > 20 || hostIds.some(id => typeof id !== 'string')) throw new Error(tr('最多选择 20 台主机'));
     this.ensureIdle(null);
     for (const id of hostIds) this.hosts.get(id);
+    this.ensureReady({ hostIds, channelId });
     this.attachments.validate(attachmentIds);
     checkContext(context);
     const task = this.store.create({ prompt: goal.trim(), hostIds: [...new Set(hostIds)], mode });
@@ -330,12 +336,14 @@ class AgentService {
     run.notices = [...(run.notices || []), tr('{0}：{1}', host, what)].slice(-10);
   }
 
-  resume({ id, message = '', credentials = {}, attachmentIds = [], hostIds, answer, context = '', mode, by = '' }) {
+  resume({ id, message = '', credentials = {}, attachmentIds = [], answer, context = '', mode, by = '' }) {
     this.ensureIdle(id);
     if (mode !== undefined && !['auto', 'plan'].includes(mode)) throw new Error(tr('任务模式无效'));
     const task = this.store.get(id);
     if (typeof message !== 'string' || message.length > 12000) throw new Error(tr('补充内容过长'));
     checkContext(context);
+    this.attachments.validate(attachmentIds, task);
+    this.ensureReady(task);
     if (context) task.pendingContext = context;
     const pending = task.interaction?.status === 'pending' ? task.interaction : null;
     let text = message.trim();
@@ -353,13 +361,6 @@ class AgentService {
     if (pending?.kind === 'approval') {   // a typed reply instead of 允许 / 拒绝 counts as "not now"
       text = tr('（没有执行等待确认的操作：{0}）\n{1}', pending.command || pending.path, text);
     }
-    if (hostIds !== undefined) {
-      if (task.mode === 'execute') throw new Error(tr('只能在规划阶段调整主机'));
-      if (!Array.isArray(hostIds) || hostIds.length > 20) throw new Error(tr('最多选择 20 台主机'));
-      for (const hostId of hostIds) this.hosts.get(hostId);
-      task.hostIds = [...new Set(hostIds)];
-    }
-    this.attachments.validate(attachmentIds, task);
     const attachments = this.attachments.bind(attachmentIds, task);
     if (mode !== undefined) task.mode = mode;   // the person switched between 自动 and 先出方案 (terminal edition)
     if (task.mode === 'plan' || task.mode === 'auto') task.proposal = null;   // a reply reopens the plan
@@ -381,6 +382,7 @@ class AgentService {
     const proposal = task.proposal;
     if (task.mode === 'execute' || task.status !== 'plan_ready' || !proposal || proposal.revision !== revision) throw new Error(tr('方案已变化，请查看最新方案'));
     if (proposal.questions.length) throw new Error(tr('方案还有待明确的问题'));
+    this.ensureReady(task);
     task.approvedPlan = structuredClone(proposal);
     // The plan's steps start the progress list (P49 R4); the model keeps it from here.
     task.progress = { items: proposal.steps.map(step => ({ step, status: 'todo' })), at: now(), fromPlan: revision };
@@ -402,6 +404,7 @@ class AgentService {
     const task = this.store.get(id);
     const pending = task.interaction;
     if (pending?.kind !== 'approval' || pending.status !== 'pending' || pending.id !== requestId) throw new Error(tr('这一步已经变化，请查看最新状态'));
+    this.ensureReady(task);
     pending.status = allow ? 'allowed' : 'denied';
     const what = pending.tool === 'scope' ? tr('范围：{0}', pending.scope?.change?.join(tr('、'))) : pending.command ? tr('命令 {0}', pending.command) : tr('写入 {0}', pending.path);
     const who = String(by || '').slice(0, 40);
@@ -463,7 +466,7 @@ class AgentService {
     if (clean) this.ensureHostsQuiet(this.store.get(id));
     if (this.busy) throw new Error(tr('正在处理服务器上的改动，请稍候'));
     const task = this.store.get(id);
-    const records = this.recoverable(id);
+    const records = this.recoverable(task);
     if (clean && records.length) {
       const remote = this.recoveryRemote(task, records, credentials);
       this.busy = true;
@@ -485,7 +488,7 @@ class AgentService {
       }
       if (failures.length) throw new Error(tr('有 {0} 项没有清理成功，任务未删除：{1}', failures.length, failures.join(tr('；'))));
     }
-    const traces = Object.keys(task.footprint || {}).filter(hostId => task.footprint[hostId].baselineAt && task.hostIds.includes(hostId));
+    const traces = this.store.tracesOf(task).filter(hostId => task.hostIds.includes(hostId) && this.has(hostId));
     if (clean && traces.length) {
       const remote = this.footprintRemote(task, traces, credentials);
       this.busy = true;
@@ -519,7 +522,7 @@ class AgentService {
 
   close() {
     for (const run of [...this.runs.values(), ...this.scans]) { run.controller.abort(); run.remote.close(); }
-    this.store.flush();
+    this.store.close();
   }
 
   // Undo file writes and clean attachment staging of a stopped task.
@@ -527,7 +530,7 @@ class AgentService {
     this.ensureIdle(id);
     const task = this.store.get(id);
     if (action === 'undo') this.ensureHostsQuiet(task);
-    const records = this.recoverable(id);
+    const records = this.recoverable(task);
     if (action === 'keep') {
       task.recovery = null;
       task.notice = tr('已保留当前服务器状态。再次操作前会先核实现场。');
@@ -581,6 +584,22 @@ class AgentService {
     if (this.busy) throw Object.assign(new Error(tr('正在撤销改动，请稍候')), { code: 'busy' });
     if (!this.store.settings.baseUrl || !this.store.settings.model) throw new Error(tr('请先配置模型'));
   }
+
+  // What would keep a conversation from going on, found before anything about it changes: said after
+  // the message is in, the message would be there twice on the next try. Hosts deleted from Opsyn
+  // leave the conversation; with none left it cannot go on.
+  ensureReady(task) {
+    this.channelFor(this.store.hasChannel(task.channelId) ? task.channelId : undefined);
+    const all = [...task.hostIds, ...(task.pendingHostIds || [])], left = all.filter(id => this.has(id));
+    if (all.length && !left.length) throw new Error(tr('这个对话的主机已从 Opsyn 中删除，不能继续。先为对话加入一台主机，或新建对话'));
+    for (const id of left) this.hosts.route(id);   // a jump host that is gone
+    if (left.length === all.length) return;
+    task.hostIds = task.hostIds.filter(id => left.includes(id));
+    if (task.pendingHostIds) task.pendingHostIds = task.pendingHostIds.filter(id => left.includes(id));
+    this.event(task, 'notice', tr('{0} 台主机已从 Opsyn 中删除，这个对话不再使用', all.length - left.length));
+  }
+  // Whether a host is still in Opsyn. (The terminal edition looks one reached by its address up again.)
+  has(id) { if (this.hosts.has) return this.hosts.has(id); try { return !!this.hosts.get(id); } catch { return false; } }
 
   // Undoing or cleaning a task's files must not race a conversation working on those hosts.
   ensureHostsQuiet(task) {
@@ -743,8 +762,9 @@ class AgentService {
         run.console.close();
         delete task.outage;
         this.markUnknown(task);
-        if (['failed', 'paused'].includes(task.status) && this.recoverable(task.id).length) {
-          task.recovery = { count: this.recoverable(task.id).length, at: now() };
+        const { length: left } = this.recoverable(task);
+        if (['failed', 'paused'].includes(task.status) && left) {
+          task.recovery = { count: left, at: now() };
           this.event(task, 'recovery', tr('可以撤销本任务的文件改动'), { count: task.recovery.count });
         }
         if (this.runs.get(task.id) === run) this.runs.delete(task.id);
@@ -1244,7 +1264,7 @@ class AgentService {
       const files = task.fileChanges.filter(r => r.state === 'applied' && r.recovery);
       try { if (files.length) { await remote.cleanRecovery(files); for (const r of files) r.state = 'cleaned'; } }
       catch { this.event(task, 'notice', tr('任务已完成，但服务器上的备份文件没有全部清理。')); }
-      for (const record of task.stagingChanges.filter(r => r.state === 'applied')) {
+      for (const record of task.stagingChanges.filter(r => r.state !== 'cleaned')) {
         try { await remote.cleanStaging(record); record.state = 'cleaned'; }
         catch { this.event(task, 'notice', tr('附件暂存目录 {0} 没有清理成功，请手动检查。', record.folder)); }
       }
@@ -1378,12 +1398,13 @@ class AgentService {
     this.store.save(task, true);
   }
 
-  recoverable(id) {
-    const task = this.store.get(id);
+  // An attachment cut off on its way counts too: its half may still be there. (On a host deleted from
+  // Opsyn there is no way to it any more.)
+  recoverable(task, has = id => this.has(id)) {
     return [
       ...(task.fileChanges || []).filter(r => r.state === 'applied' && r.recovery),
-      ...(task.stagingChanges || []).filter(r => r.state === 'applied'),
-    ];
+      ...(task.stagingChanges || []).filter(r => r.state !== 'cleaned'),
+    ].filter(r => has(r.hostId));
   }
 
   // Loop brake. Counted per call (tool + arguments, key order ignored) since the user's last input,

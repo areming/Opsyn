@@ -125,13 +125,17 @@ export function createAssistantPage(element, app) {
   let task = null;            // full detail of the open task
   let currentId = null;
   let composing = null;       // { hostIds, attachments }: a new conversation being written
+  let unsent = null;          // the one left to look at another conversation, to come back to
   let archivedView = false;   // the sidebar lists archived conversations instead
   let refreshTimer = null;
   const thinking = new Map(); // taskId -> { events, text }: live preview of the model's reasoning, cleared by the next event
   // Conversations pinned out to small windows (pin.js): taskId -> { handle, root, task, draft, ime }.
   // Each is a second view of the conversation, drawn by the same code as the page.
   const pins = new Map();
-  let draft = '';
+  // Text not sent yet, per conversation ('': the new one): it neither follows into another nor gets lost.
+  const drafts = new Map();
+  const draftOf = () => (composing || !task ? '' : task.id);   // whose box is on screen
+  const sending = new Set();  // conversations a message is on its way to ('': a new one is starting)
   let streamOf = null;        // the conversation drawn last: another one opens at its newest
   let imeComposing = false;   // an input method is composing in the message box (see draw)
 
@@ -164,6 +168,7 @@ export function createAssistantPage(element, app) {
   }
 
   function openTask(id) {
+    if (composing && (drafts.get('') || composing.attachments.length)) unsent = composing;
     currentId = id;
     composing = null;
     refresh();
@@ -196,7 +201,8 @@ export function createAssistantPage(element, app) {
     // text is only set when it differs, never during an input-method composition (setting it then
     // throws away the half-typed 拼音), and focus is only restored if a redraw really took it away.
     if (input && !imeComposing) {
-      if (input.value !== draft) input.value = draft;
+      const text = drafts.get(draftOf()) || '';
+      if (input.value !== text) input.value = text;
       if (keepFocus && document.activeElement !== input) { input.focus(); input.setSelectionRange(caret[0], caret[1]); }
     }
   }
@@ -257,6 +263,7 @@ export function createAssistantPage(element, app) {
 
   // ---- the conversation list: how it is shown (kept in the preferences) ---------------------
   const LIST = { min: 220, max: 420, usual: LANG === 'en' ? 300 : 272, hide: 160 };   // dragged below hide: put away
+  const ROWS = 30, MORE_ROWS = 100;   // conversations drawn of one group
   const listChanges = {};   // applied at once, saved behind
   const listPref = name => listChanges[name] ?? store.get().preferences[name];
   const listWidth = () => Math.min(LIST.max, Math.max(LIST.min, listPref('sessionsWidth') || LIST.usual));
@@ -287,7 +294,7 @@ export function createAssistantPage(element, app) {
     if (!['awaiting_approval', 'awaiting_input', 'plan_ready', 'needs_input'].includes(t.status)) return '';
     return t.origin?.kind === 'agent' ? tr('等它回应') : STATUS[t.status][0];
   }
-  const DAY = new Intl.DateTimeFormat(LOCALE, { month: 'numeric', day: 'numeric' }), CLOCK = new Intl.DateTimeFormat(LOCALE, { hour: '2-digit', minute: '2-digit', hour12: false });
+  const DAY = new Intl.DateTimeFormat(LOCALE, { month: 'numeric', day: 'numeric' }), CLOCK = new Intl.DateTimeFormat(LOCALE, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   function shortWhen(value) {
     const date = new Date(value), today = new Date();
     if (!value || Number.isNaN(date.getTime())) return '';
@@ -315,6 +322,15 @@ export function createAssistantPage(element, app) {
       </button>`;
   }
 
+  // Of a long group only the latest are drawn, with what is under way and the open one; more on demand.
+  const rowsOf = new Map();   // group -> how many
+  function latest(list, key) {
+    const most = rowsOf.get(key) || ROWS;
+    if (list.length <= most) return list;
+    const recent = new Set([...list].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, most));
+    return list.filter(t => recent.has(t) || t.status === 'running' || t.id === currentId);
+  }
+
   // Sessions, grouped by the host they work on (most recent first).
   function sidebar() {
     const groups = new Map();
@@ -340,11 +356,12 @@ export function createAssistantPage(element, app) {
         </div>
         <div class="sessions-list">
           ${shown.length ? [...groups].map(([key, list]) => {
-            const folded = foldedKeys.includes(key), busy = folded && list.some(t => t.status === 'running');
+            const folded = foldedKeys.includes(key), busy = folded && list.some(t => t.status === 'running'), rows = folded ? [] : latest(list, key);
             return html`
             <div class="sessions-group" data-key="${key}">
               <button class="sessions-group-title" type="button" data-fold="${key}" aria-expanded="${String(!folded)}">${ico('chevron-down', 'sm')}<span class="truncate">${groupName(key)}</span>${busy ? html`<span class="session-dot" data-tone="running" aria-hidden="true"></span><span class="visually-hidden">${tr('执行中')}</span>` : ''}<span class="count">${list.length}</span></button>
-              ${folded ? '' : list.map(t => sessionRow(t, key))}
+              ${rows.map(t => sessionRow(t, key))}
+              ${!folded && list.length > rows.length ? html`<button class="sessions-more" type="button" data-more="${key}">${tr('更早的 {0} 个', list.length - rows.length)}</button>` : ''}
             </div>`; })
             : html`<p class="sessions-empty">${tr('还没有对话')}</p>`}
         </div>
@@ -884,34 +901,29 @@ export function createAssistantPage(element, app) {
       </article>`;
   }
 
-  // ---- credentials ----------------------------------------------------------------------
-  async function secrets(hostIds) {
-    const result = {};
-    for (const hostId of hostIds) {
-      const entry = await app.credentials(hostId);
-      if (!entry) return null;
-      Object.assign(result, entry);
-    }
-    return result;
-  }
+  const secrets = app.credentialsFor;
 
   // ---- actions ------------------------------------------------------------------------------
   async function start(form) { return begin(form.prompt.value.trim()); }
   async function begin(prompt) {
-    if (!prompt) return;
+    if (!prompt || sending.has('')) return;
     if (!composing.hostIds.length) { toast(tr('请先选择主机'), { tone: 'warning' }); return $('[data-action="pick-hosts"]', root)?.focus(); }
-    const credentials = await secrets(composing.hostIds);
-    if (!credentials) return;
+    sending.add('');
     try {
+      const credentials = await secrets(composing.hostIds);
+      if (!credentials) return;
       const { id } = await api.agentStart({ prompt, hostIds: composing.hostIds, attachmentIds: composing.attachments.map(a => a.id), credentials });
-      draft = '';
+      drafts.delete('');
+      composing = null;
       openTask(id);
-    } catch (error) { fail(error); }
+    } catch (error) { fail(error); } finally { sending.delete(''); }
   }
 
   // t: the conversation the form is in (the page's, or a pinned one). True once sent.
   async function send(form, t) {
+    if (sending.has(t.id)) return false;   // Enter twice is one message
     const text = form.message.value.trim();
+    sending.add(t.id);
     try {
       if (form.dataset.form === 'followup') {
         if (!text) return false;
@@ -924,7 +936,7 @@ export function createAssistantPage(element, app) {
       if (t.id === currentId) streamOf = null;   // your own message is shown, wherever you had scrolled to
       scheduleRefresh();
       return true;
-    } catch (error) { fail(error); return false; }
+    } catch (error) { fail(error); return false; } finally { sending.delete(t.id); }
   }
 
   async function answer(form, task) {
@@ -960,7 +972,8 @@ export function createAssistantPage(element, app) {
     const input = $('#assistant-input', root);
     if (!t || !input) return;
     if (!t.send) {
-      input.value = draft = t.text;
+      input.value = t.text;
+      drafts.set(draftOf(), t.text);
       input.focus();
       input.setSelectionRange(input.value.length, input.value.length);
       return;
@@ -1105,7 +1118,7 @@ export function createAssistantPage(element, app) {
     try {
       state = await api.agentArchive({ id, archived });
       toast(archived ? tr('已归档，可以在列表底部的"已归档"里找回') : tr('已移回对话列表'), { tone: 'success' });
-      if (archived && id === currentId) newConversation([]);
+      if (archived && id === currentId) newConversation(unsent ? null : []);
       else draw();
     } catch (error) { fail(error); }
   }
@@ -1158,23 +1171,26 @@ export function createAssistantPage(element, app) {
     try {
       const result = await api.agentRemove({ id, clean, credentials });
       toast(clean ? tr('已清理 {0} 项并删除对话', result.cleaned) : tr('已删除对话'), { tone: 'success' });
+      drafts.delete(id);
       if (id === currentId) { currentId = null; task = null; }
       await refresh();
       return true;
     } catch (error) { fail(error); refresh(); return false; }
   }
 
-  function newConversation(hostIds = task?.hostIds || []) {
-    composing = { hostIds: [...hostIds], attachments: [] };
-    draft = '';
+  // hostIds: begun for these hosts. Without: the one left unsent, as it was, or one for the hosts on screen.
+  function newConversation(hostIds = null) {
+    if (hostIds || !(composing || unsent)) drafts.delete('');
+    composing = hostIds ? { hostIds: [...hostIds], attachments: [] } : composing || unsent || { hostIds: [...(task?.hostIds || [])], attachments: [] };
+    unsent = null;
     draw();
     $('#assistant-input', root)?.focus();
   }
 
   // ---- events ------------------------------------------------------------------------------
-  root.addEventListener('input', event => { if (event.target.id === 'assistant-input') draft = event.target.value; });
+  root.addEventListener('input', event => { if (event.target.id === 'assistant-input') drafts.set(draftOf(), event.target.value); });
   root.addEventListener('compositionstart', event => { if (event.target.id === 'assistant-input') imeComposing = true; });
-  root.addEventListener('compositionend', event => { if (event.target.id === 'assistant-input') { imeComposing = false; draft = event.target.value; } });
+  root.addEventListener('compositionend', event => { if (event.target.id === 'assistant-input') { imeComposing = false; drafts.set(draftOf(), event.target.value); } });
   root.addEventListener('keydown', event => {
     // Enter sends, Shift+Enter starts a new line; never while an input method is composing.
     if (event.target.id === 'assistant-input' && event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
@@ -1187,9 +1203,10 @@ export function createAssistantPage(element, app) {
     const form = event.target;
     if (form.dataset.form === 'start') start(form);
     else if (form.dataset.form === 'answer') answer(form, task);
-    else send(form, task).then(sent => { if (sent) draft = ''; });
+    else { const { id } = task; send(form, task).then(sent => { if (sent) drafts.delete(id); }); }
   });
   on(root, 'click', '[data-task]', (_e, button) => openTask(button.dataset.task));
+  on(root, 'click', '[data-more]', (_e, button) => { const { more } = button.dataset; rowsOf.set(more, (rowsOf.get(more) || ROWS) + MORE_ROWS); draw(); });
   on(root, 'click', '[data-fold]', (_e, button) => {
     const key = button.dataset.fold, folded = listPref('sessionsFolded') || [];
     setList({ sessionsFolded: folded.includes(key) ? folded.filter(k => k !== key) : [...folded, key] });
@@ -1294,7 +1311,7 @@ export function createAssistantPage(element, app) {
     if (action === 'pin-show') return pins.get(task.id)?.handle?.focus();
     if (action === 'task-more') {
       return menu(button, [
-        { label: tr('在新对话里继续这台主机'), icon: 'plus', run: () => newConversation() },
+        { label: tr('在新对话里继续这台主机'), icon: 'plus', run: () => newConversation(task?.hostIds || []) },
         { label: tr('复制第一句话'), icon: 'copy', run: () => api.writeClipboard(task.prompt).then(() => toast(tr('已复制'))).catch(fail) },
         { label: tr('加主机…'), icon: 'host', run: addHosts },
         pinItem(task.id),
@@ -1514,8 +1531,8 @@ export function createAssistantPage(element, app) {
         if (latest) { openTask(latest.id); return; }
       }
       if (params?.hostIds || params?.prompt || params?.compose) {
-        composing = { hostIds: params.hostIds || [], attachments: [] };
-        draft = params.prompt || '';
+        newConversation(params.hostIds || []);
+        if (params.prompt) drafts.set('', params.prompt);
         draw();
         $('#assistant-input', root)?.focus();
         return;

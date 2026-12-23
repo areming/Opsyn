@@ -19,6 +19,8 @@ const paths = require('./paths.cjs');
 const { createConfig } = require('./config.cjs');
 const { setLanguage, systemLanguage, t } = require('./i18n.cjs');
 const VERSION = require('../package.json').version;
+const { useProxy, fromEnvironment } = require('../src/agent/proxy.cjs');
+useProxy(fromEnvironment(process.env));   // requests to the model, as curl would send them
 
 const USAGE = () => [
   'opsyn ' + VERSION,

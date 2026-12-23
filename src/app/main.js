@@ -1,7 +1,7 @@
 // Opsyn 2.0 renderer entry: app shell, navigation, theme, prompts, command palette.
 import { tr, LOCALE } from './i18n.mjs';
 import { hydrateIcons, icon } from '../ui/icons.js';
-import { api, html, raw, ico, render, $, $$, on, dialog, toast, fail, createStore, escape, setCollapsedGroups, brandMark, brandWordmark, hoverTips } from './ui.js';
+import { api, html, raw, ico, render, $, $$, on, dialog, toast, fail, createStore, escape, setCollapsedGroups, brandMark, brandWordmark, hoverTips, pacedMotion } from './ui.js';
 import { createHostsPage } from './hosts.js';
 import { createTerminalPage } from './terminal.js';
 import { createFilesPage } from './files.js';
@@ -27,6 +27,7 @@ const app = {
   navigate,
   hostLabel,
   credentials,
+  credentialsFor,
   signsInAlone,
   forgetCredentials: hostIds => { for (const id of hostIds) for (const host of route(id)) sessionSecrets.delete(host.id); },
   on(type, handler) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(handler); },
@@ -127,6 +128,18 @@ function route(hostId) {
 function signsInAlone(hostId) {
   const hops = route(hostId);
   return hops.length > 0 && hops.every(h => h.auth !== 'password' || h.hasPassword || sessionSecrets.has(h.id));
+}
+
+// For several hosts; null: the person gave up. (A host deleted since is left to the main process: it takes
+// it out of the conversation, or says so.)
+async function credentialsFor(hostIds) {
+  const result = {};
+  for (const hostId of hostIds.filter(id => store.get().hosts.some(h => h.id === id))) {
+    const entry = await credentials(hostId);
+    if (!entry) return null;
+    Object.assign(result, entry);
+  }
+  return result;
 }
 
 // Ask for whatever a connection route needs that is not saved: passwords or key passphrases.
@@ -334,7 +347,7 @@ function updateArrived(update) {
   if (state !== lastDownloadState) {
     lastDownloadState = state;
     if (download?.state === 'ready' && !download.error) toast(tr('Opsyn {0} 已下载好', download.version), { tone: 'success', action: tr('重启并更新'), onAction: () => restartToUpdate(download), timeout: 30000 });
-    if (download?.state === 'failed') toast(tr('更新没下载成功：{0}', download.error), { tone: 'danger', action: tr('重试'), onAction: () => startUpdate(), timeout: 15000 });
+    if (download?.state === 'failed') toast(tr('更新没有完成：{0}', download.error), { tone: 'danger', action: tr('重试'), onAction: () => startUpdate(), timeout: 15000 });
   }
   if (!result?.newer || store.get().preferences.updateSeen === result.latest) return;
   setPreferences({ updateSeen: result.latest });
@@ -381,6 +394,7 @@ function showDelegateActivity(list = [], own = []) {
 async function boot() {
   renderShell();
   hoverTips();
+  pacedMotion();
   const initial = await api.init();
   setCollapsedGroups(initial.preferences.collapsedGroups);
   store.set({ hosts: initial.hosts, preferences: initial.preferences, version: initial.version, update: initial.update, language: initial.language });

@@ -1,12 +1,11 @@
 const { tr } = require('./i18n.cjs');
 const { Client } = require('ssh2');
 const { EventEmitter } = require('node:events');
-const { createHash, randomUUID } = require('node:crypto');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { Transform } = require('node:stream');
-const { pipeline } = require('node:stream/promises');
 const sftpOps = require('./sftp-ops.cjs');
+const { alwaysAnswers } = require('./sftp-channel.cjs');
 
 const call = (object, method, ...args) => new Promise((resolve, reject) => object[method](...args, (error, value) => error ? reject(error) : resolve(value)));
 function remotePath(value) {
@@ -173,7 +172,7 @@ function signInWith(methods, { password, username, onStop }) {
 
 class SSHSession extends EventEmitter {
   constructor() {
-    super(); this.client = new Client(); this.closed = false; this.connected = false; this.transferring = false; this.hops = [];
+    super(); this.client = new Client(); this.closed = false; this.connected = false; this.hops = [];
     this.client.on('close', () => this.close());
     this.client.on('error', error => this.emit('fault', error.message));
   }
@@ -286,7 +285,10 @@ class SSHSession extends EventEmitter {
   }
   async sftp() {
     if (!this.connected) throw new Error(tr('SSH 已断开'));
-    if (!this.sftpPromise) this.sftpPromise = call(this.client, 'sftp').catch(error => { this.sftpPromise = null; throw error; });
+    // One channel, opened when first needed; a new one when it is gone (the server's sftp process ended).
+    this.sftpPromise ||= call(this.client, 'sftp')
+      .then(channel => { channel.once('close', () => { this.sftpPromise = null; }); return alwaysAnswers(channel); })
+      .catch(error => { this.sftpPromise = null; throw error; });
     return this.sftpPromise;
   }
   async list(directory) {
@@ -317,9 +319,9 @@ class SSHSession extends EventEmitter {
     catch (error) { throw error.code === 4 || /exist/i.test(error.message) ? new Error(tr('已存在同名文件或文件夹：{0}', path.posix.basename(target))) : error; }
     await call(sftp, 'close', handle);
   }
-  // The editor: read a whole (small) file; write it back in place. Writing into the same file
-  // (truncate + write) keeps its owner, permissions and hard / symbolic links; a temp file
-  // renamed over it would hand the file to the login user (root editing a www-data config).
+  // The editor: read a whole (small) file; write it back in place. Writing into the same file keeps
+  // its owner, permissions and hard / symbolic links; a temp file renamed over it would hand the file
+  // to the login user (root editing a www-data config).
   async readFile(target, maxBytes) {
     const sftp = await this.sftp();
     const stats = await call(sftp, 'stat', remotePath(target));
@@ -327,14 +329,26 @@ class SSHSession extends EventEmitter {
     if (stats.size > maxBytes) throw new Error(tr('文件超过 {0} MB，请下载后用本机软件编辑', Math.round(maxBytes / 1024 / 1024)));
     return call(sftp, 'readFile', remotePath(target));
   }
-  async writeFileInPlace(target, buffer) {
+  // original: the bytes there now. What makes the file longer is written first: a full disk refuses
+  // just that, and the file is cut back to what it was. When it stops later, the original is put back.
+  // The error says how the file was left; damaged: perhaps incomplete.
+  async writeFileInPlace(target, buffer, original) {
     const sftp = await this.sftp();
-    const handle = await call(sftp, 'open', remotePath(target), 'w');
+    const handle = await call(sftp, 'open', remotePath(target), 'r+');
+    const write = async (data, from, to) => {
+      for (let at = from; at < to; at += 32768) await call(sftp, 'write', handle, data, at, Math.min(32768, to - at), at);
+    };
+    const resize = size => call(sftp, 'fsetstat', handle, { size });
+    const shared = Math.min(buffer.length, original.length);
     try {
-      for (let offset = 0; offset < buffer.length; offset += 32768) {
-        const chunk = buffer.subarray(offset, offset + 32768);
-        await call(sftp, 'write', handle, chunk, 0, chunk.length, offset);
-      }
+      await write(buffer, shared, buffer.length);
+      await write(buffer, 0, shared);
+      if (buffer.length < original.length) await resize(buffer.length);
+    } catch (error) {
+      const why = error.code === 4 ? tr('服务器拒绝写入，可能是磁盘已满') : error.message;   // 4: SFTP's plain "failure", all there is for a full disk
+      try { await resize(original.length); await write(original, 0, original.length); }
+      catch { throw Object.assign(new Error(tr('保存中断（{0}），服务器上的文件可能不完整。内容还在编辑框里，请再保存一次', why)), { damaged: true }); }
+      throw new Error(tr('没有保存：{0}。服务器上的文件保持原样', why));
     } finally { await call(sftp, 'close', handle).catch(() => {}); }
   }
   async mkdirp(directory) {
@@ -373,50 +387,6 @@ class SSHSession extends EventEmitter {
       source: remotePath(remoteSource),
       targetDirectory: localDirectory,
     });
-  }
-  async transfer(direction, local, remote, progress = () => {}) {
-    if (this.transferring) throw new Error(tr('当前连接已有文件正在传输，请稍后'));
-    this.transferring = true;
-    let temporary, sftp;
-    try {
-      sftp = await this.sftp(); remotePath(remote);
-      let total;
-      if (direction === 'upload') {
-        const stat = await fs.promises.stat(local);
-        if (!stat.isFile()) throw new Error(tr('请选择单个文件'));
-        total = stat.size;
-        let exists = false;
-        try { await call(sftp, 'lstat', remote); exists = true; } catch (error) { if (error.code !== 2) throw error; }
-        if (exists) throw new Error(tr('远程同名文件已存在，请更改名称后上传'));
-      } else {
-        const stat = await call(sftp, 'stat', remote);
-        if (!stat.isFile()) throw new Error(tr('仅支持下载普通文件'));
-        total = stat.size;
-      }
-      let transferred = 0, last = 0;
-      const meter = new Transform({ transform(chunk, encoding, callback) {
-        transferred += chunk.length;
-        if (Date.now() - last > 100) { last = Date.now(); progress({ transferred, total }); }
-        callback(null, chunk);
-      } });
-      if (direction === 'upload') {
-        temporary = remote + '.opsyn-' + randomUUID() + '.part';
-        await pipeline(fs.createReadStream(local), meter, sftp.createWriteStream(temporary, { flags: 'wx', mode: 0o600 }));
-        await call(sftp, 'rename', temporary, remote);
-      } else {
-        temporary = local + '.opsyn-' + randomUUID() + '.part';
-        await pipeline(sftp.createReadStream(remote), meter, fs.createWriteStream(temporary, { flags: 'wx', mode: 0o600 }));
-        await require('./atomic-file.cjs').rename(temporary, local);
-      }
-      temporary = null;
-      progress({ transferred, total, done: true });
-    } finally {
-      if (temporary) {
-        if (direction === 'upload' && this.connected) await call(sftp, 'unlink', temporary).catch(() => {});
-        else if (direction !== 'upload') await fs.promises.unlink(temporary).catch(() => {});
-      }
-      this.transferring = false;
-    }
   }
   close() {
     if (this.closed) return;

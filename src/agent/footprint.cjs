@@ -9,6 +9,10 @@
 //   marker are listed (new folders as one entry with their size), and background processes
 //   started since then and detached from any service.
 // - It is a record, never a gate: a failed or partial scan is reported, the task carries on.
+// - What Opsyn needs there does not pile up: a scan removes its own lists and the work folder when
+//   that is empty; a new baseline removes this login's baselines and undo backups unused for 30 days.
+//   A work folder with files in it, and files a person attached, are only removed by the clean-up or
+//   with the conversation: something may be running from there.
 // - It sees every change on the host in that time, whoever made it (the user's own terminal too);
 //   attribute() tells this conversation's part from the rest.
 const { tr } = require('../i18n.cjs');
@@ -18,12 +22,13 @@ const { writeTargets } = require('./scope.cjs');
 const ID = /^[a-f0-9-]{36}$/;
 const workDirectory = taskId => '/tmp/opsyn-work-' + taskId;
 const baseDirectory = taskId => '/tmp/.opsyn-footprint-' + taskId;
+const ANY_ID = [8, 4, 4, 4, 12].map(n => '?'.repeat(n)).join('-');   // as a file name pattern
 
 // Lists compared as sets. Order matters only for display.
 const LISTS = ['packages', 'pip', 'npm', 'units', 'enabled', 'running', 'cron', 'ports', 'containers', 'images', 'volumes', 'users'];
 const ROOTS = '/etc /opt /srv /usr/local /var/www /root /home /tmp /var/tmp';
 // Never reported: Opsyn's own folders, per-service private temp, and caches nobody reads.
-const PRUNE = "-path '/tmp/opsyn-*' -o -path '/tmp/.opsyn-*' -o -path '/root/.opsyn' -o -path '/home/*/.opsyn' -o -path '/tmp/systemd-private-*' -o -path '/tmp/snap-private-tmp' -o -path '/proc' -o -path '/sys'";
+const PRUNE = "-path '/tmp/opsyn-*' -o -path '/tmp/.opsyn-*' -o -path '/root/.opsyn' -o -path '/home/*/.opsyn' -o -path '/tmp/systemd-private-*' -o -path '/var/tmp/systemd-private-*' -o -path '/tmp/snap-private-tmp' -o -path '/proc' -o -path '/sys'";
 const LIMIT = 200;
 
 const SNAPSHOT = `snap() {
@@ -54,10 +59,14 @@ function baselineScript(taskId) {
   return `export LC_ALL=C; umask 077
 B=${quote(baseDirectory(taskId))}; W=${quote(workDirectory(taskId))}
 mkdir -p "$W" || { echo '@@error 无法创建记录目录'; exit 0; }
-[ -f "$B/marker" ] && { echo '@@exists'; exit 0; }
+[ -f "$B/marker" ] && { touch "$B"; echo '@@exists'; exit 0; }
 mkdir -p "$B" || { echo '@@error 无法创建记录目录'; exit 0; }
 ${SNAPSHOT}
-snap "$B/base"; touch "$B/marker"; echo '@@baseline'`;
+snap "$B/base"; touch "$B/marker"; echo '@@baseline'
+mine="-maxdepth 1 -type d -user $(id -u)"
+find /tmp $mine \\( -name '.opsyn-footprint-${ANY_ID}' -o -name 'opsyn-recovery-${ANY_ID}' \\) -mtime +30 -exec rm -rf -- {} + 2>/dev/null
+find /tmp $mine -name 'opsyn-work-${ANY_ID}' -mtime +0 -exec rmdir -- {} + 2>/dev/null
+exit 0`;
 }
 
 // Compare now with the baseline. Sections: @@<list> with "+ item" / "- item" lines, @@dirs
@@ -82,6 +91,7 @@ done
 age=$(( $(date +%s) - M ))
 echo '@@procs'; { ps -eww -o pid=,ppid=,etimes=,unit=,user=,args= 2>/dev/null || ps -eww -o pid=,ppid=,etimes=,user=,args= | awk '{$3=$3" -"; print}'; } | awk -v age="$age" '$2==1 && $3<=age' | head -50
 echo '@@workdir'; [ -d "$W" ] && printf '%s\\t%s\\n' "$(du -sk -- "$W" 2>/dev/null | cut -f1)" "$(find "$W" -type f 2>/dev/null | wc -l)"
+rm -rf -- "$B/now" "$B/top" "$B/prefixes"; rmdir "$W" 2>/dev/null
 exit 0`;
 }
 
@@ -331,10 +341,11 @@ function othersBrief(others, limit = 600) {
   return text.length > limit ? text.slice(0, limit) + tr('…（更多从略）') : text;
 }
 
-// Opsyn's own folders on a host: the work folder and the baseline. Removed when the conversation is.
+// Opsyn's own folders on a host: the work folder, the baseline, and the copies for undo (of a write with
+// an unknown outcome too, which no record offers). Removed when the conversation is.
 function forgetAllScript(taskId) {
   check(taskId);
-  return `rm -rf -- ${quote(workDirectory(taskId))} ${quote(baseDirectory(taskId))}`;
+  return `rm -rf -- ${[workDirectory(taskId), baseDirectory(taskId), '/tmp/opsyn-recovery-' + taskId].map(quote).join(' ')}`;
 }
 
 module.exports = { workDirectory, baseDirectory, baselineScript, scanScript, forgetScript, forgetAllScript, parseScan, counts, empty, brief, attribute, othersBrief, LISTS };

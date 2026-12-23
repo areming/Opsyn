@@ -96,7 +96,7 @@ Opsyn 干活时智能体不用守着：对话和传输进行中的返回里带�
 | `add_hosts_to_conversation`、`clean_up_leftovers`、`pause_conversation` | 做到一半把更多主机拉进来；让 Opsyn 清理留下的临时东西；暂停或取消 |
 | `upload_files`、`download_files` | 直接传文件或目录（不经过助手；上传带 `conversation_id` 就算这段对话的，传完告诉 Opsyn）；覆盖文件、写敏感位置、取凭据类文件前先返回 `needs_approval` 由它决定 |
 | `sync_files`、`copy_between_hosts` | 同步目录，只传有变化的（可选删掉多出的，先批准）；主机之间复制，经 Opsyn 中转 |
-| `transfer_status`、`cancel_transfer`、`resume_transfer`、`undo_transfer` | 传输进度和校验（sha256）；取消；从断开处接着传；撤销写到服务器的传输（恢复被覆盖或删掉的原文件，删掉新放的） |
+| `transfer_status`、`cancel_transfer`、`resume_transfer`、`undo_transfer` | 传输进度和校验（sha256）；取消；从断开处接着传；撤销写到服务器的传输（恢复被覆盖或删掉的原文件，删掉新放的；原件备份保留 30 天，每台服务器最多 1 GB） |
 
 ## 常见情况
 

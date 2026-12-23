@@ -78,6 +78,13 @@ function createHosts({ home = os.homedir(), configFile = path.join(home, '.ssh',
       return host;
     },
 
+    // Whether a conversation's host is there; one gone to by its address in an earlier opsyn is looked up again.
+    has(id) {
+      if (all().some(h => h.id === id)) return true;
+      const m = /^(?:([^@]+)@)?(.+?)(?::(\d+))?$/.exec(id.replace(/^ssh:/, ''));
+      return !!m && hosts.resolve({ host: m[2], user: m[1] || '', port: Number(m[3]) || 0 })?.id === id;
+    },
+
     // The host for `ssh [user@]name [-p port]` typed in the shell: the config's entry for name (as
     // ssh would resolve it, Host * defaults included), with user and port from the command line.
     resolve({ host: name, user = '', port = 0 }) {

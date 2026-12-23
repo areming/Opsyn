@@ -12,7 +12,7 @@ const methods = [
   'remoteInfo', 'remoteToken', 'remoteEnable', 'remoteForget', 'remoteHosts', 'remotePair', 'remoteCheck', 'remoteCancelPair', 'remoteUnbind', 'remoteOpen', 'delegateInfo', 'delegateEnable', 'delegateRotate', 'delegateInstall', 'delegateCancelTransfer',
   'agentState', 'agentTask', 'agentConfigure', 'agentTest', 'agentModels', 'agentStart', 'agentFollowup',
   'agentResume', 'agentAnswer', 'agentExecutePlan', 'agentApprove', 'agentCleanup', 'agentDeclineCleanup', 'agentChooseFormat', 'agentMoveChannel', 'agentPause', 'agentRemove', 'agentRecover', 'agentArchive', 'agentExport', 'agentSetChannel', 'agentAddHosts',
-  'agentPickAttachments', 'agentAddAttachments', 'agentDropAttachment',
+  'agentPickAttachments', 'agentAddAttachments', 'agentDropAttachment', 'storage', 'openDataFolder',
 ];
 
 const api = Object.fromEntries(methods.map(name => [name, (...args) => ipcRenderer.invoke('opsyn:' + name, ...args)]));

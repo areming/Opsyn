@@ -36,10 +36,8 @@ const isLive = ctx => ctx.agent.state().tasks.some(task => task.status === 'runn
 const titleOf = task => task.title || t('未命名对话');
 // A host by id; one you went to by address (not in ~/.ssh/config) is looked up again. null: gone.
 function hostOf(ctx, id) {
-  try { return ctx.hosts.get(id); } catch {}
-  const m = /^(?:([^@]+)@)?(.+?)(?::(\d+))?$/.exec(id.replace(/^ssh:/, ''));
-  const host = m && ctx.hosts.resolve?.({ host: m[2], user: m[1] || '', port: Number(m[3]) || 0 });
-  return host?.id === id ? host : null;
+  if (ctx.hosts.has && !ctx.hosts.has(id)) return null;
+  try { return ctx.hosts.get(id); } catch { return null; }
 }
 const nameOf = (ctx, id) => { const host = hostOf(ctx, id); return host?.local ? ctx.info().machine || host.name : host?.name || id; };
 
