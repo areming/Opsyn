@@ -953,6 +953,7 @@ export default {
   "很高": "Extra high",
   "最高": "Max",
   "思考强度": "Thinking effort",
+  "使用已用 ssh-add 添加到本机 ssh-agent 的密钥，Opsyn 不读取也不保存私钥": "Signs in with the keys added to this computer's ssh-agent (ssh-add). Opsyn never reads or saves them",
   "端口转发": "Port forwarding",
   "删除端口转发“{0}”？": "Remove the port forward “{0}”?",
   "正在通过它的连接会断开，服务器上的内容不受影响。": "Connections going through it are closed. Nothing on the server changes.",

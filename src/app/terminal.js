@@ -3,7 +3,7 @@ import { tr } from './i18n.mjs';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { SearchAddon } from '@xterm/addon-search';
-import { api, html, ico, render, $, $$, on, fail, menu, contextMenu, message, toast, uid, sectionItems, hostLauncher } from './ui.js';
+import { api, html, ico, render, $, $$, on, fail, menu, contextMenu, message, toast, uid, sectionItems, hostLauncher, authFailed } from './ui.js';
 import { groupHosts } from './host-order.mjs';
 import { SemanticHighlights } from './terminal-highlights.js';
 import { view } from './telemetry.js';
@@ -23,7 +23,6 @@ const PINNED_SIZE = 11;
 const fontSize = (size, pinned) => (pinned ? PINNED_SIZE : size || 14);
 const fontsReady = document.fonts.load('500 14px "JetBrains Mono"').catch(() => {});
 
-const AUTH_FAILURE = /authentication|认证|密码|passphrase|All configured authentication methods failed/i;
 
 // On a card the terminal has no ground of its own: the card's, partly see-through, shows.
 const themeFor = tab => (tab.pin ? { ...terminalTheme(), background: 'rgba(0, 0, 0, 0)' } : terminalTheme());
@@ -277,7 +276,7 @@ export function createTerminalPage(element, app) {
       const text = message(error);
       tab.status = 'failed';
       drawTabs(); publish();
-      if (AUTH_FAILURE.test(text)) return connect(tab, { force: true, reason: tr('登录失败，请检查后重试。') });
+      if (authFailed(text)) return connect(tab, { force: true, reason: tr('登录失败，请检查后重试。') });
       if (unseen(tab)) {
         const hostId = tab.hostId;
         close(tab);

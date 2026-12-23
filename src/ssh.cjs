@@ -50,6 +50,25 @@ function sshAuthMethods(host, { env = process.env, home = require('node:os').hom
   return methods;
 }
 
+// auth 'agent' (the desktop): only the keys held by this computer's ssh-agent. The agent signs; the
+// keys never come here, are never saved, and the agent is not forwarded to the server. Opsyn does not
+// start it: that is a system service. What is missing is said before the server is contacted.
+const agentPath = ({ platform = process.platform, env = process.env } = {}) => env.SSH_AUTH_SOCK || (platform === 'win32' ? '\\\\.\\pipe\\openssh-ssh-agent' : '');
+async function agentMethod(host, options = {}) {
+  const { platform = process.platform } = options, socket = agentPath(options);
+  const fail = text => { throw Object.assign(new Error(text), { level: 'client-authentication' }); };
+  let keys = null;
+  if (socket) keys = await new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), 10000);
+    require('ssh2').createAgent(socket).getIdentities((error, list) => { clearTimeout(timer); resolve(error ? null : list || []); });
+  });
+  if (!keys) fail(platform === 'win32'
+    ? tr('这台电脑的 ssh-agent 没有运行：请在 Windows 的“服务”里启动 OpenSSH Authentication Agent，用 ssh-add 添加密钥后重试')
+    : tr('没有找到运行中的 ssh-agent：请启动它，用 ssh-add 添加密钥后重试'));
+  if (!keys.length) fail(tr('ssh-agent 里还没有密钥：请先用 ssh-add 添加'));
+  return { type: 'agent', username: host.username, agent: socket };
+}
+
 // A server usually has several host keys. The one recorded is asked for first, as ssh does: another
 // kind would look like a changed key. (Which key is accepted is not touched: verifyHost decides.)
 const HOST_KEYS = { 'ssh-ed25519': ['ssh-ed25519'], 'ecdsa-sha2-nistp256': ['ecdsa-sha2-nistp256'], 'ecdsa-sha2-nistp384': ['ecdsa-sha2-nistp384'], 'ecdsa-sha2-nistp521': ['ecdsa-sha2-nistp521'], 'ssh-rsa': ['rsa-sha2-512', 'rsa-sha2-256', 'ssh-rsa'] };
@@ -123,6 +142,9 @@ class SSHSession extends EventEmitter {
       if (!stat.isFile() || stat.size > 1024 * 1024) throw new Error(tr('私钥文件无效或大于 1 MB'));
       options.privateKey = fs.readFileSync(host.keyPath);
       options.passphrase = credentials.passphrase || undefined;
+    } else if (host.auth === 'agent') {
+      options.authHandler = [await agentMethod(host)];
+      if (this.closed) throw new Error(tr('连接已取消'));
     } else if (host.auth === 'ssh') {
       // Without any key the server is still reached first: a changed host key or a server that is down
       // is what is said then, not the missing key.
@@ -130,7 +152,9 @@ class SSHSession extends EventEmitter {
       catch (error) { noKey = error; options.authHandler = [{ type: 'none', username: host.username }]; }
     } else { options.password = credentials.password; }
     await new Promise((resolve, reject) => {
-      const fail = error => { cleanup(); reject(refusal instanceof Error ? refusal : noKey && error.level === 'client-authentication' ? noKey : withNetworkHint(error)); };
+      // Asking again would not help: there is nothing to type.
+      const refusedKeys = error => Object.assign(new Error(tr('服务器没有接受 ssh-agent 里的密钥：请把对应的公钥加到服务器，或改用其他登录方式')), { level: error.level });
+      const fail = error => { cleanup(); reject(host.auth === 'agent' && error.level === 'client-authentication' && !(refusal instanceof Error) ? refusedKeys(error) : refusal instanceof Error ? refusal : noKey && error.level === 'client-authentication' ? noKey : withNetworkHint(error)); };
       const close = () => fail(new Error(tr('连接在认证完成前已关闭')));
       // Small packets (a keystroke, a file request) leave at once, as OpenSSH does: ssh2 does not ask for it.
       const ready = () => { cleanup(); this.connected = true; this.client.setNoDelay(true); resolve(); };
@@ -292,4 +316,4 @@ class SSHSession extends EventEmitter {
     this.emit('status', 'closed');
   }
 }
-module.exports = { SSHSession, remotePath, sshAuthMethods, withNetworkHint };
+module.exports = { SSHSession, remotePath, sshAuthMethods, agentMethod, agentPath, withNetworkHint };

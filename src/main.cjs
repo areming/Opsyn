@@ -169,7 +169,7 @@ function verifier({ quiet = false } = {}) {
 function credentialsFor(route, supplied = {}) {
   return Object.fromEntries(route.map(host => {
     const input = supplied[host.id] || {};
-    return [host.id, host.auth === 'key' ? { passphrase: String(input.passphrase || '') } : { password: input.password ?? store.password(host.id) }];
+    return [host.id, host.auth === 'agent' ? {} : host.auth === 'key' ? { passphrase: String(input.passphrase || '') } : { password: input.password ?? store.password(host.id) }];
   }));
 }
 

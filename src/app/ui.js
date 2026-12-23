@@ -175,6 +175,9 @@ export function copied(button) {
   setTimeout(() => { const now = button.querySelector('.icon'); if (now) now.outerHTML = before; delete button.dataset.copied; }, 1200);
 }
 
+// A sign-in that typing the password or passphrase again may fix. Not one with ssh-agent: nothing is
+// asked for there, so trying again by itself would go round for ever.
+export const authFailed = text => /authentication|认证|密码|passphrase/i.test(text) && !/ssh-agent/i.test(text);
 export const fail = error => toast(message(error), { tone: 'danger' });
 
 // ---- dialogs ----------------------------------------------------------------------

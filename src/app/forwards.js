@@ -1,9 +1,8 @@
 // Port forwarding of one host: the saved ones with a switch each, and a form to add or change one.
 // The connections themselves live in the main process (src/forwards.cjs).
 import { tr } from './i18n.mjs';
-import { api, html, raw, ico, render, $, on, dialog, confirm, message } from './ui.js';
+import { api, html, raw, ico, render, $, on, dialog, confirm, message, authFailed } from './ui.js';
 
-const AUTH_FAILURE = /authentication|认证|密码|passphrase|All configured authentication methods failed/i;
 const SERVER_ITSELF = '127.0.0.1';
 
 // How many are on, for the host card.
@@ -87,7 +86,7 @@ export function openForwards(app, hostId) {
     try { await api.startForward(hostId, id, credentials); }
     catch (error) {
       const text = message(error);
-      if (AUTH_FAILURE.test(text)) return start(id, { force: true, reason: tr('登录失败，请检查后重试。') });
+      if (authFailed(text)) return start(id, { force: true, reason: tr('登录失败，请检查后重试。') });
       draw();   // the reason is in its row
     }
   }

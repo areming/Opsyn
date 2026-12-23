@@ -226,7 +226,7 @@ export function createHostsPage(element, app) {
       return html`<span>${tr('本机')}</span>${names.map(n => html`${ico('chevron-right', 'sm')}<span>${n}</span>`)}${ico('chevron-right', 'sm')}<span class="route-target">${targetName()}</span>`;
     };
     const v = { ...(host || {}), ...(draftValues || {}) };
-    const isKey = v.auth === 'key';
+    const auth = ['key', 'agent'].includes(v.auth) ? v.auth : 'password', isKey = auth === 'key';
     const { value, data, form } = await dialog({
       icon: 'host', title: host ? tr('编辑 {0}', host.name) : tr('添加主机'),
       wide: true,
@@ -254,12 +254,14 @@ export function createHostsPage(element, app) {
         <div class="field">
           <span class="field-label" id="h-auth-label">${tr('登录方式')}</span>
           <div class="segmented" role="radiogroup" aria-labelledby="h-auth-label" id="h-auth">
-            <button type="button" role="radio" data-auth="password" aria-checked="${!isKey}">${tr('密码')}</button>
+            <button type="button" role="radio" data-auth="password" aria-checked="${auth === 'password'}">${tr('密码')}</button>
             <button type="button" role="radio" data-auth="key" aria-checked="${isKey}">${tr('私钥')}</button>
+            <button type="button" role="radio" data-auth="agent" aria-checked="${auth === 'agent'}" translate="no">ssh-agent</button>
           </div>
-          <input type="hidden" name="auth" value="${isKey ? 'key' : 'password'}">
+          <input type="hidden" name="auth" value="${auth}">
+          <p class="field-help" data-for="agent" ${auth === 'agent' ? '' : raw('hidden')}>${tr('使用已用 ssh-add 添加到本机 ssh-agent 的密钥，Opsyn 不读取也不保存私钥')}</p>
         </div>
-        <div class="field" data-for="password" ${isKey ? raw('hidden') : ''}>
+        <div class="field" data-for="password" ${auth === 'password' ? '' : raw('hidden')}>
           <label class="field-label" for="h-password">${tr('密码')}${host?.hasPassword ? raw(tr('<span class="optional">已保存</span>')) : ''}</label>
           <input class="input" id="h-password" name="password" type="password" autocomplete="new-password" placeholder="${host?.hasPassword ? tr('留空保持不变') : tr('留空则连接时再问')}">
           <p class="field-note" id="h-pw-note" aria-live="polite" hidden>${ico('status-warning', 'sm')}<span>${tr('密码少于 8 位：出现在命令输出里时，助手无法先把它隐藏再发给模型')}</span></p>
@@ -303,8 +305,7 @@ export function createHostsPage(element, app) {
         const authInput = $('input[name="auth"]', dialogElement);
         selectable($('#h-auth', dialogElement), '[role="radio"]', 'aria-checked', button => {
           authInput.value = button.dataset.auth;
-          $('[data-for="password"]', dialogElement).hidden = button.dataset.auth !== 'password';
-          $('[data-for="key"]', dialogElement).hidden = button.dataset.auth !== 'key';
+          for (const part of $$('[data-for]', dialogElement)) part.hidden = part.dataset.for !== button.dataset.auth;
           $('#h-key', dialogElement).required = button.dataset.auth === 'key';
         });
         $('#h-key', dialogElement).required = isKey;

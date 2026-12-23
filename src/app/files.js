@@ -3,11 +3,10 @@
 // while an operation is on its way (slow networks) the list is marked busy and takes no clicks,
 // so nothing is done twice. Server rows can be dragged onto a server folder to move them there.
 import { tr } from './i18n.mjs';
-import { api, html, raw, ico, render, $, $$, on, dialog, confirm, toast, fail, menu, contextMenu, message, bytes, when, uid, sectionItems, hostLauncher } from './ui.js';
+import { api, html, raw, ico, render, $, $$, on, dialog, confirm, toast, fail, menu, contextMenu, message, bytes, when, uid, sectionItems, hostLauncher, authFailed } from './ui.js';
 import { keyLabel, mod } from './keys.mjs';
 import { groupHosts } from './host-order.mjs';
 
-const AUTH_FAILURE = /authentication|认证|密码|passphrase|All configured authentication methods failed/i;
 
 export function createFilesPage(element, app) {
   const { store } = app;
@@ -270,7 +269,7 @@ export function createFilesPage(element, app) {
     } catch (error) {
       if (mine !== current) return;
       const text = message(error);
-      if (AUTH_FAILURE.test(text)) return open(hostId, { force: true, reason: tr('登录失败，请检查后重试。') });
+      if (authFailed(text)) return open(hostId, { force: true, reason: tr('登录失败，请检查后重试。') });
       mine.status = 'failed';
       mine.error = text;
       publish(); draw();

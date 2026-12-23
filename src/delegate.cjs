@@ -378,7 +378,7 @@ class Delegation {
         continue;
       }
       if (hop.auth === 'key' && (hop.needsKeyFile || !hop.keyPath || hop.keyPath === '__OPSYN_KEY_REQUIRED__')) return tr('{0} 的私钥需要在 Opsyn 里重新选择', hop.name);
-      if (hop.auth !== 'key' && !hop.hasPassword) return tr('{0} 还没保存密码：请用户在 Opsyn 里填写密码并连接一次', hop.name);
+      if (!['key', 'agent'].includes(hop.auth) && !hop.hasPassword) return tr('{0} 还没保存密码：请用户在 Opsyn 里填写密码并连接一次', hop.name);
       if (!this.hosts.known(hop)) return tr('{0} 还没确认过服务器指纹：请用户在 Opsyn 里连接一次', hop.name);
     }
     return '';
@@ -391,7 +391,7 @@ class Delegation {
     const list = this.hosts.list();
     return {   // auth ssh: ssh-agent and key files, as OpenSSH signs in (terminal edition)
       id: h.id, name: h.name, address: h.address, port: Number(h.port) || 22, username: h.username,
-      auth: h.auth === 'key' ? 'key' : ['ssh', 'local'].includes(h.auth) ? h.auth : 'password', ...(h.auth === 'key' && h.keyPath && h.keyPath !== '__OPSYN_KEY_REQUIRED__' ? { key_path: h.keyPath } : {}),
+      auth: ['key', 'agent', 'ssh', 'local'].includes(h.auth) ? h.auth : 'password', ...(h.auth === 'key' && h.keyPath && h.keyPath !== '__OPSYN_KEY_REQUIRED__' ? { key_path: h.keyPath } : {}),
       group: groupOut(h.group), security_level: levelName(h.securityLevel || 'standard'),
       ...(h.jumpHostId ? { jump_host: list.find(x => x.id === h.jumpHostId)?.name || h.jumpHostId } : {}),
       ...(h.operatingSystem?.name ? { os: h.operatingSystem.name } : {}),
@@ -439,7 +439,7 @@ class Delegation {
       address: String(input.address ?? existing?.address ?? ''),
       port: Number(input.port ?? existing?.port ?? 22),
       username: String(input.username ?? existing?.username ?? ''),
-      auth: auth === 'key' ? 'key' : 'password',
+      auth: ['key', 'agent'].includes(auth) ? auth : 'password',
       keyPath: auth === 'key' ? String(input.key_path ?? (existing?.keyPath === '__OPSYN_KEY_REQUIRED__' ? '' : existing?.keyPath) ?? '') : '',
       group: String(groupIn(input.group ?? existing?.group) ?? ''),
       jumpHostId: jump,
@@ -1028,7 +1028,7 @@ class Delegation {
       address: z.string().optional().describe(tr('IP 或域名')),
       port: z.number().int().optional(),
       username: z.string().optional(),
-      auth: z.enum(['password', 'key']).optional().describe(tr('默认 password；用私钥时给 key_path')),
+      auth: z.enum(['password', 'key', 'agent']).optional().describe(tr('默认 password；用私钥时给 key_path；agent 表示用本机 ssh-agent 里的密钥')),
       key_path: z.string().optional().describe(tr('本机私钥文件路径（只记路径，内容不经过 MCP）')),
       group: z.string().optional().describe(tr('分组，如 测试 / 线上')),
       security_level: z.enum(getLanguage() === 'en' ? ['standard', 'careful', 'strict'] : ['标准', '谨慎', '严格', 'standard', 'careful', 'strict']).optional().describe(tr('标准 / 谨慎 / 严格：谨慎、严格主机上更多操作需要批准')),

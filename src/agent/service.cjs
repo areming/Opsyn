@@ -973,7 +973,7 @@ class AgentService {
     routes.set(hostId, route);
     for (const host of route) {
       const supplied = credentials[host.id] || {};
-      auth[host.id] = host.auth === 'key'
+      auth[host.id] = host.auth === 'agent' ? {} : host.auth === 'key'
         ? { passphrase: String(supplied.passphrase || '') }
         : { password: String(supplied.password ?? this.hosts.password(host.id) ?? '') };
     }
