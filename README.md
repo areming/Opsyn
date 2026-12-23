@@ -52,6 +52,10 @@ claude mcp add --transport http opsyn <链接>
 
 之后直接对你的智能体说"把这个部署到 prod 那台"即可。Codex、Gemini CLI、Cursor、VS Code、Windsurf、Claude 桌面版的写法和可用工具见 [docs/mcp.md](docs/mcp.md)。
 
+## 不在电脑前时
+
+设置 → 远程控制 接上你自己的 Telegram 机器人，就能在手机上给助手布置任务、看进度和汇报。只认你绑定的账号和勾选的主机，有风险的步骤仍要回到电脑上批准；电脑要开着。步骤见 [docs/remote.md](docs/remote.md)。
+
 ## 自研的智能体内核
 
 模型负责思考和决定下一步，规矩由 Opsyn 自己的内核（harness）守住，换成哪个模型都一样。

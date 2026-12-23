@@ -5,6 +5,7 @@ import { TERMINAL_FONTS } from './terminal.js';
 import { openHelp } from './guide.js';
 import { canUpdateInApp, downloadBar, startUpdate, restartToUpdate } from './update.js';
 import { exportConfig, importConfig } from './transfer.js';
+import { createRemoteSection } from './remote-settings.js';
 import { PALETTES } from '../ui/palettes.cjs';
 
 const PRESETS = [
@@ -44,7 +45,7 @@ function languageSetting(preferences, language = {}) {
 
 // The page's sections, in order: its list on the left, and Ctrl K.
 export const settingsSections = () => [
-  ['look', tr('外观')], ['model', tr('模型')], ['delegate', 'MCP'], ['levels', tr('安全级别')], ['known', tr('已知主机')],
+  ['look', tr('外观')], ['model', tr('模型')], ['delegate', 'MCP'], ['remote', tr('远程控制')], ['levels', tr('安全级别')], ['known', tr('已知主机')],
   ['safety', tr('安全说明')], ['move', tr('迁移到其他电脑')], ['about', tr('关于')],
 ];
 
@@ -57,6 +58,8 @@ export function createSettingsPage(element, app) {
   let testing = '';        // id of the channel being tested
   let editing = null;      // null · 'new' · channel id
   let current = 'look';    // the section in view
+
+  const remote = createRemoteSection(element, app, () => draw());
 
   // Sections: jump to one, and mark the one being read. At the end of the page the last ones are too
   // short to reach the top, so a jump marks its own until the person scrolls.
@@ -84,7 +87,7 @@ export function createSettingsPage(element, app) {
 
   async function load() {
     try {
-      [settings, known, delegate] = await Promise.all([api.agentState().then(s => s.settings), api.knownHosts(), api.delegateInfo()]);
+      [settings, known, delegate] = await Promise.all([api.agentState().then(s => s.settings), api.knownHosts(), api.delegateInfo(), remote.load()]);
     } catch (error) { fail(error); }
     draw();
   }
@@ -320,6 +323,7 @@ export function createSettingsPage(element, app) {
         </section>
 
         ${delegateSection()}
+        ${remote.section()}
         ${levelsSection()}
         <section class="settings-section" id="settings-known" aria-labelledby="s-known">
           <header><h2 class="title-lg" id="s-known">${tr('已知主机')}</h2><p class="text-muted">${tr('服务器重装或换了密钥，删掉旧记录再连接即可')}</p></header>
@@ -400,6 +404,7 @@ export function createSettingsPage(element, app) {
   }
 
   element.addEventListener('submit', async event => {
+    if (event.target.dataset.form !== 'channel') return;
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
     const id = editing && editing !== 'new' ? editing : undefined;

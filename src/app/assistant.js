@@ -278,6 +278,7 @@ export function createAssistantPage(element, app) {
   // Who gave the work: you here, you in a terminal, or another agent through MCP.
   function sender(t) {
     if (t.origin?.kind === 'agent') return { icon: 'agent', name: t.origin.name };
+    if (t.origin?.kind === 'remote') return { icon: 'user', name: tr('你 · {0}', t.origin.name) };
     return t.origin === 'terminal' ? { icon: 'terminal', name: tr('你 · 终端') } : { icon: 'user', name: tr('你') };
   }
   // The word beside a title, only for what is under way, stuck on an answer, or failed.
@@ -539,7 +540,7 @@ export function createAssistantPage(element, app) {
 
   function streamItem(event) {
     switch (event.type) {
-      case 'user': return html`<div class="msg msg-user">${prose(event.content)}${event.attachments?.length ? html`<p class="text-xs">${ico('attach', 'sm')}${event.attachments.map(a => a.name).join('、')}</p>` : ''}</div>`;
+      case 'user': return html`<div class="msg msg-user">${prose(event.content)}${event.by ? html`<p class="text-xs text-muted">${tr('来自 {0}', event.by)}</p>` : ''}${event.attachments?.length ? html`<p class="text-xs">${ico('attach', 'sm')}${event.attachments.map(a => a.name).join('、')}</p>` : ''}</div>`;
       case 'answer': return html`<div class="msg msg-user">${prose(event.content.replace(/^用户回答：\n/, ''))}</div>`;
       case 'assistant':
         if (event.superseded || (!event.content && !event.streaming)) return '';

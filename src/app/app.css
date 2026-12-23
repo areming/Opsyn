@@ -885,6 +885,11 @@ input, textarea, [contenteditable="true"], .xterm, .msg, .output, pre, code, .de
 /* System prompts: one line per paragraph; fingerprints stand out and can be compared. */
 .prompt-detail { display: grid; gap: var(--sp-2); }
 .prompt-detail p { margin: 0; }
+/* Binding a phone: the code is always dark on light, whatever the theme (scanners need it). */
+.bind { display: flex; align-items: center; gap: var(--sp-5); }
+.bind-text { display: grid; gap: var(--sp-3); }
+.bind-text p { margin: 0; }
+.qr { flex: none; width: calc(var(--sp-8) * 6); height: calc(var(--sp-8) * 6); background: white; fill: black; border-radius: var(--r-sm); }
 /* What the server says while signing in: its words, not Opsyn's. */
 .signin-said { margin: 0; padding: var(--sp-2) var(--sp-3); border-left: 2px solid var(--line-strong); color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
 .fingerprint {

@@ -21,6 +21,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { readJson, writeJson } = require('./json-file.cjs');
 const footprint = require('./agent/footprint.cjs');
+const { lastAssistant } = require('./agent/service-common.cjs');
 const { FileTransfers } = require('./delegate-files.cjs');
 
 const DEFAULT_PORT = 47321;
@@ -1214,14 +1215,5 @@ const levelName = key => (getLanguage() === 'en' ? key : LEVEL_NAME[key]);
 const groupOut = group => (!group || group === '未分组' ? tr('未分组') : group);
 const groupIn = group => (group === '未分组' || group === tr('未分组') ? '' : group);
 const mark = d => `${d.status}|${d.pending?.request_id || ''}|${d.queue_position || ''}|${d.model_trouble?.since || ''}`;
-// What Opsyn said since the requester last spoke: an answer from an earlier exchange is not news.
-function lastAssistant(task) {
-  for (let i = task.events.length - 1; i >= 0; i--) {
-    const e = task.events[i];
-    if (e.type === 'user') return '';
-    if ((e.type === 'assistant' || e.type === 'result') && e.content && !e.superseded) return e.content;
-  }
-  return '';
-}
 function newToken() { return crypto.randomBytes(24).toString('base64url'); }
 module.exports = { Delegation, clientLabel, ACTIVE, DEFAULT_PORT, CLEAN_REQUEST, MAX_WAIT_SECONDS };

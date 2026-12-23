@@ -35,7 +35,7 @@ const { AgentAttachments } = require('../agent-attachments.cjs');
 const questions = require('../agent-questions.cjs');
 const network = require('../agent-network.cjs');
 const { identityKey } = require('../host-os.cjs');
-const { CALLS_PER_REPLY, notCarriedOut, meter, delegated, streakOf, redactReply, runningJobs, callLabel, PAGE_MIN, ROUND_BUDGET, clip } = require('./service-common.cjs');
+const { CALLS_PER_REPLY, notCarriedOut, meter, delegated, mayAsk, streakOf, redactReply, runningJobs, callLabel, PAGE_MIN, ROUND_BUDGET, clip } = require('./service-common.cjs');
 // The kernel's other parts. Their methods are the service's own (see the end of this file).
 const { Channels } = require('./service-channels.cjs');
 const { Approvals } = require('./service-approvals.cjs');
@@ -213,6 +213,8 @@ class AgentService {
     if (origin === 'terminal') task.origin = 'terminal';
     // Delegated by another agent (src/delegate.cjs): it is the requester and answers the risk gates.
     else if (origin?.kind === 'agent' && typeof origin.name === 'string') task.origin = { kind: 'agent', name: origin.name.slice(0, 40) || tr('智能体') };
+    // Begun from a chat platform (src/remote.cjs): the person's own work, with nobody at the computer.
+    else if (origin?.kind === 'remote' && typeof origin.name === 'string') task.origin = { kind: 'remote', name: origin.name.slice(0, 40) };
     if (channelId) task.channelId = channelId;
     if (context) task.pendingContext = context;
     const attachments = this.attachments.bind(attachmentIds, task);
@@ -281,7 +283,8 @@ class AgentService {
     return { added: fresh, pending: this.runs.has(id) };
   }
 
-  followup({ id, message, attachmentIds = [] }) {
+  // by: where the person wrote it, when not in Opsyn (a chat platform); kept with the message.
+  followup({ id, message, attachmentIds = [], by = '' }) {
     const run = this.runs.get(id);
     if (run?.task.id !== id || run.task.status !== 'running') throw new Error(tr('任务没有在运行，请用"继续"发送'));
     if (typeof message !== 'string' || !message.trim() || message.length > 12000) throw new Error(tr('补充内容应为 1–12000 字'));
@@ -298,7 +301,7 @@ class AgentService {
     task.followups.push(entry);
     task.inputRevision = (task.inputRevision || 0) + 1;
     resetStreak(task);
-    this.event(task, 'user', entry.content, { followupId: entry.id, ...(attachments.length ? { attachments } : {}) });
+    this.event(task, 'user', entry.content, { followupId: entry.id, ...(by ? { by } : {}), ...(attachments.length ? { attachments } : {}) });
     return { id: entry.id };
   }
 
@@ -327,7 +330,7 @@ class AgentService {
     run.notices = [...(run.notices || []), tr('{0}：{1}', host, what)].slice(-10);
   }
 
-  resume({ id, message = '', credentials = {}, attachmentIds = [], hostIds, answer, context = '', mode }) {
+  resume({ id, message = '', credentials = {}, attachmentIds = [], hostIds, answer, context = '', mode, by = '' }) {
     this.ensureIdle(id);
     if (mode !== undefined && !['auto', 'plan'].includes(mode)) throw new Error(tr('任务模式无效'));
     const task = this.store.get(id);
@@ -342,7 +345,7 @@ class AgentService {
       pending.status = 'answered';
       pending.answers = answers;
       text = tr('用户回答：\n') + answers.map(a => `${a.question}\n→ ${[a.choice, a.text].filter(Boolean).join(tr('；'))}`).join('\n');
-      this.event(task, 'answer', text, { requestId: pending.id, answers });
+      this.event(task, 'answer', text, { requestId: pending.id, answers, ...(by ? { by } : {}) });
     } else {
       if (pending) { pending.status = 'answered'; pending.answers = [{ text }]; }
       if (!text) text = tr('继续完成原目标。');
@@ -363,13 +366,13 @@ class AgentService {
     task.recovery = null;
     resetStreak(task);
     task.messages.push({ role: 'user', content: text });
-    if (!answer) this.event(task, 'user', text, { attachments });
+    if (!answer) this.event(task, 'user', text, { attachments, ...(by ? { by } : {}) });
     this.launch(task, credentials);
     return task;
   }
 
-  answer({ id, requestId, answers, credentials = {} }) {
-    return this.resume({ id, credentials, answer: { requestId, answers } });
+  answer({ id, requestId, answers, credentials = {}, by = '' }) {
+    return this.resume({ id, credentials, by, answer: { requestId, answers } });
   }
 
   executePlan({ id, revision, credentials = {} }) {
@@ -510,7 +513,7 @@ class AgentService {
       if (!task.hostIds.includes(record.hostId) || identityKey(this.hosts.get(record.hostId)) !== record.identity) throw new Error(tr('主机连接信息已变化，不能使用旧的撤销记录'));
       this.addRoute(record.hostId, routes, auth, credentials);
     }
-    return this.remoteFactory({ routes, credentials: auth, verify: this.verify, ask: delegated(task) ? null : this.ask, signal: new AbortController().signal, recoveryId: task.id });
+    return this.remoteFactory({ routes, credentials: auth, verify: this.verify, ask: mayAsk(task) ? this.ask : null, signal: new AbortController().signal, recoveryId: task.id });
   }
 
   close() {
@@ -674,7 +677,7 @@ class AgentService {
     };
     run.console = new AgentConsole({ task, resources, redact: redact.text, notify: this.notify, save: () => this.store.save(task) });
     run.remote = this.remoteFactory({
-      recoveryId: task.id, routes, credentials: auth, verify: this.verify, ask: delegated(task) ? null : this.ask, signal: controller.signal,
+      recoveryId: task.id, routes, credentials: auth, verify: this.verify, ask: mayAsk(task) ? this.ask : null, signal: controller.signal,
       onOutput: event => {
         run.console.handle(event);
         if (event.type === 'end') this.settleJob(task, event.job);

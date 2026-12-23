@@ -9,7 +9,7 @@ const methods = [
   'upload', 'uploadFolder', 'download', 'cancelTransfer', 'answerConflict', 'showInFolder', 'listLocal', 'openText', 'saveText', 'closeText',
   'knownHosts', 'forgetHostKey',
   'readClipboard', 'writeClipboard', 'editMenu',
-  'delegateInfo', 'delegateEnable', 'delegateRotate', 'delegateInstall', 'delegateCancelTransfer',
+  'remoteInfo', 'remoteToken', 'remoteEnable', 'remoteForget', 'remoteHosts', 'remotePair', 'remoteCancelPair', 'remoteUnbind', 'remoteOpen', 'delegateInfo', 'delegateEnable', 'delegateRotate', 'delegateInstall', 'delegateCancelTransfer',
   'agentState', 'agentTask', 'agentConfigure', 'agentTest', 'agentModels', 'agentStart', 'agentFollowup',
   'agentResume', 'agentAnswer', 'agentExecutePlan', 'agentApprove', 'agentCleanup', 'agentDeclineCleanup', 'agentChooseFormat', 'agentMoveChannel', 'agentPause', 'agentRemove', 'agentRecover', 'agentArchive', 'agentExport', 'agentSetChannel', 'agentAddHosts',
   'agentPickAttachments', 'agentAddAttachments', 'agentDropAttachment',

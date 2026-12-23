@@ -19,6 +19,8 @@ const edits = new EditSessions();   // files open in the editor dialog
 const { readSshConfig } = require('./ssh-config.cjs');
 const configExport = require('./config-export.cjs');
 const { Delegation } = require('./delegate.cjs');
+const { RemoteControl } = require('./remote.cjs');
+const { Telegram, apiBase } = require('./telegram.cjs');
 const { migrate } = require('./migrate.cjs');
 const { identityKey, probeInventory } = require('./host-os.cjs');
 const atomicFile = require('./atomic-file.cjs');
@@ -46,7 +48,7 @@ const indexUrl = pathToFileURL(path.join(root, 'dist/index.html')).href;
 const connections = new Map();   // id -> SSHSession (terminal or sftp)
 const transfers = new Map();     // id -> { controller }
 const conflicts = new Map();     // id -> resolve
-let window, store, agent, prompts, migration, preferences, delegation;
+let window, store, agent, prompts, migration, preferences, delegation, remote;
 
 function send(message) {
   if (window && !window.isDestroyed()) window.webContents.send('opsyn:event', message);
@@ -183,6 +185,14 @@ async function askSignIn(host, { title, text, questions, again }, ssh) {
   finally { ssh.client.off('close', closed); }
 }
 const noAskAgain = () => { throw new Error(tr('重新登录需要输入验证码，没有自动重连')); };
+
+// Everything saved here that must not appear in text that leaves this computer.
+function savedSecrets() {
+  const secrets = [];
+  for (const host of store.data.hosts) if (host.encryptedPassword) try { secrets.push(store.password(host.id)); } catch { /* unreadable here: it was never used either */ }
+  for (const channel of agent.store.config.channels) if (channel.encryptedKey) try { secrets.push(agent.store.key(channel.id)); } catch { /* the same */ }
+  return secrets;
+}
 
 function credentialsFor(route, supplied = {}) {
   return Object.fromEntries(route.map(host => {
@@ -806,6 +816,25 @@ function installHandlers() {
 
   // assistant
   handle('agentState', () => agent.state());
+  // Remote control (Settings). The bot's token goes in here and never comes back out.
+  handle('remoteInfo', () => remote.info());
+  handle('remoteToken', token => remote.setToken(token));
+  handle('remoteEnable', on => remote.setEnabled(on === true));
+  handle('remoteForget', () => remote.forget());
+  handle('remoteHosts', ids => remote.setHosts(ids));
+  handle('remotePair', () => {
+    const info = remote.pair(), qr = require('qrcode-generator')(0, 'M');
+    qr.addData(info.pairing.link);
+    qr.make();
+    const size = qr.getModuleCount();
+    return { ...info, qr: Array.from({ length: size }, (_r, y) => Array.from({ length: size }, (_c, x) => (qr.isDark(y, x) ? '1' : '0')).join('')).join('') };
+  });
+  handle('remoteCancelPair', () => remote.cancelPair());
+  handle('remoteUnbind', () => remote.unbind());
+  handle('remoteOpen', what => {
+    const url = what === 'bind' ? remote.info().pairing?.link : 'https://t.me/BotFather';
+    if (url) return shell.openExternal(url);
+  });
   handle('delegateInfo', () => delegation.info());
   handle('delegateEnable', enabled => delegation.setEnabled(enabled === true));
   handle('delegateRotate', () => delegation.rotate());
@@ -831,11 +860,9 @@ function installHandlers() {
   // A conversation as a Markdown file. What was saved had its secrets hidden as it came in; hidden once
   // more here, with everything saved on this computer, as the file is meant to leave it.
   handle('agentExport', async ({ id, output } = {}) => {
-    const task = agent.store.get(String(id)), secrets = [];
-    for (const host of store.data.hosts) if (host.encryptedPassword) try { secrets.push(store.password(host.id)); } catch { /* unreadable here: it was never used either */ }
-    for (const channel of settingsHere().channels) if (channel.encryptedKey) try { secrets.push(agent.store.key(channel.id)); } catch { /* the same */ }
+    const task = agent.store.get(String(id));
     const names = ids => ids.map(hostId => store.data.hosts.find(h => h.id === hostId)?.name || tr('已删除的主机'));
-    const text = createRedactor(secrets).text(conversationMarkdown(task, { names, output: output === true }));
+    const text = createRedactor(savedSecrets()).text(conversationMarkdown(task, { names, output: output === true }));
     const name = String(task.title || tr('对话')).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').trim().slice(0, 60);
     const result = await dialog.showSaveDialog(window, {
       title: tr('导出对话'), defaultPath: path.join(app.getPath('documents'), `${name} ${new Date().toISOString().slice(0, 10)}.md`),
@@ -1179,7 +1206,7 @@ app.whenReady().then(() => {
     vault: safeStorage,
     hosts: { get: id => store.get(id), list: () => store.list(), route: id => store.route(id), password: id => store.password(id) },
     verify: verifier({ quiet: true }), ask: askSignIn,
-    notify: message => { send(message); delegation?.changed(); activityChanged(); },
+    notify: message => { send(message); delegation?.changed(); remote?.changed(); activityChanged(); },
   });
   own = new OwnActivity(agent, ids => ids.map(id => { try { return store.get(id).name; } catch { return ''; } }).filter(Boolean));
   // Other agents hand work to Opsyn over MCP (src/delegate.cjs); off until the person turns it on.
@@ -1213,6 +1240,15 @@ app.whenReady().then(() => {
     onHostAdded: (host, by) => send({ type: 'delegate-host', hostId: host.id, name: host.name, by }),
   });
   delegation.listen();
+  // Reaching Opsyn from a phone through a chat platform's bot (src/remote.cjs); off until turned on.
+  remote = new RemoteControl({
+    dataPath, agent, vault: safeStorage, name: 'Telegram',
+    platform: options => new Telegram({ ...options, base: apiBase(process.env.OPSYN_TELEGRAM_URL), fetch: (url, init) => net.fetch(url, init) }),   // net.fetch: through the system's proxy
+    hosts: { list: () => store.list() }, blocked: host => delegation.blocked(host),
+    redact: text => createRedactor([...savedSecrets(), remote.token()].filter(Boolean)).text(text), seen,
+    onChange: () => send({ type: 'remote' }), onBound: name => send({ type: 'remote', bound: name }),
+  });
+  remote.start();
   // No menu bar on Windows / Linux (the window draws its own top bar); macOS needs one (app-menu.cjs).
   Menu.setApplicationMenu(process.platform === 'darwin'
     ? Menu.buildFromTemplate(macMenu(app.name))
@@ -1250,6 +1286,7 @@ app.on('before-quit', () => {
   monitor.close();
   agent?.close();
   delegation?.close();
+  remote?.stop();
   for (const ssh of connections.values()) ssh.close();
   forwards.close();
 });

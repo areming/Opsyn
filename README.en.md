@@ -52,6 +52,10 @@ claude mcp add --transport http opsyn <link>
 
 Then just tell your agent "deploy this to the prod box". Setup for Codex, Gemini CLI, Cursor, VS Code, Windsurf and Claude Desktop, plus the tool list: [docs/mcp.md](docs/mcp.md) (Chinese).
 
+## Away from the computer
+
+Connect your own Telegram bot in Settings → Remote control, then give the assistant work and read its progress and reports on your phone. It answers only the account you link and touches only the hosts you select; risky steps still wait for your approval at the computer, which has to stay on. Steps: [docs/remote.md](docs/remote.md) (Chinese).
+
 ## Its own agent harness
 
 The model thinks and decides the next step; Opsyn's own harness holds the rules, whichever model you use.
