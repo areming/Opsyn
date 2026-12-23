@@ -19,7 +19,7 @@ const PAGES = [
   { id: 'assistant', label: tr('助手'), icon: 'assistant' },
 ];
 
-const store = createStore({ hosts: [], preferences: {}, page: 'hosts' });
+const store = createStore({ hosts: [], forwards: {}, preferences: {}, page: 'hosts' });
 const listeners = new Map();   // event type -> Set(handler)
 const app = {
   store,
@@ -351,6 +351,7 @@ async function boot() {
   setCollapsedGroups(initial.preferences.collapsedGroups);
   store.set({ hosts: initial.hosts, preferences: initial.preferences, version: initial.version, update: initial.update, language: initial.language });
   document.documentElement.dataset.platform = initial.platform;   // window buttons sit in our top bar
+  store.set({ forwards: initial.forwards || {} });
   for (const metrics of initial.metrics || []) app.telemetry.accept(metrics);
   api.delegateInfo().then(info => { store.set({ delegateOn: info.enabled }); showDelegateActivity(info.activity); }).catch(() => {});
   applyTheme();
@@ -368,6 +369,7 @@ async function boot() {
 
   api.onEvent(event => {
     if (event.type === 'hosts') store.set({ hosts: event.hosts });
+    if (event.type === 'forwards') store.set({ forwards: event.forwards });
     if (event.type === 'navigate') navigate(event.page, event.params);   // from the tray menu
     if (event.type === 'update') updateArrived(event.update);
     if (event.type === 'delegate') api.delegateInfo().then(info => store.set({ delegateOn: info.enabled })).catch(() => {});

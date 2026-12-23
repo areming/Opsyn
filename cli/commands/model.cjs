@@ -19,6 +19,10 @@ async function add(ctx) {
   return settings.channels.find(c => !before.has(c.id)) || null;
 }
 
+// How hard the model thinks ('' leaves it to the service).
+const EFFORTS = () => [['', t('默认')], ['low', t('低')], ['medium', t('中')], ['high', t('高')], ['xhigh', t('很高')], ['max', t('最高')]];
+const effortLabel = value => EFFORTS().find(([id]) => id === (value || ''))?.[1] || value;
+
 // The result of a test, as a message { code, text }. ask(fn) runs a question on a clear screen (the
 // panel's ask; outside the panel, as it is).
 async function check(ctx, channel, ask = fn => fn()) {
@@ -39,6 +43,7 @@ async function check(ctx, channel, ask = fn => fn()) {
       ctx.agent.moveChannel({ id: channelId, from, to });
       return { code: codes.success, text: t('✔ {0} 已改用 {1}，可以使用', channel.name, to) };
     }
+    if (result.toolCalling && result.effortRefused) return { code: codes.warning, text: t('! {0} 可以使用，但不支持所选的思考强度，将按服务的默认强度运行', channel.name) };
     return result.toolCalling
       ? { code: codes.success, text: t('✔ {0} 可以使用：模型能正常调用工具', channel.name) }
       : { code: codes.warning, text: t('! {0} 能连上，但模型没有调用工具，助手无法用它工作；请换一个支持工具调用的模型', channel.name) };
@@ -78,6 +83,20 @@ function channelView(ctx, panel, id) {
           },
         }]),
         { label: t('测试连接'), hint: t('发一个很小的请求，确认地址、密钥和工具调用都可用'), run: testing },
+        {
+          label: t('思考强度'), value: effortLabel(channel.effort), hint: t('越高思考越充分，也更慢、消耗更多 tokens。默认由服务决定'),
+          view: () => ({
+            title: t('思考强度'),
+            items: () => EFFORTS().map(([value, label]) => ({
+              label, value: value === (channel.effort || '') ? t('正在使用') : '', valueCode: codes.accent,
+              run: () => {
+                ctx.agent.configure({ op: 'save', channel: { id: channel.id, name: channel.name, baseUrl: channel.baseUrl, model: channel.model, effort: value } });
+                panel.back();
+                panel.view.message = { code: codes.success, text: t('✔ 思考强度已改为 {0}', label) };
+              },
+            })),
+          }),
+        },
         {
           label: t('删除通道'), hint: t('删除后需要重新填写地址和密钥'),
           view: () => ({

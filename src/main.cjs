@@ -27,6 +27,7 @@ const { iconFile, trayFrameFile, taskbarIdentity, pinnedDir } = require('./app-i
 const { macMenu } = require('./app-menu.cjs');
 const { isPinName, pinKind, validSaved, pinWindowOptions, inside, dockEdge, stripBounds, dockedWindow, cardBounds, PIN_MIN, PIN_STRIP, PIN_PAD } = require('./pin.cjs');
 const { HostMonitor } = require('./host-monitor.cjs');
+const { PortForwards } = require('./forwards.cjs');
 const { checkForUpdate, releaseUrl } = require('./update-check.cjs');
 const { downloadInstaller, cleanDownloads, canSelfUpdate, needsElevation, runInstaller, startInstallWindow, lowDiskSpace, macBundle, prepareMac, swapMac } = require('./updater.cjs');
 
@@ -223,6 +224,19 @@ async function openConnection(id, hostId, credentials, kind, size = {}) {
   }
 }
 
+// ---- port forwarding (forwards.cjs): turned on by the person in this window, never by an assistant ----
+const forwards = new PortForwards({
+  notify: state => send({ type: 'forwards', forwards: state }),
+  connect: async (hostId, credentials, onSession) => {
+    const route = store.route(hostId), ssh = new SSHSession();
+    ssh.kind = 'forward';
+    ssh.on('fault', () => {});   // the connection ends with it, and the forwards say so
+    onSession(ssh);
+    try { await ssh.connectRoute(route, credentialsFor(route, credentials), verifier()); return ssh; }
+    catch (error) { ssh.close(); throw error; }
+  },
+});
+
 // ---- transfers ----------------------------------------------------------------
 async function runTransfer(id, direction, name, run) {
   const transferId = randomUUID();
@@ -349,6 +363,7 @@ function installHandlers() {
     version: app.getVersion(),
     language: { window: windowLanguage, system: systemLanguage() },
     metrics: monitor.snapshot(),
+    forwards: forwards.state(),
     update,
   }));
   handle('checkUpdate', () => runUpdateCheck());
@@ -395,6 +410,7 @@ function installHandlers() {
   handle('deleteHost', id => {
     if ([...connections.values()].some(ssh => ssh.hostId === id)) throw new Error(tr('请先关闭这台主机的终端和文件连接'));
     store.remove(id);
+    forwards.stopHost(id);
     return store.list();
   });
   handle('pickKey', async () => {
@@ -532,7 +548,7 @@ function installHandlers() {
         const apiKey = secrets.channels.get(channel.id);
         try {
           const before = new Set(settingsHere().channels.map(c => c.id));
-          agent.configure({ op: 'save', channel: { name: channel.name, baseUrl: channel.baseUrl, model: channel.model, ...(channel.maxOutput ? { maxOutput: channel.maxOutput } : {}), ...(channel.tags ? { tags: channel.tags } : {}), ...(apiKey ? { apiKey } : {}) } });
+          agent.configure({ op: 'save', channel: { name: channel.name, baseUrl: channel.baseUrl, model: channel.model, ...(channel.maxOutput ? { maxOutput: channel.maxOutput } : {}), ...(channel.effort ? { effort: channel.effort } : {}), ...(channel.tags ? { tags: channel.tags } : {}), ...(apiKey ? { apiKey } : {}) } });
           mapping.set(channel.id, settingsHere().channels.find(c => !before.has(c.id)).id);
           report.channels++;
           if (apiKey) report.keys++;
@@ -569,6 +585,22 @@ function installHandlers() {
   });
 
   // terminals and files
+  // Saving stops the ones that were removed or changed: they would go on with the old ports.
+  handle('saveForwards', (hostId, list) => {
+    const before = store.get(hostId).forwards || [];
+    const hosts = store.saveForwards(hostId, list), now = store.get(hostId).forwards || [];
+    const same = (a, b) => b && ['remoteHost', 'remotePort', 'localPort'].every(k => a[k] === b[k]);
+    for (const forward of before) if (!same(forward, now.find(f => f.id === forward.id))) forwards.stop(hostId, forward.id);
+    return hosts;
+  });
+  const forwardOf = (hostId, id) => (store.get(hostId).forwards || []).find(f => f.id === id) || (() => { throw new Error(tr('端口转发不存在')); })();
+  handle('startForward', (hostId, id, credentials) => forwards.start(hostId, forwardOf(hostId, id), credentials));
+  handle('stopForward', (hostId, id) => forwards.stop(hostId, id));
+  handle('openForward', (hostId, id) => {
+    const forward = forwardOf(hostId, id), entry = forwards.get(hostId, id);
+    if (entry?.state !== 'on') throw new Error(tr('端口转发没有开启'));
+    return shell.openExternal(`${[443, 8443, 9443].includes(forward.remotePort) ? 'https' : 'http'}://127.0.0.1:${entry.port}/`);
+  });
   handle('connect', (id, hostId, credentials, size) => openConnection(id, hostId, credentials, 'terminal', size));
   handle('connectFiles', (id, hostId, credentials) => openConnection(id, hostId, credentials, 'sftp'));
   handle('disconnect', id => { connections.get(id)?.close(); connections.delete(id); edits.dropConnection(id); });
@@ -1080,6 +1112,7 @@ app.whenReady().then(() => {
       save: input => { const hosts = store.save(input); send({ type: 'hosts', hosts }); return hosts; },
       remove: id => {
         if ([...connections.values()].some(ssh => ssh.hostId === id)) throw new Error(tr('这台主机的终端或文件连接还开着，请用户先在 Opsyn 里关掉'));
+        if (forwards.running(id).length) throw new Error(tr('这台主机的端口转发还开着，请用户先在 Opsyn 里关掉'));
         store.remove(id);
         send({ type: 'hosts', hosts: store.list() });
       },
@@ -1122,5 +1155,6 @@ app.on('before-quit', () => {
   agent?.close();
   delegation?.close();
   for (const ssh of connections.values()) ssh.close();
+  forwards.close();
 });
 app.on('window-all-closed', () => app.quit());

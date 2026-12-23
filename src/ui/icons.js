@@ -74,6 +74,7 @@ const SHAPES = {
   jump:
     '<circle cx="5" cy="18" r="2"/><circle cx="19" cy="6" r="2"/>' +
     '<path d="M7 18h2.5a3.5 3.5 0 0 0 3.5-3.5v-5A3.5 3.5 0 0 1 16.5 6H17"/>',
+  forward: '<path d="M4 8h15M15 4l4 4-4 4"/><path d="M20 16H5M9 12l-4 4 4 4"/>',
   play: '<path d="M7 5v14l11-7z"/>',
   pause: '<path d="M8 5v14M16 5v14"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',

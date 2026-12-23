@@ -3,6 +3,7 @@ const atomicFile=require('./atomic-file.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { normalizeForwards } = require('./forwards.cjs');
 
 function text(value, limit = 200) { return typeof value === 'string' ? value.trim().slice(0, limit) : ''; }
 function normalizeHost(input) {
@@ -59,6 +60,9 @@ class Store {
     const sameEndpoint = previous && ['address', 'port', 'username', 'auth'].every(k => previous[k] === host[k]);
     if(sameEndpoint&&previous.jumpHostId===host.jumpHostId){if(previous.operatingSystem)host.operatingSystem=previous.operatingSystem;if(previous.specifications)host.specifications=previous.specifications;if(previous.cloudIdentity)host.cloudIdentity=previous.cloudIdentity;}
     if(previous)host.color=previous.color;
+    // Port forwards are edited on their own (saveForwards); a form that does not know of them keeps them.
+    const forwards = 'forwards' in input ? normalizeForwards(input.forwards) : previous?.forwards || [];
+    if (forwards.length) host.forwards = forwards;
     if (sameEndpoint && !input.clearPassword && host.auth === 'password') host.encryptedPassword = previous.encryptedPassword;
     if (input.rememberPassword && input.password && host.auth === 'password') {
       if (!this.vault.isEncryptionAvailable()) throw new Error(tr('系统凭据加密不可用，无法保存密码'));
@@ -81,6 +85,12 @@ class Store {
   cacheOperatingSystem(id,os,key){const {OS_NAMES,identityKey}=require('./host-os.cjs');const host=this.get(id);if(!OS_NAMES[os]||identityKey(host)!==key)return false;this.commit({...this.data,hosts:this.data.hosts.map(h=>h.id===id?{...h,operatingSystem:{id:os,observedAt:new Date().toISOString()}}:h)});return true;}
   cacheInventory(id,info,key){const {OS_NAMES,identityKey}=require('./host-os.cjs');if(!OS_NAMES[info?.id]||identityKey(this.get(id))!==key)return false;const observedAt=new Date().toISOString();this.commit({...this.data,hosts:this.data.hosts.map(h=>h.id===id?{...h,operatingSystem:{id:info.id,name:info.name,family:info.family,observedAt},specifications:{architecture:info.architecture,cpuCount:info.cpuCount,memoryTotal:info.memoryTotal,rootTotal:info.rootTotal,observedAt}}:h)});return true;}
   cacheCloud(id,cloud,key){const {identityKey}=require('./host-os.cjs');if(identityKey(this.get(id))!==key)return false;this.commit({...this.data,hosts:this.data.hosts.map(h=>h.id===id?{...h,cloudIdentity:cloud}:h)});return true;}
+  saveForwards(id, list) {
+    this.get(id);
+    const forwards = normalizeForwards(list);
+    this.commit({ ...this.data, hosts: this.data.hosts.map(h => { if (h.id !== id) return h; const { forwards: _old, ...host } = h; return forwards.length ? { ...host, forwards } : host; }) });
+    return this.list();
+  }
   // Move hosts to a group in one write; an empty name means 未分组. Used for rename, ungroup and move.
   setGroup(ids, group) {
     if (!Array.isArray(ids) || !ids.length) throw new Error(tr('没有选择主机'));

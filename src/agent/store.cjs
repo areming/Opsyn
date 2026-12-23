@@ -98,8 +98,8 @@ class TaskStore {
     const fallback = fallbackId !== active?.id && channels.find(c => c.id === fallbackId);
     return {
       securityLevels: securityLevels || DEFAULT_LEVELS,
-      channelId: active?.id || '', baseUrl: active?.baseUrl || '', model: active?.model || '', maxOutput: active?.maxOutput || 0,
-      ...(fallback ? { fallback: { channelId: fallback.id, baseUrl: fallback.baseUrl, model: fallback.model, maxOutput: fallback.maxOutput || 0 } } : {}),
+      channelId: active?.id || '', baseUrl: active?.baseUrl || '', model: active?.model || '', maxOutput: active?.maxOutput || 0, effort: active?.effort || '',
+      ...(fallback ? { fallback: { channelId: fallback.id, baseUrl: fallback.baseUrl, model: fallback.model, maxOutput: fallback.maxOutput || 0, effort: fallback.effort || '' } } : {}),
     };
   }
 
@@ -205,6 +205,8 @@ class TaskStore {
     const name = String(input.name || '').trim().slice(0, 40) || defaultName(url, model);
     const tags = 'tags' in input ? String(input.tags || '').replace(/\s+/g, ' ').trim().slice(0, 60) : undefined;
     const maxOutput = 'maxOutput' in input ? outputLimit(input.maxOutput) : undefined;
+    const effort = 'effort' in input ? String(input.effort || '') : undefined;
+    if (effort && !EFFORTS.includes(effort)) fail(tr('思考强度无效'));
     let channel = input.id ? config.channels.find(c => c.id === input.id) : null;
     if (input.id && !channel) fail(tr('通道不存在'));
     if (!channel) {
@@ -216,6 +218,8 @@ class TaskStore {
     Object.assign(channel, { name, baseUrl, model });
     if (maxOutput) channel.maxOutput = maxOutput;
     else if (maxOutput === 0) delete channel.maxOutput;
+    if (effort) channel.effort = effort;
+    else if (effort === '') delete channel.effort;
     // The person's own words on what the model is good for: a hint for an agent choosing one (delegate.cjs).
     if (tags) channel.tags = tags;
     else if (tags === '') delete channel.tags;
@@ -285,6 +289,9 @@ class TaskStore {
 }
 
 function fail(message) { throw new Error(message); }
+
+// How hard a channel's model thinks; without one the service's own default applies.
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 
 // The most tokens one reply may take; empty (0) leaves it to the service.
 function outputLimit(value) {

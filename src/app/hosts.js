@@ -9,6 +9,7 @@ import { orderHosts, moveHost, groupHosts, moveGroup, renameInOrder, UNGROUPED }
 const ALL = ' all';
 const groupName = name => (name === UNGROUPED ? tr('未分组') : name);
 import { guideFacts, guideSteps, welcome, strip, openHelp } from './guide.js';
+import { openForwards, forwardsOn } from './forwards.js';
 import { exportConfig, importConfig as importConfigFile } from './transfer.js';
 
 const OS_LABEL = host => host.operatingSystem?.name || '';
@@ -55,6 +56,7 @@ export function createHostsPage(element, app) {
         <button class="host-action" type="button" data-action="assistant" aria-label="${tr('把 {0} 交给助手', host.name)}" data-tip="${tr('助手')}">${ico('assistant', 'sm')}</button>
       </div>
       <div class="host-tools">
+        <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="forwards" aria-label="${tr('{0} 的端口转发', host.name)}" data-tip="${tr('端口转发')}">${ico('forward', 'sm')}</button>
         <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="edit" aria-label="${tr('编辑 {0}', host.name)}" data-tip="${tr('编辑')}">${ico('edit', 'sm')}</button>
         <button class="btn btn-icon btn-sm btn-ghost" type="button" data-action="copy" aria-label="${tr('复制 {0} 的地址', host.name)}" data-tip="${tr('复制地址')}">${ico('copy', 'sm')}</button>
         <button class="btn btn-icon btn-sm btn-ghost btn-danger-ghost" type="button" data-action="delete" aria-label="${tr('删除 {0}', host.name)}" data-tip="${tr('删除主机')}">${ico('trash', 'sm')}</button>
@@ -85,6 +87,11 @@ export function createHostsPage(element, app) {
     const names = chain.map(h => h.name);
     return html`<span class="via-chip" data-tip="${[tr('本机'), ...names, host.name].join(' → ')}">${ico('jump', 'sm')}<span class="truncate">${names.join(' › ')}</span></span>`;
   }
+  // Port forwards that are on: how many, and one click to them.
+  function forwarding(host) {
+    const count = forwardsOn(store.get(), host.id);
+    return count ? html`<button class="via-chip forward-chip" type="button" data-action="forwards" aria-label="${tr('{0} 个端口转发已开启', count)}" data-tip="${tr('{0} 个端口转发已开启', count)}">${ico('forward', 'sm')}<span class="num">${count}</span></button>` : '';
+  }
   // A small tile with the system's initial; lit when the host is online.
   function glyph(host) {
     const os = OS_LABEL(host);
@@ -111,7 +118,7 @@ export function createHostsPage(element, app) {
           <span class="host-pulse" aria-hidden="true"></span>
           <div class="host-card-main">
             <h3 class="host-card-title"><a class="card-link truncate" href="#terminal" data-action="connect" data-tip="${tr('单击连接，双击打开终端')}" draggable="false">${host.name}</a>${levelTag(host)}</h3>
-            <p class="host-card-target"><span class="mono truncate" translate="no">${target}</span>${via(host)}</p>
+            <p class="host-card-target"><span class="mono truncate" translate="no">${target}</span>${via(host)}${forwarding(host)}</p>
           </div>
           ${OS_LABEL(host) ? html`<span class="host-os truncate" data-tip="${OS_LABEL(host)}">${OS_LABEL(host).replace(/ LTS$/, '')}</span>` : ''}
         </header>
@@ -131,7 +138,7 @@ export function createHostsPage(element, app) {
         ${glyph(host)}
         <div class="host-line-main">
           <span class="host-line-head"><a class="host-line-name card-link truncate" href="#terminal" data-action="connect" draggable="false" data-tip="${tr('单击连接，双击打开终端')}">${host.name}</a>${levelTag(host)}</span>
-          <span class="host-line-target"><span class="mono truncate" translate="no">${targetOf(host)}</span>${via(host)}</span>
+          <span class="host-line-target"><span class="mono truncate" translate="no">${targetOf(host)}</span>${via(host)}${forwarding(host)}</span>
         </div>
         ${online
           ? html`<div class="host-line-live"><div class="host-line-signal" data-telemetry="${host.id}" data-variant="line">${view('line', app.telemetry.get(host.id), app.telemetry.history(host.id))}</div>${disconnect(host)}</div>`
@@ -422,7 +429,7 @@ export function createHostsPage(element, app) {
   }
 
   async function remove(host) {
-    const ok = await confirm({ title: tr('删除主机 {0}？', host.name), text: tr('主机配置和保存的密码会从本机删除，服务器上的内容不受影响。'), action: tr('删除主机') });
+    const ok = await confirm({ title: tr('删除主机 {0}？', host.name), text: forwardsOn(store.get(), host.id) ? tr('主机配置和保存的密码会从本机删除，正在使用的端口转发会断开，服务器上的内容不受影响。') : tr('主机配置和保存的密码会从本机删除，服务器上的内容不受影响。'), action: tr('删除主机') });
     if (!ok) return;
     try {
       const hosts = await api.deleteHost(host.id);
@@ -503,6 +510,7 @@ export function createHostsPage(element, app) {
     if (action === 'files') return app.navigate('files', { hostId });
     if (action === 'assistant') return app.navigate('assistant', { hostIds: [hostId] });
     if (action === 'disconnect') return app.closeTerminals(hostId);
+    if (action === 'forwards') return openForwards(app, hostId);
     if (action === 'edit') return edit(host);
     if (action === 'copy') return copyAddress(host);
     if (action === 'delete') return remove(host);
@@ -622,6 +630,7 @@ export function createHostsPage(element, app) {
       { label: tr('浏览文件'), icon: 'folder', run: () => app.navigate('files', { hostId }) },
       { label: tr('交给助手'), icon: 'assistant', run: () => app.navigate('assistant', { hostIds: [hostId] }) },
       'separator',
+      { label: tr('端口转发…'), icon: 'forward', run: () => openForwards(app, hostId) },
       { label: tr('编辑…'), icon: 'edit', run: () => edit(host) },
       { label: tr('移到分组…'), icon: 'folder', run: () => moveTo(host) },
       { label: tr('复制地址'), icon: 'copy', run: () => copyAddress(host) },

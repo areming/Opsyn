@@ -261,7 +261,7 @@ class AgentService {
     const deadline = timeout ? AbortSignal.timeout(timeout) : null;
     const channel = this.store.config.channels.find(c => c.id === (id || this.store.config.activeId));
     if (!channel) throw new Error(tr('请先保存模型设置'));
-    const target = { baseUrl: channel.baseUrl, model: channel.model, apiKey: this.store.key(channel.id), maxOutput: channel.maxOutput || 0 };
+    const target = { baseUrl: channel.baseUrl, model: channel.model, apiKey: this.store.key(channel.id), maxOutput: channel.maxOutput || 0, effort: channel.effort || '' };
     // First the plainest request (address, key, model), then the assistant's own kind (streamed, with a
     // tool): a failure says which of the two, not only that something failed.
     try {
@@ -276,19 +276,22 @@ class AgentService {
       return { ok: false, toolCalling: false, format: { channelId: channel.id, protocol, from: channel.baseUrl, to, message: error.message } };
     }
     let toolCalling;
+    const heard = {};
     try {
-      toolCalling = await this.callsTool(target, deadline || AbortSignal.timeout(60000));
+      toolCalling = await this.callsTool(target, deadline || AbortSignal.timeout(60000), heard);
     } catch (error) {
       if (deadline?.aborted) throw error;
       throw new Error(tr('地址、密钥和模型都正常，但接口不接受助手使用的请求（流式输出、工具调用）：{0}', error.message));
     }
-    return { ok: true, toolCalling };
+    return { ok: true, toolCalling, ...heard };
   }
 
   // Whether the model calls a tool when asked to: the assistant's own kind of request (streamed, with a tool).
-  async callsTool(target, signal) {
+  // heard: takes effortRefused when the model does not accept the channel's thinking effort.
+  async callsTool(target, signal, heard = {}) {
     const tool = define('connection_check', tr('测试工具调用'), {});
     const result = await this.complete({ ...target, messages: [{ role: 'user', content: 'Call connection_check once with no arguments.' }], tools: [tool], signal });
+    if (result.effortRefused) heard.effortRefused = result.effortRefused;
     return !!result.message.tool_calls?.some(call => call.function.name === 'connection_check');
   }
 
@@ -766,6 +769,13 @@ class AgentService {
     const key = createHash('sha256').update(approvalKey(name, args, scripts)).digest('hex');
     const approved = (task.approvals || []).indexOf(key);
     if (approved >= 0) { task.approvals.splice(approved, 1); return null; }   // allowed once
+    // Looks run side by side: another of this group is already waiting for the user, who answers one step at a time.
+    if (task.status !== 'running') return { notExecuted: true, status: 'refused', error: tr('任务已暂停等待用户，本工具未执行') };
+    // Waiting for the user ends this run, and with it whatever still runs over its connections: a change
+    // under way would be cut off halfway. It ends first.
+    if (runningJobs(run).some(job => !run.lookingJobs.has(job.id))) {
+      throw Object.assign(new Error(tr('这一步需要用户确认，而还有命令在运行，等待确认会中断它。先 wait 等它结束或 cancel，再调用这一步')), { refused: true });
+    }
     const request = {
       id: randomUUID(), kind: 'approval', status: 'pending', key, reason, tool: name, hostId: args.hostId, at: Date.now(),
       ...(args.purpose ? { purpose: run.redact.text(args.purpose) } : {}),
@@ -1151,7 +1161,8 @@ class AgentService {
         // auto: a plain reply is a conversation turn (it claims nothing). Not allowed while an
         // approved plan is being carried out (that ends through finish and its checks), after a
         // change with no successful result since (invariant 6's condition), or with an outcome unknown.
-        if (task.mode === 'auto' && this.mayPauseForReply(run)) { task.status = 'awaiting_reply'; break; }
+        const busy = task.mode === 'auto' && runningJobs(run).length > 0;   // a reply ends the run, and would cut these off
+        if (task.mode === 'auto' && !busy && this.mayPauseForReply(run)) { task.status = 'awaiting_reply'; break; }
         if (++nudges > 2) {
           task.status = 'needs_input';
           task.stopped = 'stuck';
@@ -1159,7 +1170,7 @@ class AgentService {
           this.event(task, 'notice', task.notice);
           break;
         }
-        task.messages.push({ role: 'user', content: '继续完成任务。已经完成或确实无法继续时，调用 finish。' });
+        task.messages.push({ role: 'user', content: busy ? '还有命令在运行，现在结束回复会中断它。用 wait 等它结束（或 cancel），再说明结果。' : '继续完成任务。已经完成或确实无法继续时，调用 finish。' });
         continue;
       }
       nudges = 0;
@@ -1248,7 +1259,7 @@ class AgentService {
       try {
         const result = await this.complete({
           baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, messages, tools,
-          maxOutput: settings.maxOutput || run.raisedOutput || 0,
+          maxOutput: settings.maxOutput || run.raisedOutput || 0, effort: settings.effort || '',
           signal: AbortSignal.any([controller.signal, attempt.abort.signal]),
           // Live thinking preview: a redacted rolling window, last line only, at most ~4 updates a second.
           onReasoning: text => {
@@ -1276,6 +1287,10 @@ class AgentService {
         }
         if (event) { event.streaming = false; this.store.save(task); }
         delete task.outage;
+        if (result.effortRefused) {
+          const note = tr('{0} 不支持所选的思考强度，按服务的默认强度运行。', settings.model);
+          if (!task.events.some(e => e.type === 'notice' && e.content === note)) this.event(task, 'notice', note);   // once per conversation
+        }
         if (outage) this.editEvent(task, outage.event, tr('模型接口一度不可用，重试 {0} 次后恢复。', outage.tries));
         meter(task, { result, model: settings.model, ms: Date.now() - started });
         return { ...result, event };
@@ -1421,7 +1436,7 @@ class AgentService {
     const started = Date.now();
     try {
       const result = await this.complete({
-        baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, tools, maxOutput: settings.maxOutput || run.raisedOutput || 0,
+        baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, tools, maxOutput: settings.maxOutput || run.raisedOutput || 0, effort: settings.effort || '',
         messages: this.context(run, memory.SUMMARY_REQUEST), signal: controller.signal,
       }).catch(error => {   // a summary cut off near its end is still better than none
         if (!error.truncated?.content) throw error;
@@ -1635,7 +1650,7 @@ class AgentService {
       throw new Error(tr('这个文件只读了一部分，整份重写会丢掉没读到的内容。用 edit_file 改需要改的片段，或先把其余部分读完'));
     }
     if (name === 'finish' || name === 'ask' || name === 'plan') {
-      if ([...run.remote.jobs.values()].some(job => RUNNING_STATES.has(job.status))) throw new Error(tr('还有命令在运行，先 wait 等它结束或 cancel'));
+      if (runningJobs(run).length) throw new Error(tr('还有命令在运行，先 wait 等它结束或 cancel'));
     }
     if (name === 'finish' && args.outcome === 'completed') {   // P49 R4: the progress list says what is still open
       const open = (task.progress?.items || []).filter(item => item.status === 'todo' || item.status === 'doing');
@@ -1870,7 +1885,7 @@ class AgentService {
       for (let round = 0; round < VERIFY_ROUNDS; round++) {
         controller.signal.throwIfAborted();
         if (round === VERIFY_ROUNDS - 1) messages.push({ role: 'user', content: '这是最后一次调用：现在就用 verdict 给出结论。' });
-        const response = await this.complete({ baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, messages, tools: VERIFY_TOOLS, maxOutput: settings.maxOutput || 0, signal: controller.signal });
+        const response = await this.complete({ baseUrl: settings.baseUrl, model: settings.model, apiKey: run.key, messages, tools: VERIFY_TOOLS, maxOutput: settings.maxOutput || 0, effort: settings.effort || '', signal: controller.signal });
         task.tokens += response.tokens || 0;
         const message = redactReply(run.redact, response.message);
         messages.push(message);
@@ -2175,6 +2190,9 @@ function footprintText(record) {
     footprint.othersBrief(record.others),
   ].filter(Boolean).join('\n');
 }
+
+// Commands still running on the hosts of this run; they end with its connections.
+function runningJobs(run) { return [...(run.remote.jobs?.values() || [])].filter(job => RUNNING_STATES.has(job.status)); }
 
 // Another agent is the requester (delegation over MCP).
 function delegated(task) { return task.origin?.kind === 'agent'; }

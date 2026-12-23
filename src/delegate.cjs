@@ -324,7 +324,7 @@ class Delegation {
   listModels() {
     const { channels, activeId } = this.channels();
     return channels.map(c => ({
-      model: c.model, name: c.name, ...(c.tags ? { tags: c.tags } : {}), ...(c.id === activeId ? { default: true } : {}),
+      model: c.model, name: c.name, ...(c.effort ? { effort: c.effort } : {}), ...(c.tags ? { tags: c.tags } : {}), ...(c.id === activeId ? { default: true } : {}),
       ...(c.keyBroken ? { problem: tr('API 密钥无法读取，请用户在 Opsyn 的设置 → 模型里重新填写') } : {}),
     }));
   }
@@ -348,12 +348,12 @@ class Delegation {
     const chosen = channels.filter(c => !ids || ids.has(c.id));
     if (!chosen.length) throw new Error(tr('还没有配置模型，请用户在 Opsyn 的设置 → 模型里添加'));
     const results = await Promise.all(chosen.map(async c => {
-      const head = { model: c.model, name: c.name, ...(c.tags ? { tags: c.tags } : {}), ...(c.id === activeId ? { default: true } : {}) };
+      const head = { model: c.model, name: c.name, ...(c.effort ? { effort: c.effort } : {}), ...(c.tags ? { tags: c.tags } : {}), ...(c.id === activeId ? { default: true } : {}) };
       const started = Date.now();
       try {
-        const { toolCalling, format } = await this.agent.test({ id: c.id, timeout: CHECK_SECONDS * 1000 });
+        const { toolCalling, format, effortRefused } = await this.agent.test({ id: c.id, timeout: CHECK_SECONDS * 1000 });
         if (format) return { ...head, ok: false, error: tr('{0}；同一服务的 OpenAI 兼容地址 {1} 可用，可以请用户在 Opsyn 的设置 → 模型里测试这个通道并改用', clip(format.message, 200), format.to) };
-        return toolCalling ? { ...head, ok: true, ms: Date.now() - started } : { ...head, ok: false, error: tr('能连上，但没有按要求调用工具，Opsyn 用不了') };
+        return toolCalling ? { ...head, ok: true, ms: Date.now() - started, ...(effortRefused ? { note: tr('不支持所选的思考强度，按服务的默认强度运行') } : {}) } : { ...head, ok: false, error: tr('能连上，但没有按要求调用工具，Opsyn 用不了') };
       } catch (error) {
         const late = error?.name === 'TimeoutError' || error?.name === 'AbortError' || Date.now() - started >= CHECK_SECONDS * 1000;
         return { ...head, ok: false, error: late ? tr('{0} 秒内没有回应', CHECK_SECONDS) : clip(error.message, 300) };

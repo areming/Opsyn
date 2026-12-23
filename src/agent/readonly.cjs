@@ -64,6 +64,7 @@ const cluster = (args, letter) => args.some(a => /^-[a-zA-Z]+$/.test(a) && a.inc
 // Options with which an otherwise harmless program writes, runs something or changes state.
 const WRITING = {
   date: args => args.some((a, i) => !/^[-+]/.test(a) && !/^(?:-[a-zA-Z]*[dfr]|--date|--file|--reference)$/.test(args[i - 1] || '')),
+  base64: args => args.some(a => /^-[a-zA-Z]*o|^--output/.test(a)),   // macOS and FreeBSD write a file with it
   xxd: args => cluster(args, 'r') || afterOptions(args, 'cglsonRm').length > 1,
   tree: args => args.some(a => /^-[a-zA-Z]*[oR]|^--output/.test(a)),
   ss: args => args.some(a => /^-[a-zA-Z]*K|^--kill/.test(a)),

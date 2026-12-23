@@ -503,6 +503,22 @@
   color: var(--text); font-size: var(--fs-xs); line-height: 1;
 }
 .via-chip .icon { width: 12px; height: 12px; color: var(--accent-text); }
+.forward-chip { position: relative; z-index: var(--z-raised); max-width: none; cursor: pointer; }
+.forward-chip:hover { border-color: var(--accent); }
+.forward-chip:focus-visible { outline: var(--stroke-bold) solid var(--accent); outline-offset: 1px; }
+
+/* Port forwarding dialog. */
+.forwards { display: grid; gap: var(--sp-4); }
+.forward-row { align-items: flex-start; }
+.forward-row > .switch { margin-top: 2px; }
+.forward-row .row-meta { white-space: normal; overflow-wrap: anywhere; }
+.forward-tools { display: flex; flex: none; gap: 2px; }
+.forward-problem { display: flex; align-items: flex-start; gap: var(--sp-1); margin-top: var(--sp-1); color: var(--danger); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.forward-problem[data-tone="warning"] { color: var(--warning); }
+.forward-problem .icon { flex: none; }
+.forward-form { display: grid; gap: var(--sp-4); padding: var(--sp-4); border: var(--border) solid var(--line); border-radius: var(--r-md); background: var(--surface-inset); }
+.forward-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.forward-actions { justify-content: flex-end; }
 
 /* ---- list view: airy lines on one panel, sectioned by group --------------------------- */
 .host-list { display: grid; gap: var(--sp-5); margin-top: var(--sp-4); }

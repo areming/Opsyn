@@ -87,7 +87,7 @@ const writerEnds = command => [
 ].sort((a, b) => a - b);
 const written = (stop, tail) => ({ test: command => reaches(command, writerEnds(command), stop, tail) });
 
-const LOGIN_FILES = /sshd_config|authorized_keys|\/etc\/sudoers|\/etc\/shadow|\/etc\/passwd|\/etc\/fstab/g;
+const LOGIN_FILES = /sshd_config|authorized_keys|\/etc\/pam\.d\/|\/etc\/sudoers|\/etc\/shadow|\/etc\/passwd|\/etc\/fstab/g;
 const LOGIN_FILE = new RegExp(LOGIN_FILES.source);
 const ACCOUNT = '(?:useradd|userdel|usermod|groupdel|passwd|chpasswd|visudo)\\b';
 const ACCOUNT_FIRST = new RegExp('(?:^|[;&|(]\\s*)' + ACCOUNT), AFTER_SUDO = optioned(/\bsudo\s+/g, new RegExp(ACCOUNT, 'y'));
@@ -111,8 +111,11 @@ const COMMAND_RULES = [
   [/\b(?:kill|pkill|killall)\b/, N_('结束进程')],
   [worded(/\bdocker(?:-compose)?\s/, /\s(?:rm|rmi|kill|stop|restart|down|prune)\b/g), N_('停止或删除容器、镜像、卷')],
   [worded(/\b(?:kubectl|helm)\s/, /\s(?:delete|uninstall|drain|scale)\b/g), N_('删除或缩容集群资源')],
-  [/\b(?:drop\s+(?:database|schema|table|user)|truncate\s+(?:table\s+)?\w|delete\s+from\s+\w)/i, N_('删除数据库数据')],
+  [/\b(?:drop\s+(?:database|schema|table|user|role|view|index|column|collection|keyspace|tablespace)|truncate\s+(?:table\s+)?\w|delete\s+from\s+\w)/i, N_('删除数据库数据')],
+  [gap(/\balter\s+table\b/gi, /;/g, /\bdrop\b/gi), N_('删除数据库数据')],
+  [/\bdropDatabase\s*\(|(?<=\bdb\.[\w.]{1,80})\.(?:drop|deleteMany|remove)\s*\(/, N_('删除数据库数据')],
   [/\b(?:flushall|flushdb)\b/i, N_('清空缓存数据')],
+  [/>\s*\/proc\/sysrq-trigger/, N_('重启或关闭机器')],
   [{ test: changesFirewall }, N_('改动防火墙')],
   [{ test: command => ACCOUNT_FIRST.test(command) || AFTER_SUDO.test(command) }, N_('改动系统账户或权限')],
   // Writing (not reading) login, permission or mount configuration.
@@ -128,12 +131,74 @@ const COMMAND_RULES = [
 // another place (rm data -rf, docker compose -f x.yml down, git -C dir reset --hard), quoted or split
 // words, and commands inside others (bash -c, xargs, find -exec, docker exec). Only ever adds to them.
 const DELETES = N_('删除文件或目录');
+// The same kinds of action done with other tools: a service is as stopped by pm2 as by systemctl.
+const SERVICE = N_('停止、重启或禁用服务'), CONTAINER = N_('停止或删除容器、镜像、卷'), MACHINE = N_('停止或删除虚拟机');
+const DISK = N_('改动磁盘或文件系统'), DATABASE = N_('删除数据库数据'), CLUSTER = N_('删除或缩容集群资源');
+const NETWORK = N_('改动网络，可能断开连接'), ACCOUNTS = N_('改动系统账户或权限'), POWER = N_('重启或关闭机器');
+const has = (args, pattern) => args.some(a => pattern.test(a));
 const flag = (args, letters) => args.slice(0, args.includes('--') ? args.indexOf('--') : undefined).some(a => new RegExp('^-[a-zA-Z]*[' + letters + ']').test(a));
 // The subcommand, past options and their values: risky if it comes before a harmless one.
 const verb = (args, risky, harmless) => { const found = args.find(a => risky.test(a) || harmless.test(a)); return !!found && risky.test(found); };
 function commandRisk({ name, args, words, bulk }) {
   if (/^\/etc\/(?:rc\.d\/)?init\.d\//.test(words[0] || '')) return /^(?:stop|restart|force-stop)$/.test(args[0] || '') ? N_('停止或重启服务') : null;
   switch (name) {
+    // Services.
+    case 'supervisorctl': return has(args, /^(?:stop|restart|shutdown|reload|remove)$/) ? SERVICE : null;
+    case 'pm2': return verb(args, /^(?:stop|restart|delete|del|kill)$/, /^(?:start|list|ls|status|logs|describe|show|jlist|monit|save|reload|startup|install)$/) ? SERVICE : null;
+    case 'initctl': case 'monit': case 'bt': case 'caddy': case 'fail2ban-client': return has(args, /^(?:stop|restart|unmonitor)$/) ? SERVICE : null;
+    case 'apachectl': case 'apache2ctl': case 'httpd': case 'apache2': return has(args, /^(?:stop|restart|graceful-stop)$/) ? SERVICE : null;
+    case 'pg_ctl': case 'pg_ctlcluster': return has(args, /^(?:stop|restart)$/) ? SERVICE : null;
+    case 'fuser': return flag(args, 'k') || args.includes('--kill') ? N_('结束进程') : null;
+    case 'skill': return N_('结束进程');
+    case 'telinit': return POWER;
+    // Containers, virtual machines, clusters, cloud resources.
+    case 'crictl': case 'ctr': return has(args, /^(?:rm|rmi|rmp|stop|stopp|delete|kill)$/) ? CONTAINER : null;
+    case 'lxc': case 'incus': return verb(args, /^(?:delete|stop|restart|rm)$/, /^(?:list|ls|info|exec|launch|init|start|config|image|file)$/) ? MACHINE : null;
+    case 'virsh': return has(args, /^(?:destroy|undefine|shutdown|reboot|reset|vol-delete|pool-destroy|pool-delete|snapshot-delete|snapshot-revert)$/) ? MACHINE : null;
+    case 'qm': case 'pct': return has(args.slice(0, 1), /^(?:destroy|stop|shutdown|reboot|reset|rollback)$/) ? MACHINE : null;
+    case 'terraform': case 'tofu': case 'pulumi': return has(args, /^-?(?:destroy|down)$/) ? CLUSTER : null;
+    case 'aws': return has(args, /^(?:rm|rb|delete-[\w-]+|terminate-[\w-]+|stop-[\w-]+|--delete)$/) ? DELETES : null;
+    case 'rclone': return has(args, /^(?:purge|delete|deletefile|sync|rmdirs?|move|moveto|cleanup)$/) ? DELETES : null;
+    case 'mc': case 'gsutil': case 's3cmd': return has(args, /^(?:rm|rb|del)$/) ? DELETES : null;
+    // Disks and file systems.
+    case 'zfs': case 'zpool': return has(args.slice(0, 1), /^(?:destroy|rollback|offline|detach|remove|labelclear|export)$/) ? DISK : null;
+    case 'btrfs': return has(args, /^del(?:ete)?$/) ? DISK : null;
+    case 'mdadm': return has(args, /^(?:--(?:zero-superblock|stop|remove|fail|create)|-[SrfC])$/) ? DISK : null;
+    case 'cryptsetup': return has(args, /^(?:luksFormat|luksErase|erase|reencrypt|luksKillSlot|luksRemoveKey)$/) ? DISK : null;
+    case 'mke2fs': case 'pvcreate': case 'lvreduce': case 'vgreduce': case 'blkdiscard': return DISK;
+    case 'sgdisk': case 'gdisk': case 'cfdisk': return has(args, /^(?:-p|-l|-i\S*|--print|--list.*|--info.*)$/) ? null : DISK;
+    case 'mkswap': return has(args, /^\/dev\//) ? DISK : null;
+    case 'resize2fs': return args.filter(a => !a.startsWith('-')).length > 1 || args.includes('-M') ? DISK : null;
+    case 'lvresize': return has(args, /^(?:-L|-l|--size=|--extents=)?-\d/) ? DISK : null;
+    case 'umount': return N_('改动磁盘挂载');
+    case 'truncate': return args.some((a, i) => /^(?:-s|--size=)[-<]?0+\w*$/.test(a) || /^(?:-s|--size)$/.test(a) && /^(?:0+\w*$|[-<])/.test(args[i + 1] || '')) ? DELETES : null;
+    // Data.
+    case 'dropdb': case 'dropuser': case 'pg_dropcluster': return DATABASE;
+    case 'mysqladmin': case 'mariadb-admin': return has(args, /^drop$/) ? DATABASE : null;
+    case 'redis-cli': case 'valkey-cli': return has(args, /^(?:del|unlink)$/i) ? N_('清空缓存数据') : null;
+    // The network the connection itself may go through.
+    case 'ip': {
+      const w = args.filter(a => !a.startsWith('-'));
+      if (/^l(?:i(?:nk?)?)?$/.test(w[0] || '')) return w.includes('down') || /^del/.test(w[1] || '') ? NETWORK : null;
+      return /^(?:a|r|ru|ro)/.test(w[0] || '') && /^(?:d(?:el(?:ete)?)?|f(?:l(?:ush)?)?)$/.test(w[1] || '') ? NETWORK : null;
+    }
+    case 'ifdown': return NETWORK;
+    case 'ifconfig': return args.includes('down') ? NETWORK : null;
+    case 'route': return has(args, /^del(?:ete)?$/) ? NETWORK : null;
+    case 'nmcli': return has(args, /^(?:down|delete|del|off|disconnect)$/) ? NETWORK : null;
+    case 'netplan': return args[0] === 'apply' ? NETWORK : null;
+    case 'tc': return args.includes('qdisc') && has(args, /^(?:add|replace|change|del|delete)$/) ? NETWORK : null;
+    case 'wg-quick': case 'tailscale': return has(args.slice(0, 1), /^(?:down|logout)$/) ? NETWORK : null;
+    case 'ipset': return has(args, /^(?:-X|-F|-D|destroy|flush|del|swap)$/) ? N_('改动防火墙') : null;
+    // Who can get in, and whether the machine starts.
+    case 'gpasswd': case 'groupadd': case 'groupmod': case 'chsh': case 'newusers': case 'setenforce': return ACCOUNTS;
+    case 'chage': return flag(args, 'l') || args.includes('--list') ? null : ACCOUNTS;
+    case 'setfacl': return flag(args, 'R') || args.includes('--recursive') ? N_('批量改动权限或属主') : null;
+    case 'chattr': return has(args, /^-[a-zA-Z]*i/) || flag(args, 'R') ? ACCOUNTS : null;
+    case 'ssh-copy-id': return N_('改动登录、权限或挂载配置');
+    case 'mv': return has(args, /(?:^|\/)\.ssh\/?$/) ? N_('改动登录、权限或挂载配置') : null;
+    case 'perl': case 'ruby': return flag(args, 'i') && args.some(a => LOGIN_FILE.test(a)) ? N_('改动登录、权限或挂载配置') : null;
+    case 'update-grub': case 'grub-install': case 'grub2-install': case 'efibootmgr': return N_('改动启动配置');
     case 'rm': return bulk || flag(args, 'rRf') || args.some(a => /^--(?:r|f)/.test(a)) ? DELETES : null;
     case 'unlink': case 'rmdir': return bulk ? DELETES : null;
     case 'sed': return (flag(args, 'i') || args.some(a => /^--in-place/.test(a))) && args.some(a => LOGIN_FILE.test(a)) ? N_('改动登录、权限或挂载配置') : null;
@@ -141,12 +206,16 @@ function commandRisk({ name, args, words, bulk }) {
     case 'rsync': return args.some(a => /^--(?:del|delete(?:-[\w-]+)?|remove-source-files)$/.test(a)) ? DELETES : null;
     case 'git': {
       if (args.includes('reset') && args.includes('--hard') || args.includes('clean') && (flag(args, 'f') || args.includes('--force'))
+        || args.includes('checkout') && (flag(args, 'f') || args.includes('--force') || has(args, /^(?:--|\.)$/))
+        || args.includes('restore') && !(args.includes('--staged') && !args.includes('--worktree')) || args.includes('switch') && (flag(args, 'f') || has(args, /^--(?:force|discard-changes)$/))
+        || args.includes('stash') && has(args, /^(?:drop|clear)$/) || args.includes('branch') && (flag(args, 'D') || args.includes('--force'))
         || args.includes('push') && (flag(args.slice(args.indexOf('push')), 'f') || args.some(a => /^--force|^\+./.test(a)))) return N_('丢弃或强制覆盖代码');
       return null;
     }
     case 'docker': case 'podman': case 'nerdctl': case 'docker-compose':
-      return verb(args, /^(?:rm|rmi|kill|stop|restart|down|prune)$/, /^(?:exec|run|logs|ps|inspect|images|build|pull|push|create|start|up|cp|top|stats|events|tag|history|port|diff|login|search|info|version|config|ls|list)$/) ? N_('停止或删除容器、镜像、卷') : null;
+      return verb(args, /^(?:rm|rmi|kill|stop|restart|down|prune|leave)$/, /^(?:exec|run|logs|ps|inspect|images|build|pull|push|create|start|up|cp|top|stats|events|tag|history|port|diff|login|search|info|version|config|ls|list)$/) ? N_('停止或删除容器、镜像、卷') : null;
     case 'kubectl': case 'oc': case 'helm':
+      if (args.includes('rollout') && has(args, /^(?:restart|undo)$/) || args.includes('replace') && args.includes('--force')) return CLUSTER;
       return verb(args, /^(?:delete|uninstall|drain|scale)$/, /^(?:exec|get|describe|logs|apply|top|version|explain|list|status|install|upgrade|template|repo|show|search|create|run|cp)$/) ? N_('删除或缩容集群资源') : null;
     case 'systemctl': {
       const harmless = /^(?:status|show|cat|is-[\w-]+|list-[\w-]+|start|enable|unmask|reload|daemon-reload|edit|get-default|reset-failed)$/;
@@ -162,16 +231,18 @@ function commandRisk({ name, args, words, bulk }) {
     case 'dpkg': return flag(args, 'rP') || args.some(a => /^--(?:remove|purge)$/.test(a)) ? N_('卸载软件') : null;
     case 'rpm': return args.some(a => /^-e|^--erase$/.test(a)) ? N_('卸载软件') : null;
     case 'chmod': case 'chown': case 'chgrp': return flag(args, 'R') || args.includes('--recursive') ? N_('批量改动权限或属主') : null;
-    default: return null;
+    // The program is in a variable ($x -rf dir, $CTL stop nginx): held for what the words after it would do.
+    default: return /^\$/.test(name) ? commandRisk({ name: 'rm', args, words, bulk: false }) || commandRisk({ name: 'systemctl', args, words }) : null;
   }
 }
 
 const SENSITIVE_FILES = [
   [/(?:^|\/)(?:sshd_config|authorized_keys)$|^\/etc\/ssh\//, N_('改动 SSH 登录配置')],
-  [/^\/etc\/(?:sudoers(?:\.d\/.*)?|shadow|passwd|group|gshadow)$/, N_('改动系统账户或权限')],
+  [/^\/etc\/(?:sudoers(?:\.d\/.*)?|shadow|passwd|group|gshadow|(?:pam\.d|security)\/.*)$/, N_('改动系统账户或权限')],
   [/^\/etc\/(?:fstab|crypttab)$/, N_('改动磁盘挂载')],
   [/^\/etc\/(?:iptables|nftables|ufw|firewalld)\b|^\/etc\/nftables\.conf$/, N_('改动防火墙')],
-  [/^\/boot\//, N_('改动启动配置')],
+  [/^\/etc\/(?:netplan|network|NetworkManager|sysconfig\/network-scripts)\//, N_('改动网络，可能断开连接')],
+  [/^\/boot\/|^\/etc\/default\/grub$/, N_('改动启动配置')],
 ];
 
 // ---- security levels ------------------------------------------------------------------
@@ -307,7 +378,8 @@ function scriptTargets(command) {
 
 // Programs in other languages: the shell commands they hold, and calls that delete or stop things.
 const CODE_RULES = [
-  [/\bshutil\.rmtree\b|\bos\.(?:remove|unlink|rmdir|removedirs)\s*\(|\.unlink\(\s*\)|\.rmdir\(\s*\)|\bfs\.(?:rm|unlink|rmdir)\s*\(|\b(?:rmSync|unlinkSync|rmdirSync)\s*\(|\bFileUtils\.rm(?:_rf|_r)?\b|\b(?:unlink|rmtree)\s*\(/, N_('删除文件或目录')],
+  [/\bshutil\.rmtree\b|\bos\.(?:remove|unlink|rmdir|removedirs)\s*\(|\.unlink\(\s*\)|\.rmdir\(\s*\)|\bfs\.(?:rm|unlink|rmdir)\s*\(|\b(?:rmSync|unlinkSync|rmdirSync)\s*\(|\bFileUtils\.rm(?:_rf|_r)?\b|\b(?:unlink|rmtree)\s*\(|\bunlink\s+(?:glob\b|[<$@"'])/, N_('删除文件或目录')],
+  [/(?:sshd_config|authorized_keys|\/etc\/(?:sudoers|shadow|passwd|fstab))["']\s*,\s*(?:mode\s*=\s*)?["'][wa+]/, N_('改动登录、权限或挂载配置')],
   [/["']rm["']\s*,\s*["']-[a-zA-Z]*[rRf]/, N_('删除文件或目录')],
   [/["']systemctl["']\s*,\s*["'](?:stop|restart|disable|mask|kill|isolate|reboot|poweroff|halt)["']/, N_('停止、重启或禁用服务')],
   [/["'](?:shutdown|reboot|poweroff|halt)["']/, N_('重启或关闭机器')],

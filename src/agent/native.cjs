@@ -28,7 +28,7 @@ const own = (message, protocol, model) => message.native?.protocol === protocol 
 
 // thinking: whether this model is asked to think (adaptive, with summaries to show); keepThinking:
 // whether its earlier thinking blocks go back (false after the service said they no longer match).
-function anthropicBody({ model, messages, tools, maxOutput }, { thinking = true, keepThinking = true, outputLimit } = {}) {
+function anthropicBody({ model, messages, tools, maxOutput }, { thinking = true, keepThinking = true, outputLimit, effort = '' } = {}) {
   const system = [];
   const turns = [];
   const push = (role, blocks) => {
@@ -73,6 +73,7 @@ function anthropicBody({ model, messages, tools, maxOutput }, { thinking = true,
     stream: true,
     ...(toolList.length ? { tools: toolList } : {}),
     ...(thinking ? { thinking: { type: 'adaptive', display: 'summarized' } } : {}),
+    ...(effort ? { output_config: { effort } } : {}),
   };
 }
 const hasThinking = body => body.messages.some(turn => turn.role === 'assistant' && turn.content.some(b => b.type === 'thinking' || b.type === 'redacted_thinking'));
@@ -159,7 +160,7 @@ function anthropicAccumulator(model, onText, onReasoning = () => {}) {
 // reasoning: whether reasoning summaries and encrypted reasoning are asked for (a model without
 // reasoning refuses them). Nothing is stored on the service (store: false): the encrypted reasoning
 // travels with the conversation instead.
-function responsesBody({ model, messages, tools, maxOutput }, { reasoning = true } = {}) {
+function responsesBody({ model, messages, tools, maxOutput }, { reasoning = true, effort = '' } = {}) {
   const input = [];
   for (const m of messages) {
     if (m.role === 'system' || m.role === 'user') input.push({ role: m.role, content: nonEmpty(textOf(m.content)) });
@@ -186,7 +187,8 @@ function responsesBody({ model, messages, tools, maxOutput }, { reasoning = true
     store: false,
     ...(maxOutput ? { max_output_tokens: maxOutput } : {}),
     ...(tools?.length ? { tools: tools.map(t => ({ type: 'function', name: t.function.name, description: t.function.description || '', parameters: t.function.parameters || { type: 'object', properties: {} }, strict: false })), tool_choice: 'auto' } : {}),
-    ...(reasoning ? { reasoning: { summary: 'auto' }, include: ['reasoning.encrypted_content'] } : {}),
+    ...(reasoning || effort ? { reasoning: { ...(reasoning ? { summary: 'auto' } : {}), ...(effort ? { effort } : {}) } } : {}),
+    ...(reasoning ? { include: ['reasoning.encrypted_content'] } : {}),
   };
 }
 

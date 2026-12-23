@@ -13,6 +13,9 @@ const PRESETS = [
   { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
   { label: tr('本机 Ollama'), baseUrl: 'http://127.0.0.1:11434/v1' },
 ];
+// How hard a channel's model thinks (store.cjs EFFORTS); '' leaves it to the service.
+const EFFORTS = [['', tr('默认')], ['low', tr('低')], ['medium', tr('中')], ['high', tr('高')], ['xhigh', tr('很高')], ['max', tr('最高')]];
+const effortLabel = value => EFFORTS.find(([id]) => id === value)?.[1] || value;
 
 // http:// to anything but this computer: the key and the conversation cross the network unencrypted.
 function plainHttp(value) {
@@ -94,7 +97,7 @@ export function createSettingsPage(element, app) {
             <li class="row" aria-selected="${active}">
               <button class="row-button" type="button" data-use="${c.id}" ${active ? raw('aria-current="true"') : ''} data-tip="${active ? tr('正在使用') : tr('使用这个通道')}">
                 <span class="channel-mark" aria-hidden="true">${active ? ico('check', 'sm') : ''}</span>
-                <span class="row-main"><span class="row-title">${c.name}<span class="visually-hidden">${active ? tr('（正在使用）') : tr('（点击使用）')}</span></span><span class="row-meta mono" translate="no">${c.model} · ${hostOf(c.baseUrl)}</span></span>
+                <span class="row-main"><span class="row-title">${c.name}<span class="visually-hidden">${active ? tr('（正在使用）') : tr('（点击使用）')}</span></span><span class="row-meta mono" ><span translate="no">${c.model} · ${hostOf(c.baseUrl)}</span>${c.effort ? ' · ' + tr('思考强度：{0}', effortLabel(c.effort)) : ''}</span></span>
                 ${c.keyBroken ? html`<span class="badge badge-warning">${tr('密钥需重填')}</span>` : ''}
                 ${c.tags ? html`<span class="badge badge-outline channel-tags" data-tip="${c.tags}"><span class="truncate">${c.tags}</span></span>` : ''}
                 ${c.id === settings.fallbackId && !active ? html`<span class="badge badge-outline">${tr('备用')}</span>` : ''}
@@ -146,6 +149,14 @@ export function createSettingsPage(element, app) {
           <label class="field-label" for="m-model">${tr('模型名称')}</label>
           <input class="input mono" id="m-model" name="model" value="${channel?.model || ''}" placeholder="${tr('例如 deepseek-chat…')}" required spellcheck="false" role="combobox" aria-autocomplete="list" aria-controls="m-model-list" aria-expanded="false" aria-describedby="m-model-note">
           <p class="field-help" id="m-model-note" aria-live="polite" hidden></p>
+        </div>
+        <div class="field">
+          <span class="field-label" id="m-effort-label">${tr('思考强度')}</span>
+          <div class="chips" id="m-effort" role="radiogroup" aria-labelledby="m-effort-label" aria-describedby="m-effort-help">
+            ${EFFORTS.map(([value, label]) => html`<button class="chip" type="button" role="radio" data-effort="${value}" aria-checked="${value === (channel?.effort || '')}">${label}</button>`)}
+          </div>
+          <input type="hidden" name="effort" value="${channel?.effort || ''}">
+          <p class="field-help" id="m-effort-help">${tr('越高思考越充分，也更慢、消耗更多 tokens。默认由服务决定')}</p>
         </div>
         <div class="field">
           <label class="field-label" for="m-tags">${tr('标签')}<span class="optional">${tr('可选')}</span></label>
@@ -337,6 +348,8 @@ export function createSettingsPage(element, app) {
           </div>
         </section>
       </div>`);
+    const effort = $('#m-effort', element);
+    if (effort) selectable(effort, '[role="radio"]', 'aria-checked', chip => { $('input[name="effort"]', element).value = chip.dataset.effort; });
     const fallback = $('#s-fallback', element);
     if (fallback) selectable(fallback, '[role="radio"]', 'aria-checked', async chip => {
       const id = chip.dataset.fallback, focused = document.activeElement === chip;
@@ -354,7 +367,7 @@ export function createSettingsPage(element, app) {
     event.preventDefault();
     const data = Object.fromEntries(new FormData(event.target));
     const id = editing && editing !== 'new' ? editing : undefined;
-    const channel = { id, name: data.name.trim(), baseUrl: data.baseUrl.trim(), model: data.model.trim(), maxOutput: data.maxOutput.trim(), tags: data.tags.trim(), ...(data.apiKey ? { apiKey: data.apiKey } : {}) };
+    const channel = { id, name: data.name.trim(), baseUrl: data.baseUrl.trim(), model: data.model.trim(), maxOutput: data.maxOutput.trim(), effort: data.effort, tags: data.tags.trim(), ...(data.apiKey ? { apiKey: data.apiKey } : {}) };
     try {
       settings = await api.agentConfigure({ op: 'save', channel });
       toast(id ? tr('已保存通道') : (settings.channels.length === 1 ? tr('已保存，助手可以用了') : tr('已添加通道，点一下就能切换过去')), { tone: 'success' });
@@ -519,7 +532,8 @@ export function createSettingsPage(element, app) {
         } else toast(tr('地址没有更改，这个通道现在无法使用'), { tone: 'warning', timeout: 6000 });
         return draw();
       }
-      toast(result.toolCalling ? tr('连接正常：地址、密钥和模型可用，流式输出和工具调用都正常') : tr('地址、密钥和模型可用，但模型没有按要求调用工具，助手可能无法正常工作'), { tone: result.toolCalling ? 'success' : 'warning', timeout: 6000 });
+      if (result.toolCalling && result.effortRefused) toast(tr('连接正常，但这个模型不支持所选的思考强度，将按服务的默认强度运行'), { tone: 'warning', timeout: 6000 });
+      else toast(result.toolCalling ? tr('连接正常：地址、密钥和模型可用，流式输出和工具调用都正常') : tr('地址、密钥和模型可用，但模型没有按要求调用工具，助手可能无法正常工作'), { tone: result.toolCalling ? 'success' : 'warning', timeout: 6000 });
     } catch (error) { toast(tr('连接失败：') + message(error), { tone: 'danger' }); }
     testing = ''; draw();
   });

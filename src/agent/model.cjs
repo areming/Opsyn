@@ -269,6 +269,18 @@ function complete(given) {
 // A 400 or 422 that may be about one field of the request, said by a service that is otherwise working.
 const refusedField = error => (error.status === 400 || error.status === 422) && !error.overflow;
 
+// How hard the model thinks (a channel's effort; '' leaves it to the service). A model that refuses the
+// level is asked without it from then on, and every result says so (effortRefused): never silently.
+const noEffort = new Set();
+const effortKey = (modelKey, effort) => modelKey + '\0' + effort;
+const effortFor = (modelKey, { effort }) => (effort && !noEffort.has(effortKey(modelKey, effort)) ? effort : '');
+function refusesEffort(error, modelKey, effort) {
+  if (!effort || !refusedField(error) || !/effort/i.test(error.message)) return false;
+  noEffort.add(effortKey(modelKey, effort));
+  return true;
+}
+const sayEffort = (result, options, effort) => (options.effort && !effort ? { ...result, effortRefused: options.effort } : result);
+
 // Models that refuse to be asked to think (adaptive thinking: older Claude models, other services' Anthropic-form APIs).
 const noThinking = new Set();
 // Models whose output limit is below the one asked for, as the service said.
@@ -278,10 +290,12 @@ async function completeAnthropic(options) {
   let keepThinking = true;
   for (;;) {
     const thinking = !noThinking.has(modelKey);
-    const body = native.anthropicBody(options, { thinking, keepThinking, outputLimit: outputLimit.get(modelKey) });
+    const effort = effortFor(modelKey, options);
+    const body = native.anthropicBody(options, { thinking, keepThinking, outputLimit: outputLimit.get(modelKey), effort });
     try {
-      return await request(options, { body, accumulator: native.anthropicAccumulator(options.model, options.onText, options.onReasoning) });
+      return sayEffort(await request(options, { body, accumulator: native.anthropicAccumulator(options.model, options.onText, options.onReasoning) }), options, effort);
     } catch (error) {
+      if (refusesEffort(error, modelKey, effort)) continue;
       if (!refusedField(error)) throw error;
       const limit = /max_tokens\D{0,20}\d+\s*>\s*(\d+)/i.exec(error.message);
       // Earlier thinking that no longer matches what came before it (the history was slimmed or redacted
@@ -300,10 +314,12 @@ async function completeResponses(options) {
   const url = endpoint(options.baseUrl), modelKey = url + '\0' + options.model;
   for (;;) {
     const reasoning = !noReasoning.has(modelKey);
-    const body = native.responsesBody(options, { reasoning });
+    const effort = effortFor(modelKey, options);
+    const body = native.responsesBody(options, { reasoning, effort });
     try {
-      return await request(options, { body, accumulator: native.responsesAccumulator(options.model, options.onText, options.onReasoning) });
+      return sayEffort(await request(options, { body, accumulator: native.responsesAccumulator(options.model, options.onText, options.onReasoning) }), options, effort);
     } catch (error) {
+      if (refusesEffort(error, modelKey, effort)) continue;
       if (!refusedField(error) || !reasoning || !/reasoning|encrypted|include/i.test(error.message)) throw error;
       noReasoning.add(modelKey);
     }
@@ -316,7 +332,11 @@ async function completeChat(options) {
     const streamOptions = !noStreamOptions.has(key), limitName = newLimitName.has(modelKey) ? 'max_completion_tokens' : 'max_tokens';
     const extra = noExtraFields.has(key) ? new Set() : extraFields(options.messages);
     const sent = noExtraFields.has(key) ? { ...options, messages: withoutExtra(options.messages) } : options;
-    try { return await request(sent, { body: chatBody(sent, { streamOptions, limitName }), accumulator: accumulator(sent.onText, sent.onReasoning) }); } catch (error) {
+    const effort = effortFor(modelKey, options);
+    try {
+      return sayEffort(await request(sent, { body: chatBody(sent, { streamOptions, limitName, effort }), accumulator: accumulator(sent.onText, sent.onReasoning) }), options, effort);
+    } catch (error) {
+      if (refusesEffort(error, modelKey, effort)) continue;
       if (error.status !== 400 && error.status !== 422) throw error;
       if (extra.size && [...extra].some(name => error.message.includes(name))) noExtraFields.add(key);
       else if (streamOptions && /stream_options/i.test(error.message)) noStreamOptions.add(key);
@@ -327,12 +347,13 @@ async function completeChat(options) {
 }
 
 // maxOutput: the most tokens one reply may take; without it the service's own default applies.
-function chatBody({ model, messages, tools, maxOutput }, { streamOptions, limitName }) {
+function chatBody({ model, messages, tools, maxOutput }, { streamOptions, limitName, effort }) {
   return {
     model,
     messages,
     stream: true,
     ...(maxOutput ? { [limitName]: maxOutput } : {}),
+    ...(effort ? { reasoning_effort: effort } : {}),
     ...(streamOptions ? { stream_options: { include_usage: true } } : {}),
     ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
   };
