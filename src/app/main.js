@@ -27,6 +27,7 @@ const app = {
   navigate,
   hostLabel,
   credentials,
+  signsInAlone,
   forgetCredentials: hostIds => { for (const id of hostIds) for (const host of route(id)) sessionSecrets.delete(host.id); },
   on(type, handler) { if (!listeners.has(type)) listeners.set(type, new Set()); listeners.get(type).add(handler); },
   setPreferences,
@@ -119,6 +120,12 @@ function route(hostId) {
     current = current.jumpHostId ? hosts.find(h => h.id === current.jumpHostId) : null;
   }
   return chain;
+}
+
+// Whether credentials() would ask nothing: every password on the way is saved, or was typed since the app started.
+function signsInAlone(hostId) {
+  const hops = route(hostId);
+  return hops.length > 0 && hops.every(h => h.auth !== 'password' || h.hasPassword || sessionSecrets.has(h.id));
 }
 
 // Ask for whatever a connection route needs that is not saved: passwords or key passphrases.

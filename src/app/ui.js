@@ -294,7 +294,8 @@ export function uid(prefix = 'x') {
   return prefix + '-' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 }
 
-// Popup menu. items: { label, icon, run, danger, hint, meta, checked } | 'separator'.
+// Popup menu. items: { label, icon, run, danger, hint, meta, checked, first } | 'separator'.
+// first: has the focus when it opens (else the checked one, else the one on top).
 // Opens below the anchor element, or at the pointer when the anchor is a { x, y, focus } point
 // (right-click menus). options.match: as wide as the anchor (used as a dropdown).
 // Opens in the anchor's window: a pinned terminal's menu opens in that small window (src/app/pin.js),
@@ -342,7 +343,7 @@ export function menu(anchor, items, options = {}) {
     items[Number(button.dataset.index)].run();
   });
   setTimeout(() => { doc.addEventListener('pointerdown', outside, true); doc.addEventListener('keydown', key, true); });
-  (element.querySelector('.menu-check')?.closest('.menu-item') || element.querySelector('.menu-item'))?.focus();
+  (element.querySelector(`[data-index="${items.findIndex(item => item.first)}"]`) || element.querySelector('.menu-check')?.closest('.menu-item') || element.querySelector('.menu-item'))?.focus();
 }
 
 // Hosts sectioned by group (sections from groupHosts in host-order.mjs), as menu items or as

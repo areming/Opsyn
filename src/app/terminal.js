@@ -7,7 +7,8 @@ import { api, html, ico, render, $, $$, on, fail, menu, contextMenu, message, to
 import { groupHosts } from './host-order.mjs';
 import { SemanticHighlights } from './terminal-highlights.js';
 import { view } from './telemetry.js';
-import { keyLabel, terminalKey } from './keys.mjs';
+import { keyLabel, tabKey, terminalKey } from './keys.mjs';
+import { TRIES, leftOver, triesAfter, waitBefore } from './reconnect.mjs';
 import { createTerminalAI, trackLine, questionOf } from './terminal-ask.js';
 import { openPin } from './pin.js';
 
@@ -95,7 +96,7 @@ export function createTerminalPage(element, app) {
 
   function publish() {
     const others = (store.get().sessions || []).filter(s => s.kind !== 'terminal');
-    store.set({ sessions: [...others, ...tabs.map(t => ({ id: t.id, hostId: t.hostId, kind: 'terminal', status: t.status }))] });
+    store.set({ sessions: [...others, ...tabs.map(t => ({ id: t.id, hostId: t.hostId, kind: 'terminal', status: t.status === 'waiting' ? 'connecting' : t.status }))] });
   }
 
   const tabRow = (t, g) => html`
@@ -105,7 +106,7 @@ export function createTerminalPage(element, app) {
       ${t.pin ? html`<span class="terminal-tab-pin" role="img" aria-label="${tr('已钉到小窗')}" data-tip="${tr('已钉到小窗')}">${ico('pin', 'sm')}</span>` : ''}
       <button class="tab-close" type="button" data-close="${t.id}" aria-label="${tr('关闭 {0}', app.hostLabel(t.hostId))}" data-tip="${tr('关闭')}">${ico('close', 'sm')}</button>
     </div>`;
-  const newButton = index => html`<button class="btn btn-icon btn-sm btn-ghost terminal-new" type="button" data-new="${index}" aria-label="${tr('新建终端')}" data-tip="${tr('新建终端')}">${ico('plus', 'sm')}</button>`;
+  const newButton = index => html`<button class="btn btn-icon btn-sm btn-ghost terminal-new" type="button" data-new="${index}" aria-label="${tr('新建终端')}" data-tip="${tr('新建终端')} (${keyLabel('Ctrl Shift T')})">${ico('plus', 'sm')}</button>`;
 
   function drawTabs() {
     const split = layout > 1;
@@ -251,8 +252,58 @@ export function createTerminalPage(element, app) {
     open(hostId, null, { background: true });
   }
 
+  // The connection was lost while in use: open the shell again, by itself, a few times (reconnect.mjs).
+  // Only when nothing has to be asked, and nothing typed or run before is sent again. Enter tries at
+  // once, Ctrl+C stops it. All of it is told on one line of the terminal.
+  const note = (tab, text) => tab.term.write('\r\x1b[2K\x1b[2m' + text + '\x1b[0m');
+  function reconnect(tab) {
+    const wait = waitBefore(tab.tried);
+    if (wait === null) return stopRetrying(tab, tr('自动重连没有成功。'));
+    tab.status = 'waiting';
+    note(tab, tr('连接意外断开，{0} 秒后重连（{1}/{2}）· Enter 立即重连，Ctrl+C 停止', wait, tab.tried + 1, TRIES));
+    tab.retryTimer = setTimeout(() => connectAgain(tab), wait * 1000);
+    drawTabs(); publish();
+  }
+  async function connectAgain(tab) {
+    clearTimeout(tab.retryTimer);
+    if (!tabs.includes(tab)) return;
+    if (!app.signsInAlone(tab.hostId)) return stopRetrying(tab);   // the host was changed or deleted meanwhile
+    tab.tried++;
+    tab.again = true;
+    tab.status = 'connecting';
+    note(tab, tr('正在重连（{0}/{1}）…', tab.tried, TRIES));
+    const id = tab.id = tab.pane.dataset.pane = uid('t');
+    drawTabs(); publish();
+    let result;
+    try { result = await api.connect(id, tab.hostId, await app.credentials(tab.hostId), { cols: tab.term.cols, rows: tab.term.rows }, true); }
+    catch (error) { result = { message: message(error), retry: false }; }
+    if (!tabs.includes(tab) || tab.id !== id) return;   // closed, or stopped, while it connected
+    tab.again = false;
+    if (result === true) return opened(tab);
+    if (result.retry) reconnect(tab); else stopRetrying(tab, result.message);
+  }
+  function stopRetrying(tab, text = '') {
+    clearTimeout(tab.retryTimer);
+    if (tab.again) { api.disconnect(tab.id).catch(() => {}); tab.id = tab.pane.dataset.pane = uid('t'); }
+    tab.again = false;
+    tab.status = text ? 'failed' : 'closed';
+    note(tab, text ? `\x1b[22;31m${text}\x1b[39;2m ` + tr('按 Enter 重新连接。') : tr('连接已断开。按 Enter 重新连接。'));
+    tab.term.write('\r\n');
+    drawTabs(); publish();
+  }
+  function opened(tab) {
+    tab.status = 'ready';
+    tab.since = Date.now();
+    tab.line = '';
+    tab.nested = false;
+    drawTabs(); publish();
+    fitTab(tab);
+  }
+
   async function connect(tab, { force = false, reason = '' } = {}) {
     if (tab.dialing && !force) return;   // Enter pressed again while the password is being asked
+    clearTimeout(tab.retryTimer);
+    tab.tried = 0;
     tab.dialing = true;
     let credentials;
     try { credentials = await app.credentials(tab.hostId, { force, reason }); } finally { tab.dialing = false; }
@@ -266,11 +317,7 @@ export function createTerminalPage(element, app) {
     try {
       await api.connect(tab.id, tab.hostId, credentials, { cols: tab.term.cols, rows: tab.term.rows });
       if (!tabs.includes(tab)) return;
-      tab.status = 'ready';
-      tab.line = '';
-      tab.nested = false;
-      drawTabs(); publish();
-      fitTab(tab);
+      opened(tab);
     } catch (error) {
       if (!tabs.includes(tab)) return;   // closed while it connected
       const text = message(error);
@@ -319,7 +366,7 @@ export function createTerminalPage(element, app) {
     term.open(pane);
     const highlights = new SemanticHighlights(term, preferences.terminalHighlights !== false);
     // key: stays the same across reconnects (the id does not); names the tab's pinned window.
-    const tab = { id: uid('t'), key: uid('p'), hostId, term, fit, search, pane, highlights, status: 'connecting', line: '', background, pin: null };
+    const tab = { id: uid('t'), key: uid('p'), hostId, term, fit, search, pane, highlights, status: 'connecting', line: '', background, pin: null, tried: 0, again: false };
     // The bundled font may still be loading: re-measure once it is ready.
     fontsReady.then(() => { term.options.fontFamily = fontFamily(store.get().preferences.terminalFont); fitTab(tab); });
     tabs.push(tab);
@@ -346,10 +393,15 @@ export function createTerminalPage(element, app) {
         if (data.includes('\r')) tab.ran = true;   // a command was sent: back at the prompt, it has ended
         api.write(tab.id, data);
       }
+      else if (tab.status === 'waiting' || tab.again) {   // reconnecting by itself: other keys go nowhere
+        if (data === '\x03') stopRetrying(tab);
+        else if (data === '\r' && tab.status === 'waiting') connectAgain(tab);
+      }
       else if ((tab.status === 'closed' || tab.status === 'failed') && data === '\r') connect(tab);
     });
     term.attachCustomKeyEventHandler(event => {
       if (event.type !== 'keydown') return true;
+      if (tabKey(event)) return false;   // the page's own (below), not for the shell
       const action = terminalKey(event, { selected: term.hasSelection() });
       if (action === 'copy' || action === 'copy-clear') copySelection(tab);
       if (action === 'copy-clear') term.clearSelection();
@@ -515,6 +567,7 @@ export function createTerminalPage(element, app) {
 
   function close(tab) {
     if (!tabs.includes(tab)) return;
+    clearTimeout(tab.retryTimer);
     if (tab.pin) { const handle = tab.pin; tab.pin = null; handle.close(); }
     ai.detach(tab);
     api.disconnect(tab.id).catch(() => {});
@@ -574,11 +627,25 @@ export function createTerminalPage(element, app) {
   window.addEventListener('beforeunload', () => { for (const t of tabs) t.pin?.close(); });
   on(tabStrip, 'click', '[data-layout]', (_e, button) => setLayout(Number(button.dataset.layout)));
   on(page, 'click', '[data-tab]', (_e, tabEl) => select(byId(tabEl.dataset.tab)));
-  on(page, 'click', '[data-new]', async (_e, button) => {
+  // current: the host in view has the focus, so Enter opens another terminal on it.
+  function chooseHost(anchor, into, current = '') {
     const { hosts, preferences } = store.get();
     if (!hosts.length) return app.navigate('hosts', { add: true });
-    const into = Number(button.dataset.new) || 0;
-    menu(button, sectionItems(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => ({ label: h.name, icon: 'host', run: () => open(h.id, into) })));
+    menu(anchor, sectionItems(groupHosts(hosts, preferences.hostOrder, preferences.groupOrder), h => ({ label: h.name, icon: 'host', first: h.id === current, run: () => open(h.id, into) })));
+  }
+  on(page, 'click', '[data-new]', (_e, button) => chooseHost(button, Number(button.dataset.new) || 0));
+  // New, close and switch tabs from the keyboard, wherever the focus is on this page. Through every pane, in order.
+  document.addEventListener('keydown', event => {
+    const action = element.hidden ? '' : tabKey(event);
+    if (!action || document.querySelector('dialog[open], .menu[data-popup]')) return;
+    event.preventDefault();
+    if (action === 'new') {
+      const button = $(`[data-new="${focused}"]`, page), box = button.getBoundingClientRect(), back = active && !active.pin ? active.term : button;
+      return chooseHost({ x: box.left, y: box.bottom + 4, focus: { focus: () => back.focus() } }, focused, active?.hostId);
+    }
+    if (action === 'close') { if (active) close(active); return; }
+    const all = shown().flatMap(g => g.tabs), step = action === 'next' ? 1 : -1;
+    if (all.length > 1) select(all[(all.indexOf(active) + step + all.length) % all.length]);
   });
   // Clicking an empty pane focuses it, so the next terminal goes there.
   on(panes, 'click', '.terminal-blank', (_e, blank) => { const g = groups.find(x => x.blank === blank); if (g) { focused = groups.indexOf(g); place(); drawTabs(); } });
@@ -601,7 +668,7 @@ export function createTerminalPage(element, app) {
       ...(layout > 1 ? shown().filter(g => g !== from).map(g => ({ label: tr('移到{0}', PANE_NAMES[layout][groups.indexOf(g)]), icon: 'arrow-right', run: () => moveTab(tab, g) })) : []),
       ...(layout > 1 ? ['separator'] : []),
       pinItem(tab),
-      { label: tr('关闭'), icon: 'close', run: () => close(tab) },
+      { label: tr('关闭'), icon: 'close', hint: keyLabel('Ctrl Shift W'), run: () => close(tab) },
     ], tabEl);
   });
   // Dragging a tab: onto another pane (its strip or its terminal), or between tabs to reorder.
@@ -647,12 +714,19 @@ export function createTerminalPage(element, app) {
     const tab = byId(event.id);
     if (tab && !ai.hold(tab, decode(event.data))) { tab.term.write(decode(event.data)); if (tab.pin) outputFor(tab); }
   });
-  app.on('stage', event => byId(event.id)?.term.writeln(`\x1b[2m${event.message}\x1b[0m`));
-  app.on('fault', event => { const tab = byId(event.id); if (tab) ai.detach(tab); tab?.term.writeln(`\r\n\x1b[31m${event.message}\x1b[0m`); });
+  app.on('stage', event => { const tab = byId(event.id); if (tab && !tab.again) tab.term.writeln(`\x1b[2m${event.message}\x1b[0m`); });
+  app.on('fault', event => { const tab = byId(event.id); if (!tab || tab.again) return; ai.detach(tab); tab.term.writeln(`\r\n\x1b[31m${event.message}\x1b[0m`); });
   app.on('status', event => {
     const tab = byId(event.id);
+    if (tab?.again && event.status === 'ready') { note(tab, tr('已重新连接。')); tab.term.write('\r\n'); }   // before the shell's first words
     if (!tab || event.status !== 'closed' || tab.status !== 'ready') return;
     ai.detach(tab);
+    tab.term.write(leftOver(tab.term.buffer.active.type === 'alternate'));
+    if (!event.ended && app.signsInAlone(tab.hostId)) {
+      tab.tried = triesAfter(tab.tried, Date.now() - tab.since);
+      tab.term.write('\r\n');
+      return reconnect(tab);
+    }
     tab.status = 'closed';
     tab.term.writeln(tr('\r\n[2m连接已断开。按 Enter 重新连接。[0m'));
     drawTabs(); publish();

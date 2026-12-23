@@ -149,10 +149,12 @@ function savePreferences(input) {
 }
 
 // ---- host key verification --------------------------------------------------
-function verifier({ quiet = false } = {}) {
+// again: a terminal reopening itself (nobody asked just now): only the key already trusted, no question.
+function verifier({ quiet = false, again = false } = {}) {
   return async (host, fingerprint) => {
     const previous = store.known(host);
     if (previous === fingerprint) return true;
+    if (again) throw new Error(tr('服务器指纹和记录的不一致，没有自动重连'));
     if (previous) {
       if (!quiet) await prompts.ask({ type: 'error', message: tr('服务器指纹变了，已拒绝连接'), detail: tr('{0} · {1}:{2}\n\n原指纹：{3}\n现指纹：{4}\n\n如果确认服务器换过密钥，请到"设置 → 已知主机"删除旧记录后重新连接。', host.name, host.address, host.port, previous, fingerprint), buttons: [tr('知道了')] });
       return false;
@@ -189,7 +191,9 @@ SSHSession.observe = (hostId, ssh) => {
   }).catch(() => {});
 };
 
-async function openConnection(id, hostId, credentials, kind, size = {}) {
+// again: a terminal reopening itself after its connection was lost. A failure is then an answer
+// ({ message, retry }), retry saying whether another try may work.
+async function openConnection(id, hostId, credentials, kind, size = {}, again = false) {
   if (typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id) || connections.has(id)) throw new Error(tr('连接标识无效'));
   if (connections.size >= 24) throw new Error(tr('最多同时打开 24 个连接'));
   const route = store.route(hostId);
@@ -201,11 +205,11 @@ async function openConnection(id, hostId, credentials, kind, size = {}) {
   ssh.on('fault', message => send({ type: 'fault', id, message }));
   ssh.on('stage', message => send({ type: 'stage', id, message }));
   ssh.on('status', status => {
-    send({ type: 'status', id, status });
+    send({ type: 'status', id, status, ...(ssh.ended ? { ended: true } : {}) });
     if (status === 'closed') { connections.delete(id); edits.dropConnection(id); }
   });
   try {
-    await ssh.connectRoute(route, credentialsFor(route, credentials), verifier());
+    await ssh.connectRoute(route, credentialsFor(route, credentials), verifier({ again }));
     if (ssh.closed) throw new Error(tr('连接已取消'));
     if (kind === 'sftp') {
       const channel = await ssh.sftp();
@@ -220,6 +224,7 @@ async function openConnection(id, hostId, credentials, kind, size = {}) {
   } catch (error) {
     ssh.close();
     connections.delete(id);
+    if (again) return { message: error.message, retry: error.lost === true };
     throw error;
   }
 }
@@ -601,7 +606,7 @@ function installHandlers() {
     if (entry?.state !== 'on') throw new Error(tr('端口转发没有开启'));
     return shell.openExternal(`${[443, 8443, 9443].includes(forward.remotePort) ? 'https' : 'http'}://127.0.0.1:${entry.port}/`);
   });
-  handle('connect', (id, hostId, credentials, size) => openConnection(id, hostId, credentials, 'terminal', size));
+  handle('connect', (id, hostId, credentials, size, again) => openConnection(id, hostId, credentials, 'terminal', size, again === true));
   handle('connectFiles', (id, hostId, credentials) => openConnection(id, hostId, credentials, 'sftp'));
   handle('disconnect', id => { connections.get(id)?.close(); connections.delete(id); edits.dropConnection(id); });
   handle('resize', (id, cols, rows) => session(id).resize(cols, rows));

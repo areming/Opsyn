@@ -86,7 +86,8 @@ const SECTIONS = [
   ] },
   { icon: 'terminal', title: tr('终端'), items: [
     trHtml('{0} 查找，{1} / {2} 复制粘贴', kbd('Ctrl F'), kbd('Ctrl Shift C'), kbd('Ctrl Shift V')),
-    tr('断线后按 Enter 重连；底部状态栏是这台主机的实时负载'),
+    trHtml('{0} 新建，{1} 关闭，{2} 切换标签', kbd('Ctrl Shift T'), kbd('Ctrl Shift W'), kbd('Ctrl Tab')),
+    tr('意外断线会自动重连几次，也可以按 Enter 重连；底部状态栏是这台主机的实时负载'),
     tr('字号、字体和高亮在设置里调'),
   ] },
   { icon: 'assistant', title: tr('终端里的助手'), items: [

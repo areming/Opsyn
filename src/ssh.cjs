@@ -77,6 +77,10 @@ function hostKeyOrder(types) {
   return first.length ? [...new Set([...first, ...Object.values(HOST_KEYS).flat()])] : null;
 }
 
+// Not reached, or gone before signing in: trying again later may work. A refused sign-in, a changed
+// host key and settings that are wrong are not this.
+const unreached = error => error.lost === true || ['client-socket', 'client-timeout', 'client-dns'].includes(error.level);
+
 class SSHSession extends EventEmitter {
   constructor() {
     super(); this.client = new Client(); this.closed = false; this.connected = false; this.transferring = false; this.hops = [];
@@ -98,10 +102,10 @@ class SSHSession extends EventEmitter {
           peer.on('status', status => { if (status === 'closed' && !this.closed) { this.emit('fault', tr('跳板机 {0} 已断开', host.name)); this.close(); } });
         }
         // Remote name resolution happens on the preceding SSH server, never locally.
-        const socket = previous ? await previous.forward(host) : undefined;
+        const socket = previous ? await previous.forward(host).catch(error => { throw Object.assign(error, { lost: error.reason !== 1 }); }) : undefined;   // 1: forwarding is forbidden there
         if (this.closed) { socket?.destroy(); throw new Error(tr('连接已取消')); }
         try { await peer.connect(host, credentials[host.id] || {}, fingerprint => verifyHost(host, fingerprint), socket); }
-        catch (error) { socket?.destroy(); throw Object.assign(new Error(tr('{0}：{1}', host.name, error.message)), { hostId: host.id, denied: error.level === 'client-authentication' }); }
+        catch (error) { socket?.destroy(); throw Object.assign(new Error(tr('{0}：{1}', host.name, error.message)), { hostId: host.id, denied: error.level === 'client-authentication', lost: unreached(error) }); }
         previous = peer;
       }
       SSHSession.observe?.(route.at(-1).id, this);
@@ -155,7 +159,7 @@ class SSHSession extends EventEmitter {
       // Asking again would not help: there is nothing to type.
       const refusedKeys = error => Object.assign(new Error(tr('服务器没有接受 ssh-agent 里的密钥：请把对应的公钥加到服务器，或改用其他登录方式')), { level: error.level });
       const fail = error => { cleanup(); reject(host.auth === 'agent' && error.level === 'client-authentication' && !(refusal instanceof Error) ? refusedKeys(error) : refusal instanceof Error ? refusal : noKey && error.level === 'client-authentication' ? noKey : withNetworkHint(error)); };
-      const close = () => fail(new Error(tr('连接在认证完成前已关闭')));
+      const close = () => fail(Object.assign(new Error(tr('连接在认证完成前已关闭')), { lost: true }));
       // Small packets (a keystroke, a file request) leave at once, as OpenSSH does: ssh2 does not ask for it.
       const ready = () => { cleanup(); this.connected = true; this.client.setNoDelay(true); resolve(); };
       const cleanup = () => { client.off('error', fail); client.off('close', close); client.off('ready', ready); };
@@ -168,6 +172,8 @@ class SSHSession extends EventEmitter {
     this.stream.on('data', chunk => this.emit('data', chunk.toString('base64')));
     this.stream.stderr.on('data', chunk => this.emit('data', chunk.toString('base64')));
     this.stream.on('error', error => this.emit('fault', error.message));
+    // The shell said it ended (exit, Ctrl+D, a time limit): not a lost connection. Killed, it says no code.
+    this.stream.on('exit', code => { if (Number.isInteger(code)) this.ended = true; });
     this.stream.on('close', () => this.close());
     this.emit('status', 'ready');
   }

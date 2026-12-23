@@ -368,6 +368,7 @@ module.exports = {
   "改动网络，可能断开连接": "Changes the network and may drop the connection",
   "停止或删除虚拟机": "Stops or deletes a virtual machine",
   "思考强度无效": "Invalid thinking effort",
+  "服务器指纹和记录的不一致，没有自动重连": "The server fingerprint does not match the saved one, so it was not reconnected automatically",
   "这台电脑的 ssh-agent 没有运行：请在 Windows 的“服务”里启动 OpenSSH Authentication Agent，用 ssh-add 添加密钥后重试": "ssh-agent isn't running on this computer: start OpenSSH Authentication Agent in Windows Services, add your key with ssh-add, then try again",
   "没有找到运行中的 ssh-agent：请启动它，用 ssh-add 添加密钥后重试": "No running ssh-agent was found: start it, add your key with ssh-add, then try again",
   "ssh-agent 里还没有密钥：请先用 ssh-add 添加": "ssh-agent holds no keys yet: add one with ssh-add first",
