@@ -26,7 +26,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
-const { localAdapter, remoteAdapter, transferTree, mkdirp, scanTree, replaceRemote } = require('./sftp-ops.cjs');
+const { localAdapter, remoteAdapter, transferTree, mkdirp, scanTree, replaceRemote, keepAttributes } = require('./sftp-ops.cjs');
 const { riskOf } = require('./agent/risk.cjs');
 const { Partials, HERE } = require('./partials.cjs');
 const { readJson, writeJson } = require('./json-file.cjs');
@@ -56,9 +56,9 @@ const OVERWRITE = N_('覆盖已有文件'), DELETE = N_('删除多出的文件')
 const SKIPPED = { symlink: N_('符号链接'), other: N_('特殊文件'), unreadable: N_('文件名不是 UTF-8 编码，无法读取'), conflict: N_('目标已有同名文件') };
 const skipText = reason => (SKIPPED[reason] ? tr(SKIPPED[reason]) : reason);
 // For the Files page: what did not travel and why (not what the person chose to skip), and new names.
-const leftOut = ({ skipped = [], renamed = [] }) => ({
+const leftOut = ({ skipped = [], renamed = [], ownerChanged = [] }) => ({
   skipped: skipped.length, left: skipped.filter(s => s.reason !== 'conflict').slice(0, 20).map(s => ({ path: s.path, why: skipText(s.reason) })),
-  renamed: renamed.slice(0, 20), renamedCount: renamed.length,
+  renamed: renamed.slice(0, 20), renamedCount: renamed.length, ownerChanged: ownerChanged.slice(0, 20), ownerChangedCount: ownerChanged.length,
 });
 const statusText = state => (STATUS_TEXT[state] ? tr(STATUS_TEXT[state]) : state);
 const STOPPED = ['failed', 'cancelled', 'interrupted'];
@@ -276,6 +276,11 @@ class FileTransfers {
     if (plan.files > LIMITS.files) throw new Error(tr('一次最多 {0} 个文件，请分批', LIMITS.files));
     if (plan.bytes > LIMITS.bytes) throw new Error(tr('一次最多 20 GB，请分批'));
     const toServer = plan.kind !== 'download', fromServer = plan.kind !== 'upload';
+    // Written over by its real path only: what is backed up, judged and shown for approval is then the file that changes.
+    if (toServer && existing?.type === 'symlink') {
+      const real = await call(ends.target.sftp, 'realpath', target).catch(() => '');
+      throw new Error(tr('{0} 是符号链接{1}，不能直接覆盖：请改用它指向的实际路径', target, real && real !== target ? `（${real}）` : ''));
+    }
     if (existing) {
       const attrs = toServer ? await call(ends.target.sftp, 'lstat', target) : null;
       plan.overwrites.push({ path: target, size: existing.size, modified: existing.modified, ...(attrs ? { mode: attrs.mode & 0o7777, uid: attrs.uid, gid: attrs.gid } : {}) });
@@ -367,7 +372,7 @@ class FileTransfers {
   }
 
   // upload / copy (and their sync): back up what will be overwritten or deleted, place the files,
-  // delete the extras, restore permissions and owners, check.
+  // delete the extras, check. (Overwritten files keep their permissions and owner: sftp-ops.cjs.)
   async runToServer(record, ends, signal) {
     const { sftp } = ends.target, remote = ends.to;
     const backedUp = new Set(record.backups.map(b => b.path));
@@ -398,11 +403,6 @@ class FileTransfers {
       record.deleted.push(extra.path);
     }
     for (const directory of [...record.removeDirs].sort((a, b) => b.length - a.length)) await call(sftp, 'rmdir', directory).catch(() => {});
-    // Overwritten files keep their permissions and owner (a Windows upload would make them 644).
-    for (const original of record.overwrites) {
-      await call(sftp, 'setstat', original.path, { mode: original.mode }).catch(() => {});
-      if (Number.isInteger(original.uid)) await call(sftp, 'setstat', original.path, { uid: original.uid, gid: original.gid }).catch(() => {});
-    }
     record.verified = await this.verify(record, ends);
   }
 
@@ -428,7 +428,7 @@ class FileTransfers {
     for (const item of record.items) {
       const [targetDirectory, name] = where(item);
       const base = { ...record.progress };
-      await transferTree({
+      const result = await transferTree({
         from: ends.from, to: ends.to, source: item.source, targetDirectory, name, signal,
         conflict: 'ask',
         resolveConflict: async conflict => {
@@ -452,6 +452,7 @@ class FileTransfers {
           if (Date.now() - (this.reported.get(record.id) || 0) > 250) { this.reported.set(record.id, Date.now()); this.onUpdate(this.view(record)); }
         },
       });
+      if (result.ownerChanged.length) record.ownerChanged = [...record.ownerChanged || [], ...result.ownerChanged].slice(0, 100);
     }
   }
 
@@ -602,11 +603,10 @@ class FileTransfers {
         parts.onPartial(temporary, true);
         try {
           await pipeline(sftp.createReadStream(backup), sftp.createWriteStream(temporary, { flags: 'wx', mode: original.mode || 0o600 }));
+          await keepAttributes(sftp, temporary, original);
           await replaceRemote(sftp, temporary, target);
         } catch (error) { if (!error.lost) await call(sftp, 'unlink', temporary).then(() => parts.onPartial(temporary, false), () => {}); throw error; }
         parts.onPartial(temporary, false);
-        await call(sftp, 'setstat', target, { mode: original.mode }).catch(() => {});
-        if (Number.isInteger(original.uid)) await call(sftp, 'setstat', target, { uid: original.uid, gid: original.gid }).catch(() => {});
         await call(sftp, 'unlink', backup).catch(() => {});
         report.restored.push(target);
       }
@@ -647,6 +647,7 @@ class FileTransfers {
       ...(record.deleted.length ? { deleted: record.deleted.slice(0, 20) } : {}),
       ...(record.skipped?.length ? { skipped: record.skipped.slice(0, 20).map(s => ({ path: s.path, why: skipText(s.reason) })) } : {}),
       ...(record.renamed?.length ? { renamed: record.renamed.slice(0, 20) } : {}),
+      ...(record.ownerChanged?.length ? { owner_not_kept: record.ownerChanged.slice(0, 20) } : {}),
       ...(record.backups.length ? { backups: record.backups.length } : {}),
       ...(record.verified ? { verified: record.verified } : {}),
       ...(record.error ? { error: record.error } : {}),
@@ -770,6 +771,7 @@ function exec(ssh, command) {
       if (error) return reject(error);
       let out = '';
       const timer = setTimeout(() => { stream.close(); reject(new Error(tr('校验超时'))); }, 120000);
+      stream.setEncoding('utf8');   // a name may be cut in two between packets
       stream.on('data', chunk => { out += chunk; });
       stream.stderr.on('data', () => {});
       stream.on('close', () => { clearTimeout(timer); resolve(out); });

@@ -4,9 +4,14 @@
 const { createHash } = require('node:crypto');
 const { tr, N_ } = require('../i18n.cjs');
 const { SHELLS, INTERPRETERS, commandsOf } = require('./shell.cjs');
+const { plainPath, plainPaths } = require('./scope.cjs');
 
-// Cleaning up its own scratch files in /tmp is routine and needs no click.
-const TMP_CLEANUP = /^\s*rm\s+-[a-zA-Z]+(?:\s+\/tmp\/(?!\.\.)[^\s;&|*`$()<>]+)+\s*$/;
+// Cleaning up its own scratch files in /tmp is routine and needs no click. Only names written out in
+// plain characters: quotes, braces, backslashes and wildcards become another path in the shell
+// (/tmp/""../srv, /tmp/{x,../srv}), and a line break starts another command. Not with ".." in them either:
+// where /tmp/a/../b is depends on where /tmp/a leads.
+const TMP_CLEANUP = /^\s*rm[ \t]+-[a-zA-Z]+(?:[ \t]+\/tmp\/[\p{L}\p{N}_.\/+@%=:,-]+)+\s*$/u;
+const onlyTmp = command => TMP_CLEANUP.test(command) && command.match(/\/tmp\/\S+/g).every(path => !/\/\.\.(?:\/|$)/.test(path) && plainPath(path).startsWith('/tmp/'));
 
 // Firewall tools: looking (ufw status, iptables -S/-L, nft list, firewall-cmd --list-…) is free;
 // every other use of them, or a use we cannot classify, needs approval.
@@ -104,7 +109,7 @@ const COMMAND_RULES = [
   [/\brm\s+(?:-[a-zA-Z]*[rRf]|--recursive|--force)/, N_('删除文件或目录')],
   [/\b(?:shred|wipefs|mkfs(?:\.\w+)?|fdisk|sfdisk|parted|lvremove|vgremove|pvremove)\b/, N_('改动磁盘或文件系统')],
   [gap(/\bdd\b/g, /[|;&]/g, /\bof=/g), N_('直接写入设备或文件')],
-  [/>\s*\/dev\/(?:sd|nvme|vd|xvd|hd|mmcblk)/, N_('直接写入磁盘设备')],
+  [/>\s*["']?\/dev\/(?:sd|nvme|vd|xvd|hd|mmcblk|dm-|md\d|mapper\/|disk\/)/, N_('直接写入磁盘设备')],
   [/\b(?:shutdown|reboot|poweroff|halt)\b|\binit\s+[06]\b|systemctl\s+(?:reboot|poweroff|halt|kexec)/, N_('重启或关闭机器')],
   [worded(/\bsystemctl\s/, /\s(?:stop|restart|disable|mask|kill|isolate)\b/g), N_('停止、重启或禁用服务')],
   [/\bservice\s+\S+\s+(?:stop|restart)\b/, N_('停止或重启服务')],
@@ -139,7 +144,28 @@ const has = (args, pattern) => args.some(a => pattern.test(a));
 const flag = (args, letters) => args.slice(0, args.includes('--') ? args.indexOf('--') : undefined).some(a => new RegExp('^-[a-zA-Z]*[' + letters + ']').test(a));
 // The subcommand, past options and their values: risky if it comes before a harmless one.
 const verb = (args, risky, harmless) => { const found = args.find(a => risky.test(a) || harmless.test(a)); return !!found && risky.test(found); };
-function commandRisk({ name, args, words, bulk }) {
+// A disk or a volume: anything under /dev that is not known to be something else.
+const onDisk = path => /(?:^|:)\/dev\/(?!(?:null|zero|full|random|urandom|console|kmsg|log|tty\w*|std(?:in|out|err))$|(?:fd|pts|shm|mqueue|tcp|udp|net|input)(?:\/|$))\w/.test(path);
+// What a command writes to: its redirections, and what the usual copying programs are given.
+function writesTo(name, args, outs) {
+  const files = args.filter(a => !a.startsWith('-'));
+  if (name === 'tee') return [...outs, ...files];
+  if (/^(?:cp|mv|install|rsync|scp)$/.test(name)) return files.length > 1 ? [...outs, files.at(-1)] : outs;
+  if (name === 'curl' || name === 'wget') return [...outs, ...args.flatMap((a, i) => {
+    const attached = /^(?:-[a-zA-Z]*[oO](?=\/)|--output(?:-document)?=)(.*)$/s.exec(a);
+    return attached ? [attached[1]] : /^(?:-[a-zA-Z]*[oO]|--output(?:-document)?)$/.test(args[i - 1] || '') ? [a] : [];
+  })];
+  return outs;
+}
+// Files left empty: ": > file", "cat /dev/null > file", "cp /dev/null file". Not in the temporary folders.
+function empties(name, args, cuts) {
+  const nothing = name === ':' || name === 'true' || name === 'cat' && args.length === 1 && args[0] === '/dev/null';
+  const files = nothing ? cuts : name === 'cp' && args.length === 2 && args[0] === '/dev/null' ? [args[1]] : [];
+  return files.some(file => !/^\/(?:dev|tmp|var\/tmp)\/(?!(?:.*\/)?\.\.(?:\/|$))/.test(file));
+}
+function commandRisk({ name, args, words, bulk, outs = [], cuts = [] }) {
+  if (writesTo(name, args, outs).some(onDisk)) return N_('直接写入磁盘设备');
+  if (empties(name, args, cuts)) return DELETES;
   if (/^\/etc\/(?:rc\.d\/)?init\.d\//.test(words[0] || '')) return /^(?:stop|restart|force-stop)$/.test(args[0] || '') ? N_('停止或重启服务') : null;
   switch (name) {
     // Services.
@@ -290,25 +316,26 @@ function levelRules(level, levels = DEFAULT_LEVELS) {
 // Returns a short reason (in the interface language; the tables stay Chinese as keys) when the action needs approval, otherwise null.
 // `extra`: { level, rules } of the host, from levelRules().
 function riskOf(name, args, extra = null) {
+  // Judged as written and with its paths as the server reads them (/etc//sudoers is /etc/sudoers).
+  const commands = name === 'run' ? [...new Set([String(args.command || ''), plainPaths(args.command)])] : [];
+  const paths = [...new Set([String(args.path || ''), plainPath(args.path)])];
   if (name === 'run') {
-    const command = String(args.command || '');
-    const tmpCleanup = TMP_CLEANUP.test(command) && !/\/\.\.(?:\/|\s|$)/.test(command);
-    if (!tmpCleanup) {
+    for (const command of commands) {
+      if (onlyTmp(command)) continue;
       for (const [pattern, reason] of COMMAND_RULES) if (pattern.test(command)) return tr(reason);
       for (const unit of commandsOf(command).commands) { const reason = commandRisk(unit); if (reason) return tr(reason); }
     }
   }
   const writes = name === 'write_file' || name === 'edit_file';
   if (writes) {
-    const path = String(args.path || '');
-    for (const [pattern, reason] of SENSITIVE_FILES) if (pattern.test(path)) return tr(reason);
+    for (const [pattern, reason] of SENSITIVE_FILES) if (paths.some(path => pattern.test(path))) return tr(reason);
   }
   if (!extra?.rules?.length || !['run', 'write_file', 'edit_file', 'upload'].includes(name)) return null;
   const level = LEVELS[extra.level] || '';
   for (const rule of extra.rules.map(r => EXTRA_RULES[r]).filter(Boolean)) {
     const hit = rule.all
-      || (name === 'run' && rule.run?.some(p => p.test(String(args.command || ''))))
-      || (writes && rule.file?.some(p => p.test(String(args.path || ''))));
+      || (name === 'run' && rule.run?.some(p => commands.some(command => p.test(command))))
+      || (writes && rule.file?.some(p => paths.some(path => p.test(path))));
     if (hit) return tr('{0}（{1}主机）', tr(rule.label), tr(level));
   }
   return null;

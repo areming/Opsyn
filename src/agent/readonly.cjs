@@ -76,7 +76,7 @@ const WRITING = {
   rpm: args => args.some(a => /^--(?:pipe|define|eval|load|initdb|rebuilddb)|^-[DE]/.test(a)),
   docker: args => args.includes('config') && args.some(a => /^-[a-zA-Z]*o|^--(?:output|lock)/.test(a)),
   dnf: args => positional(args)[0] === 'history' && !/^(?:list|info)?$/.test(positional(args)[1] || ''),
-  nft: args => args.some(a => /[;\n{]/.test(a)) || args.some(a => /^-[a-zA-Z]*[fi]|^--(?:file|inter)/.test(a)),
+  nft: args => args.some(a => /[;\n{]/.test(a)) || args.some(a => /^-[a-zA-Z]*[fiID]|^--(?:file|inter|incl|def)/.test(a)),
   nc: args => args.some(a => /^-[a-zA-Z]*[ecl]|^--(?:exec|sh-exec|lua-exec|listen)/.test(a)),
   openssl: args => args.some(a => /^--?(?:sess_out|writerand|CAcreateserial|CAserial|CAkey|signkey|msgfile|keylogfile|config|engine|provider|provider-path)$/.test(a)),
   apachectl: args => args.some(a => /^(?:-k|start|stop|restart|graceful|graceful-stop)$/.test(a)),
@@ -185,12 +185,20 @@ function ipLooks(args) {
   return /^(?:|sh|sho|show|l|li|ls|lst|lis|list|get)$/.test(verb) || verb === 's' && /^(?:a|r)/.test(object);
 }
 
+// Options known to take no value. After any other one, the next word may be its value and not the
+// subcommand: systemctl -p show restart nginx restarts.
+const PLAIN = /^--(?:no-pager|quiet|system|global|all|full|plain|no-legend|recursive|no-ask-password|value|debug|json|silent|no-color|paginate|no-optional-locks|assumeyes|cacheonly)$|^-q+$/;
+const PLAIN_CTL = /^(?:--user|-[aqlr]+)$/;
+const mayTakeValue = (name, option = '') => /^-/.test(option) && !option.includes('=') && !PLAIN.test(option)
+  && !(/^(?:system|login|timedate|hostname)ctl$/.test(name) && PLAIN_CTL.test(option));
+
 function subcommandLooks(name, args) {
-  const rest = positional(args);
+  const rest = positional(args), at = args.flatMap((a, i) => (a.startsWith('-') ? [] : [i]));
+  if (at.slice(0, Object.hasOwn(NESTED, rest[0] || '') ? 2 : 1).some(i => mayTakeValue(name, args[i - 1]))) return false;
   const pattern = LOOKING[name];
   const first = rest[0] ?? (args.includes('--version') ? '--version' : args.includes('-v') ? '-v' : '');
   if (name === 'docker' || name === 'podman') {
-    if (NESTED[first]) return NESTED[first].test(rest[1] || '') && !(rest[1] === 'stats' && !args.includes('--no-stream'));
+    if (Object.hasOwn(NESTED, first)) return NESTED[first].test(rest[1] || '') && !(rest[1] === 'stats' && !args.includes('--no-stream'));
     if (first === 'stats' || first === 'events') return args.includes('--no-stream') || first === 'events' && hasFlag(args, '--until');
   }
   return pattern.test(first);
@@ -223,7 +231,7 @@ function looks(list, vars = new Set()) {
   if (Object.hasOwn(WRITING, name) && WRITING[name](args)) return false;
 
   if (ALWAYS.has(name)) return true;
-  if (LOOKING[name]) return subcommandLooks(name, args);
+  if (Object.hasOwn(LOOKING, name)) return subcommandLooks(name, args);
   switch (name) {
     case 'hostname': return positional(args).length === 0;
     case 'date': return !hasFlag(args, '-s', '--set') && !cluster(args, 's');
@@ -284,7 +292,7 @@ function segments(command) {
     if ((c === '<' || c === '>') && next === '(') return null;      // process substitution
     if (c === '>' || (c === '&' && next === '>')) {
       // Only redirections into /dev/null or onto another descriptor are allowed.
-      const rest = command.slice(i).match(/^&?>>?\s*(&\d|\/dev\/null\b)/);
+      const rest = command.slice(i).match(/^&?>>?\s*(&\d|\/dev\/null)(?=[\s;|&()<>]|$)/);
       if (!rest) return null;
       current = current.replace(/\d+$/, '');                         // the descriptor number of "2>"
       i += rest[0].length - 1;

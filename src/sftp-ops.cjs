@@ -195,6 +195,31 @@ function localAdapter(platform = process.platform) {
   };
 }
 
+// What the login could not keep of a replaced file must not open it to anyone else: a group that is not the
+// file's old one gets only what everybody had, and set-id bits go with the owner they were for.
+function modeFor(mode, { owner = true, group = true } = {}) {
+  let bits = mode & 0o7777;
+  if (!owner || !group) bits &= 0o777;
+  if (!group) bits &= 0o707 | (bits & 0o007) << 3;
+  return bits;
+}
+
+// A replaced file is a new one: give it the owner, group and permissions the old one had. False when the
+// login may not (it is not root and the file belongs to someone else). Owner first: a change of it clears
+// set-id bits. A server that refuses to change permissions keeps those the file was created with.
+async function keepAttributes(sftp, file, { uid, gid, mode }) {
+  let owner = true, group = true;
+  if (Number.isInteger(uid) && Number.isInteger(gid)) {
+    const now = await call(sftp, 'lstat', file);
+    owner = now.uid === uid; group = now.gid === gid;
+    const give = (u, g) => call(sftp, 'setstat', file, { uid: u, gid: g }).then(() => true, error => { if (error.lost) throw error; return false; });
+    if (!(owner && group) && await give(uid, gid)) owner = group = true;
+    else if (!group) group = await give(now.uid, gid);   // one's own file may go to a group one is in
+  }
+  if (Number.isInteger(mode)) await call(sftp, 'setstat', file, { mode: modeFor(mode, { owner, group }) }).catch(error => { if (error.lost) throw error; });
+  return owner && group;
+}
+
 function remoteAdapter(sftp) {
   return {
     kind: 'remote',
@@ -225,6 +250,22 @@ function remoteAdapter(sftp) {
     createWriteStream: (target, mode, start = 0) =>
       sftp.createWriteStream(target, start ? { flags: 'r+', start, highWaterMark: STREAM_CHUNK } : { flags: 'wx', mode: mode ?? 0o644, highWaterMark: STREAM_CHUNK }),
     replace: (from, to) => replaceRemote(sftp, from, to),
+    // The file an overwrite replaces: where it really is (a symlink stays, what it leads to is replaced)
+    // and what of it to keep. Null when there is no such file: nothing there, or a link that leads nowhere
+    // or to something that is no file (a masked service is a link to /dev/null) and is replaced itself.
+    async original(target) {
+      const missing = error => { if (error.code === SFTP_NO_SUCH_FILE) return null; throw error; };
+      let stats = await call(sftp, 'lstat', target).catch(missing), place = target;
+      if (stats?.isSymbolicLink()) {
+        stats = await call(sftp, 'stat', target).catch(missing);
+        if (stats?.isDirectory()) throw new Error(tr('无法用文件覆盖同名目录：{0}', target));
+        if (stats?.isFile()) place = await call(sftp, 'realpath', target);
+      }
+      return stats?.isFile() ? { path: place, mode: stats.mode & 0o7777, uid: stats.uid, gid: stats.gid } : null;
+    },
+    // While it is being written the new file is readable by no one who could not read the old one.
+    draftMode: original => modeFor(original.mode, { owner: false, group: false }) | 0o600,
+    keep: (file, original) => keepAttributes(sftp, file, original),
     // SFTP v3 RENAME (as implemented by OpenSSH) fails when the destination exists.
     renameNew: (from, to) => call(sftp, 'rename', from, to),
     unlink: target => call(sftp, 'unlink', target),
@@ -430,7 +471,8 @@ async function scanTree(adapter, root, signal, to = null) {
 //                     continue an existing partial (same partialName) from where it stopped
 //   onPartial         (partial, there) a partial that is not kept: true before it is made, false once
 //                     it is gone. Never false: it could not be removed (partials.cjs)
-// Resolves to { target, files, directories, bytes, skipped: [{ path, reason }], renamed: [{ path, name }] };
+// ownerChanged: files written over whose owner or group the login was not allowed to keep.
+// Resolves to { target, files, directories, bytes, skipped: [{ path, reason }], renamed: [{ path, name }], ownerChanged: [path] };
 // renamed: what the target cannot hold under its own name.
 // On error or abort, files already completed stay in place; partial files are removed unless
 // keepPartial says otherwise. Retrying with conflict 'skip' therefore resumes an interrupted transfer.
@@ -499,7 +541,7 @@ async function transferTree({
     running.add(task);
   };
 
-  const result = { target: null, files: 0, directories: 0, bytes: 0, skipped: [], renamed: [] };
+  const result = { target: null, files: 0, directories: 0, bytes: 0, skipped: [], renamed: [], ownerChanged: [] };
   // rel key of a created/merged directory -> { path, fresh }. Nothing can conflict
   // inside a directory this transfer just created, so its children skip the stat.
   const destinations = new Map();
@@ -577,10 +619,11 @@ async function transferTree({
       await launch(async () => {
         state.currentFile = entry.source;
         report(true);
-        const written = await copyFile({ from, to, entry, destination, overwrite, state, report, signal: jobSignal, partialName, keep: keepPartial(entry), onPartial });
+        const { written, kept } = await copyFile({ from, to, entry, destination, overwrite, state, report, signal: jobSignal, partialName, keep: keepPartial(entry), onPartial });
         await onFileDone?.(destination);
         result.files++;
         result.bytes += written;
+        if (!kept) result.ownerChanged.push(destination);
         state.filesDone++;
       });
     }
@@ -600,10 +643,13 @@ async function transferTree({
 }
 
 async function copyFile({ from, to, entry, destination, overwrite, state, report, signal, partialName, keep = false, onPartial }) {
+  // Written over: the file that is really there, and its permissions and owner.
+  const original = overwrite ? await to.original?.(destination) : null;
+  const place = original?.path ?? destination;
   // Only a partial that is kept gets the caller's stable name: a throwaway one left by a crash must
   // never collide with the next attempt.
-  const temporary = keep && partialName ? partialName(destination) : `${destination}.opsyn-${randomUUID().slice(0, 8)}.part`;
-  const mode = from.fileMode(entry) ?? undefined;
+  const temporary = keep && partialName ? partialName(place) : `${place}.opsyn-${randomUUID().slice(0, 8)}.part`;
+  const mode = original ? to.draftMode(original) : from.fileMode(entry) ?? undefined;
   // Resume: a partial file this same transfer left earlier continues where it stopped (the caller
   // checks the finished file's sha256, so a partial that does not match is caught there).
   let offset = 0;
@@ -632,11 +678,12 @@ async function copyFile({ from, to, entry, destination, overwrite, state, report
     created = true;
     await pipeline(from.createReadStream(entry.source, offset), meter, output, { signal });
     // Never clobber a destination that appeared while copying unless overwriting was chosen.
-    if (overwrite) await to.replace(temporary, destination);
+    const kept = !original || await to.keep(temporary, original);
+    if (overwrite) await to.replace(temporary, place);
     else await to.renameNew(temporary, destination);
     created = false;
     noted(false);
-    return written;
+    return { written, kept };
   } catch (error) {
     // Undo this file's contribution so totals stay meaningful.
     state.bytesDone -= written;
@@ -664,4 +711,5 @@ module.exports = {
   transferTree,
   scanTree,
   replaceRemote,
+  keepAttributes,
 };

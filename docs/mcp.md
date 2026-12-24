@@ -94,7 +94,7 @@ Opsyn 干活时智能体不用守着：对话和传输进行中的返回里带�
 | `conversation_status`、`conversation_report`、`list_conversations` | 进展（可等待；多步工作带进度清单 `progress`；`pending` 里是要你回应的批准、问题、方案、不同意见或做完后的清理）、最近一次报告（含值得取回的文件 `files`）、对话列表 |
 | `decide` | 对一步操作、方案、做完后的清理或改用兼容的模型地址做决定：`allow` 或 `deny`，附理由 |
 | `add_hosts_to_conversation`、`clean_up_leftovers`、`pause_conversation` | 做到一半把更多主机拉进来；让 Opsyn 清理留下的临时东西；暂停或取消 |
-| `upload_files`、`download_files` | 直接传文件或目录（不经过助手；上传带 `conversation_id` 就算这段对话的，传完告诉 Opsyn）；覆盖文件、写敏感位置、取凭据类文件前先返回 `needs_approval` 由它决定 |
+| `upload_files`、`download_files` | 直接传文件或目录（不经过助手；上传带 `conversation_id` 就算这段对话的，传完告诉 Opsyn）；覆盖文件、写敏感位置、取凭据类文件前先返回 `needs_approval` 由它决定；被覆盖的文件保留原来的权限和属主（登录用户无权保留时在 `owner_not_kept` 里列出），符号链接要改用它指向的实际路径 |
 | `sync_files`、`copy_between_hosts` | 同步目录，只传有变化的（可选删掉多出的，先批准）；主机之间复制，经 Opsyn 中转 |
 | `transfer_status`、`cancel_transfer`、`resume_transfer`、`undo_transfer` | 传输进度和校验（sha256）；取消；从断开处接着传；撤销写到服务器的传输（恢复被覆盖或删掉的原文件，删掉新放的；原件备份保留 30 天，每台服务器最多 1 GB） |
 

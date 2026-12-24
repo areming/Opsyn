@@ -170,9 +170,14 @@ function signInWith(methods, { password, username, onStop }) {
   };
 }
 
+// Terminal output given to the window and not shown yet: past the first the server is made to wait (its
+// program blocks on writing, as in any terminal), below the second it goes on. Without it a large output
+// buries the window and part of it is thrown away.
+const UNSHOWN_MOST = 1024 * 1024, UNSHOWN_LOW = 256 * 1024;
+
 class SSHSession extends EventEmitter {
   constructor() {
-    super(); this.client = new Client(); this.closed = false; this.connected = false; this.hops = [];
+    super(); this.unshown = 0; this.waiting = false; this.client = new Client(); this.closed = false; this.connected = false; this.hops = [];
     this.client.on('close', () => this.close());
     this.client.on('error', error => this.emit('fault', error.message));
   }
@@ -264,15 +269,27 @@ class SSHSession extends EventEmitter {
       try { client.connect(options); } catch (error) { fail(error); }
     });
   }
-  async shell(cols = 100, rows = 30) {
+  // paced: whoever shows the output says how much of it was shown (shown()).
+  async shell(cols = 100, rows = 30, { paced = false } = {}) {
     this.stream = await new Promise((resolve, reject) => this.client.shell({ term: 'xterm-256color', cols, rows }, (err, stream) => err ? reject(err) : resolve(stream)));
-    this.stream.on('data', chunk => this.emit('data', chunk.toString('base64')));
-    this.stream.stderr.on('data', chunk => this.emit('data', chunk.toString('base64')));
+    const give = chunk => {
+      this.unshown += chunk.length;
+      this.emit('data', chunk.toString('base64'));
+      if (paced && !this.waiting && this.unshown > UNSHOWN_MOST) { this.waiting = true; this.stream.pause(); this.stream.stderr.pause(); }
+    };
+    this.stream.on('data', give);
+    this.stream.stderr.on('data', give);
     this.stream.on('error', error => this.emit('fault', error.message));
     // The shell said it ended (exit, Ctrl+D, a time limit): not a lost connection. Killed, it says no code.
     this.stream.on('exit', code => { if (Number.isInteger(code)) this.ended = true; });
     this.stream.on('close', () => this.close());
     this.emit('status', 'ready');
+  }
+  shown(bytes) {
+    this.unshown = Math.max(0, this.unshown - bytes);
+    if (!this.waiting || this.unshown > UNSHOWN_LOW) return;
+    this.waiting = false;
+    this.stream.resume(); this.stream.stderr.resume();
   }
   write(data) {
     if (typeof data !== 'string' || data.length > 1024 * 1024) throw new Error(tr('终端输入过长'));

@@ -10,6 +10,7 @@ import { view } from './telemetry.js';
 import { keyLabel, tabKey, terminalKey } from './keys.mjs';
 import { TRIES, leftOver, triesAfter, waitBefore } from './reconnect.mjs';
 import { createTerminalAI, trackLine, questionOf } from './terminal-ask.js';
+import { outputFlow } from './output-flow.mjs';
 import { openPin } from './pin.js';
 
 // Terminal fonts offered in settings. JetBrains Mono ships with the app.
@@ -738,15 +739,19 @@ export function createTerminalPage(element, app) {
 
   const byId = id => tabs.find(t => t.id === id);
   const decode = data => Uint8Array.from(atob(data), c => c.charCodeAt(0));
+  const flow = outputFlow((id, bytes) => api.shown(id, bytes));
   app.on('data', event => {
-    const tab = byId(event.id);
+    const tab = byId(event.id), bytes = decode(event.data);
     if (tab) reached(tab);
-    if (tab && !ai.hold(tab, decode(event.data))) { tab.term.write(decode(event.data)); if (tab.pin) outputFor(tab); }
+    if (!tab || ai.hold(tab, bytes)) return flow.skip(event.id, bytes.length);
+    flow.write(tab.term, event.id, bytes);
+    if (tab.pin) outputFor(tab);
   });
   app.on('stage', event => { const tab = byId(event.id); if (tab && !tab.again) tab.term.writeln(`\x1b[2m${event.message}\x1b[0m`); });
   app.on('fault', event => { const tab = byId(event.id); if (!tab || tab.again) return; ai.detach(tab); tab.term.writeln(`\r\n\x1b[31m${event.message}\x1b[0m`); });
   app.on('status', event => {
     const tab = byId(event.id);
+    if (event.status === 'closed') flow.forget(event.id);
     if (tab && event.status === 'ready') reached(tab);
     if (!tab || event.status !== 'closed' || tab.status !== 'ready') return;
     ai.detach(tab);

@@ -7,6 +7,7 @@ const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const { Store } = require('./store.cjs');
+const { openHosts } = require('./start.cjs');
 const { SSHSession } = require('./ssh.cjs');
 const { AgentService } = require('./agent/service.cjs');
 const { PromptBroker } = require('./prompt-broker.cjs');
@@ -250,7 +251,7 @@ async function openConnection(id, hostId, credentials, kind, size = {}, again = 
     } else {
       const cols = Number.isInteger(size.cols) ? Math.max(2, Math.min(size.cols, 500)) : 100;
       const rows = Number.isInteger(size.rows) ? Math.max(2, Math.min(size.rows, 500)) : 30;
-      await ssh.shell(cols, rows);
+      await ssh.shell(cols, rows, { paced: true });
     }
     return true;
   } catch (error) {
@@ -715,6 +716,8 @@ function installHandlers() {
     if (!trusted(event)) return;
     try { session(id).write(data); } catch (error) { send({ type: 'fault', id, message: error.message }); }
   });
+  // How much of a terminal's output the page has shown: the rest waits on the server (ssh.cjs).
+  ipcMain.on('opsyn:shown', (event, id, bytes) => { if (trusted(event) && Number.isInteger(bytes) && bytes > 0) connections.get(id)?.shown(bytes); });
   handle('listRemote', (id, directory) => session(id).list(directory));
   handle('mkdirRemote', (id, directory) => session(id).mkdirp(directory));
   handle('createRemote', (id, target) => session(id).createFile(target));
@@ -969,6 +972,8 @@ function createWindow() {
   window.webContents.on('did-create-window', (child, { frameName }) => { if (isPinName(frameName)) keepPinned(child, frameName); });
   window.webContents.on('will-navigate', event => event.preventDefault());
   window.once('ready-to-show', () => window.show());
+  // A page loaded anew knows nothing of what the one before it still had to show.
+  window.webContents.on('did-finish-load', () => { for (const ssh of connections.values()) ssh.shown(Infinity); });
   for (const event of ['focus', 'blur', 'show', 'hide', 'minimize', 'restore']) window.on(event, activityChanged);
   for (const event of ['show', 'restore']) window.on(event, () => monitor.wake());
   // Closing the window keeps Opsyn (and its terminals) running in the tray, like most desktop
@@ -1115,7 +1120,7 @@ function setPinMode(child, pin, mode) {
 }
 
 // ---- tray (Windows / Linux) -------------------------------------------------------------
-let tray = null, quitting = false;
+let tray = null, quitting = false, started = false;
 function showWindow() {
   if (!window || window.isDestroyed()) return createWindow();
   if (window.isMinimized()) window.restore();
@@ -1233,7 +1238,7 @@ function createTray() {
   else tray.setContextMenu(trayMenu());
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   forgetExtension();   // left by a start that did not end properly
   fs.mkdirSync(dataPath, { recursive: true });
   migration = migrate(dataPath);
@@ -1246,7 +1251,8 @@ app.whenReady().then(() => {
   // One language for this run: the window, dialogs, the assistant's own text and MCP all use it.
   windowLanguage = uiLanguage();
   setLanguage(windowLanguage);
-  store = new Store(dataPath, safeStorage);
+  store = await openHosts({ open: () => new Store(dataPath, safeStorage), file: path.join(dataPath, 'hosts.json'), dialog, shell });
+  if (!store) return app.exit(0);
   prompts = new PromptBroker(send);
   agent = new AgentService({
     directory: dataPath,
@@ -1309,12 +1315,18 @@ app.whenReady().then(() => {
   createWindow();
   createTray();
   scheduleUpdateChecks();
+  started = true;
+}).catch(error => {
+  // Never a process without a window that says nothing.
+  console.error(error);
+  dialog.showErrorBox(tr('Opsyn 无法启动'), String(error?.message || error));
+  app.exit(1);
 });
 
 // One Opsyn per data directory: launching it again brings the running window back.
 if (!app.requestSingleInstanceLock()) app.exit(0);
 app.on('activate', () => { if (window) showWindow(); });   // macOS: the Dock icon
-app.on('second-instance', () => { if (app.isReady()) showWindow(); });
+app.on('second-instance', () => { if (started) showWindow(); });
 
 // The Claude Desktop extension made for this computer: it holds the MCP token, so it does not stay.
 const claudeDir = () => path.join(app.getPath('userData'), 'claude-desktop');

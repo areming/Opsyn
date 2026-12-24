@@ -60,7 +60,7 @@ function modelFirst(ctx, panel, next) {
           page.index = 0;
           page.message = { code: codes.hint, text: t('正在测试 {0}…', channel.name) };
           panel.draw();
-          page.message = await model.check(ctx, channel);
+          page.message = await model.check(ctx, channel, fn => panel.ask(fn));
           if (page.message.code === codes.success) await go();
         },
       },

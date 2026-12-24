@@ -18,6 +18,7 @@ const methods = [
 const api = Object.fromEntries(methods.map(name => [name, (...args) => ipcRenderer.invoke('opsyn:' + name, ...args)]));
 api.lang = ipcRenderer.sendSync('opsyn:lang');   // 'zh' | 'en', fixed for this window
 api.write = (id, data) => ipcRenderer.send('opsyn:write', id, data);
+api.shown = (id, bytes) => ipcRenderer.send('opsyn:shown', id, bytes);
 api.pathForFile = file => webUtils.getPathForFile(file);
 api.onEvent = callback => {
   const handler = (_event, message) => callback(message);

@@ -31,7 +31,13 @@ const size = message => JSON.stringify(message).length;
 const scaleOf = task => task.contextFit?.scale || 1;
 
 // Messages the kernel adds with role "user" (reminders, observations, replays) start like this.
-const KERNEL_PREFIXES = ['[', '继续完成任务', '已按用户允许执行', '执行前核实现场'];
+// Written out in full, in both languages: a person's own message may well start with a bracket
+// ("[ERROR] …", a JSON list), and what they said must survive compacting.
+const KERNEL_PREFIXES = [
+  '[系统提醒，非用户消息]', '[System reminder, not from the user]',
+  '[系统在继续前查看了现场，非用户消息]', '[The system checked the servers before continuing; not from the user]',
+  '[Opsyn] ', '继续完成任务', '已按用户允许执行', '执行前核实现场',
+];
 function isUserAuthored(message) {
   return message?.role === 'user' && typeof message.content === 'string' && !KERNEL_PREFIXES.some(p => message.content.startsWith(p));
 }

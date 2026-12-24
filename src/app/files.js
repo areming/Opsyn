@@ -199,6 +199,7 @@ export function createFilesPage(element, app) {
     return [
       t.left?.length ? tr('没有传输：{0}', few(t.left, s => tr('{0}（{1}）', name(s.path), s.why), t.left.length)) : '',
       t.renamed?.length ? tr('这台电脑不支持原文件名，已改名：{0}', few(t.renamed, r => `${name(r.path)} → ${r.name}`, t.renamedCount)) : '',
+      t.ownerChanged?.length ? tr('登录用户无权保留原来的属主或属组：{0}', few(t.ownerChanged, name, t.ownerChangedCount)) : '',
     ].filter(Boolean);
   }
 
@@ -802,7 +803,7 @@ export function createFilesPage(element, app) {
     const entry = { ...(transfers.get(event.transferId) || {}), ...event };
     transfers.set(event.transferId, entry);
     if (event.state === 'conflict') resolveConflict(event);
-    if (event.state === 'done' && !event.left?.length && !event.renamedCount) setTimeout(() => { if (transfers.get(event.transferId)?.state === 'done') { transfers.delete(event.transferId); if (!element.hidden) draw(); } }, 6000);
+    if (event.state === 'done' && !event.left?.length && !event.renamedCount && !event.ownerChangedCount) setTimeout(() => { if (transfers.get(event.transferId)?.state === 'done') { transfers.delete(event.transferId); if (!element.hidden) draw(); } }, 6000);
     if (!element.hidden) draw();
   });
   // Files another agent moves on this host (MCP): same queue, marked with who asked.
@@ -811,7 +812,7 @@ export function createFilesPage(element, app) {
     const before = transfers.get(event.transferId)?.state;
     transfers.set(event.transferId, { ...(transfers.get(event.transferId) || {}), ...event });
     if (event.direction === 'upload' && event.state === 'done' && before !== 'done' && current.status === 'ready') list(current.path);   // show what arrived
-    if (event.state === 'done' && !event.left?.length && !event.renamedCount) setTimeout(() => { if (transfers.get(event.transferId)?.state === 'done') { transfers.delete(event.transferId); if (!element.hidden) draw(); } }, 6000);
+    if (event.state === 'done' && !event.left?.length && !event.renamedCount && !event.ownerChangedCount) setTimeout(() => { if (transfers.get(event.transferId)?.state === 'done') { transfers.delete(event.transferId); if (!element.hidden) draw(); } }, 6000);
     if (!element.hidden) draw();
   });
   app.on('status', event => {

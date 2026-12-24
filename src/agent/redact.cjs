@@ -21,8 +21,13 @@ const hide = value => {
 };
 const hidden = value => value.includes('[已隐藏');
 
+// A private key: up to its END line, or, when the output was cut before it (head, a size limit), as far as
+// the lines still look like a key (also after line numbers, or as \n inside a string); what follows stays.
+const KEY_LINE = String.raw`(?:\s|\\[rn])+(?:\d{1,6}[:\t |-][ \t]*|[>|-][ \t]*)?(?:(?:Proc-Type|DEK-Info): [^\r\n\\]*|[A-Za-z0-9+/]{16,}={0,2}|[A-Za-z0-9+/]+={0,2}$)`;
+const PRIVATE_KEY = new RegExp(`-----BEGIN [^-]*PRIVATE KEY-----(?:[\\s\\S]*?-----END [^-]*PRIVATE KEY-----|(?:${KEY_LINE})*)`, 'g');
+
 const PATTERNS = [
-  [/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?-----END [^-]*PRIVATE KEY-----/g, '[已隐藏私钥]'],
+  [PRIVATE_KEY, '[已隐藏私钥]'],
   [/\b(Bearer\s+)[\w.+/=-]{8,}/gi, '$1[已隐藏]'],
   [/(Authorization\\?["']?[\s:=,]{1,5}\\?["']?(?:Basic|Token|ApiKey)\s+)[^\s"'\\,]+/gi, '$1[已隐藏]'],
   [/\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{20,})/g, '[已隐藏令牌]'],

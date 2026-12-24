@@ -20,25 +20,26 @@ const base = word => String(word || '').replace(/^.*\//, '');
 const ANSI = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', e: '\x1b', f: '\f', v: '\v', '\\': '\\', "'": "'", '"': '"', '?': '?' };
 
 // ---- one pass over the text --------------------------------------------------------------------
-// [{ after, words, stdin, outs, here: [{ content }], subs: [commands], procsub }]
+// [{ after, words, stdin, outs, cuts, here: [{ content }], subs: [commands], procsub }]
 //   after   the operator before it ('' for the first)       words   quotes removed, redirections left out
 //   stdin   the file of "< file"                            outs    the files of "> file"
+//   cuts    those of them emptied first (not ">>")
 //   here    heredocs it reads                               subs    substitutions in its words, parsed
 function parse(source, level = 0) {
   const text = String(source || '');
   let i = 0, lines = null;
 
   function list(close, nesting) {
-    if (nesting > MAX_NESTING) { i = text.length; return [{ after: '', words: [], stdin: '', outs: [], here: [], subs: [], procsub: false, tooDeep: true }]; }
+    if (nesting > MAX_NESTING) { i = text.length; return [{ after: '', words: [], stdin: '', outs: [], cuts: [], here: [], subs: [], procsub: false, tooDeep: true }]; }
     const out = [], pending = [];
     let depth = 0, word = null, quoted = false, redirect = '';
-    const fresh = after => ({ after, words: [], stdin: '', outs: [], here: [], subs: [], procsub: false });
+    const fresh = after => ({ after, words: [], stdin: '', outs: [], cuts: [], here: [], subs: [], procsub: false });
     let cmd = fresh('');
     const add = piece => { word = (word ?? '') + piece; };
     const endWord = () => {
       if (word === null) return;
       if (redirect === '<') cmd.stdin = word;
-      else if (redirect === '>') cmd.outs.push(word);
+      else if (redirect) { cmd.outs.push(word); if (redirect === '>') cmd.cuts.push(word); }
       else cmd.words.push(word);
       word = null; quoted = false; redirect = '';
     };
@@ -122,7 +123,7 @@ function parse(source, level = 0) {
           continue;
         }
         if (op.endsWith('&')) { const m = /^\s*(?:\d+-?|-)(?=[\s;|&()<>]|$)/.exec(text.slice(i, i + 12)); if (m) { i += m[0].length; continue; } }
-        redirect = op[0] === '<' ? '<' : '>';
+        redirect = op[0] === '<' ? '<' : op.endsWith('>>') ? '>>' : '>';
         continue;
       }
       if (c === '\n') {
@@ -294,10 +295,11 @@ function interpreterCall(name, args) {
 
 // ---- every command that will run ---------------------------------------------------------------
 // The commands of a text and the ones inside them, in order:
-// [{ after, words, name, args, call, stdin, procsub, cwd, bulk, elsewhere, program, tooDeep, rewrites }]
+// [{ after, words, name, args, call, stdin, outs, cuts, procsub, cwd, bulk, elsewhere, program, tooDeep, rewrites }]
 //   call       how a shell or interpreter was called     bulk       run once per item (xargs, find -exec)
 //   cwd        '' the login's home; null not known       elsewhere  runs in a container or on another host
 //   program    heredoc text an interpreter reads         rewrites   files written earlier in the same text
+// A redirection with no program ("> file", which empties it) is given as the ":" it amounts to.
 function commandsOf(source) {
   const { posix } = require('node:path');
   let inner = 0;
@@ -334,10 +336,12 @@ function commandsOf(source) {
           inside(list, { elsewhere: ctx.elsewhere, ...more });
         };
         const before = written.size;
-        const unit = { after: ctx.after, bulk: ctx.bulk, elsewhere: ctx.elsewhere, words: w, name, args, stdin: cmd.stdin, procsub: cmd.procsub, cwd: at, rewrites: { has: file => (written.get(file) ?? Infinity) < before } };
+        const unit = { after: ctx.after, bulk: ctx.bulk, elsewhere: ctx.elsewhere, words: w, name, args, stdin: cmd.stdin, outs: cmd.outs, cuts: cmd.cuts, procsub: cmd.procsub, cwd: at, rewrites: { has: file => (written.get(file) ?? Infinity) < before } };
         if (SHELLS.test(name)) unit.call = shellCall(args);
         else if (INTERPRETERS.test(name)) unit.call = interpreterCall(name, args);
         if (w.length) out.push(unit);
+        // Not the output of a group (… ) > file, { …; } > file, nor of all that follows (exec > file), nor <tag>text.
+        else if (cmd.cuts.length && cmd.after !== ')' && !cmd.stdin && !cmd.words.some(word => word === '}' || word === 'exec')) out.push({ ...unit, words: [':'], name: ':' });
 
         if ((name === 'cd' || name === 'pushd') && !ctx.elsewhere) {
           const to = home(args[0] && args[0] !== '--' ? args[0] : args[1] || '~');

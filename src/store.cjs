@@ -1,5 +1,6 @@
 const { tr } = require('./i18n.cjs');
-const atomicFile=require('./atomic-file.cjs');
+const atomicFile = require('./atomic-file.cjs');
+const { readText } = require('./json-file.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
@@ -31,21 +32,21 @@ class Store {
     this.file = path.join(directory, 'hosts.json');
     this.vault = vault;
     this.data = { version: 1, hosts: [], knownHosts: {} };
-    if (fs.existsSync(this.file)) {
-      const data = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      if (data.version !== 1 || !Array.isArray(data.hosts) || typeof data.knownHosts !== 'object' || !data.knownHosts) {
-        throw new Error(tr('主机数据格式不正确，请先备份 hosts.json'));
-      }
-      this.data = data;
+    // It holds the saved passwords and the confirmed fingerprints: never replaced by an empty list on the
+    // quiet. The error's code says why it cannot be used, and start.cjs asks the person.
+    let text;
+    try { text = readText(this.file); } catch (error) { throw Object.assign(new Error(error.message), { code: 'UNREADABLE' }); }
+    if (text === null) return;
+    let data;
+    try { data = JSON.parse(text); } catch {}
+    if (data?.version !== 1 || !Array.isArray(data.hosts) || typeof data.knownHosts !== 'object' || !data.knownHosts) {
+      throw Object.assign(new Error(tr('主机数据格式不正确，请先备份 hosts.json')), { code: 'DAMAGED' });
     }
+    this.data = data;
   }
   commit(next) {
-    const temporary = this.file + '.' + randomUUID() + '.tmp';
-    try {
-      fs.writeFileSync(temporary, JSON.stringify(next, null, 2), { mode: 0o600 });
-      atomicFile.renameSync(temporary, this.file);
-      this.data = next;
-    } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
+    atomicFile.writeSync(this.file, JSON.stringify(next, null, 2));
+    this.data = next;
   }
   list() { return this.data.hosts.map(({ encryptedPassword, ...host }) => ({ ...host, hasPassword: !!encryptedPassword })); }
   get(id) {

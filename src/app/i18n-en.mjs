@@ -953,6 +953,7 @@ export default {
   " 等 {0} 个": " and others, {0} in all",
   "没有传输：{0}": "Not transferred: {0}",
   "{0}（{1}）": "{0} ({1})",
+  "登录用户无权保留原来的属主或属组：{0}": "The login may not keep the original owner or group: {0}",
   "这台电脑不支持原文件名，已改名：{0}": "Renamed, since this computer can't hold the original names: {0}",
   "用你的手机扫码，在打开的 Telegram 聊天里点“开始”。之后这个机器人只听你的账号，其他人发消息不会得到回应。": "Scan with your phone, then tap Start in the Telegram chat that opens. From then on the bot listens to your account only; nobody else gets an answer.",
   "不在电脑前时，用 Telegram 给助手布置任务、看汇报、批准有风险的步骤": "Away from the computer, give the assistant work, read its reports and approve risky steps in Telegram",

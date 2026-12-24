@@ -5,6 +5,8 @@
 // usual writing commands — and are a net for the common case, not a sandbox: the risk gate and
 // the guard stay as they are.
 
+const { posix } = require('node:path');
+
 // Commands that change the paths they are given. last: only the final path is written (the
 // others are read); all: every path is changed (mv also removes its sources).
 const WRITERS = {
@@ -15,6 +17,15 @@ const WRITERS = {
 // Where a writing segment ends: a new command, a pipe, a subshell, a line break.
 const SEGMENTS = /;|&&|\|\||\||\n|\$\(|`|\(|\)/;
 const ABSOLUTE = /^['"]?(\/[^\s'";&|<>()`]*)['"]?$/;
+
+// A path as the server will read it: /etc//x, /etc/./x and /srv/../etc/x are all /etc/x. Everything that
+// judges a path by its text must judge this form of it.
+function plainPath(value) {
+  const path = String(value || '').trim();
+  return path ? posix.normalize(path).replace(/(?<=.)\/+$/, '') : '';
+}
+// The same for every absolute path written out in a command (not the // of a URL).
+const plainPaths = command => String(command || '').replace(/(?<![\w:/.~*?\])}-])\/[^\s'";&|<>()`]*/g, path => (/\/\.{0,2}\//.test(path) || /\/\.\.?$/.test(path) ? posix.normalize(path) : path));
 
 function words(segment) {
   return segment.trim().split(/\s+/).filter(Boolean);
@@ -27,9 +38,8 @@ function writeTargets(command) {
   const add = raw => {
     const m = ABSOLUTE.exec(raw);
     if (!m) return;
-    let target = m[1];
+    let target = plainPath(m[1]);   // before a glob is cut off: /srv/*/../../etc is /etc
     if (/[*?[]/.test(target)) target = target.slice(0, target.search(/[*?[]/)).replace(/\/[^/]*$/, '') || '/';
-    target = target.replace(/\/+$/, '') || '/';
     if (target === '/dev' || target.startsWith('/dev/')) return;
     out.add(target);
   };
@@ -55,9 +65,8 @@ function writeTargets(command) {
   return [...out];
 }
 
-function normal(path) { return String(path || '').trim().replace(/\/+$/, '') || '/'; }
 function covers(prefix, path) {
-  const p = normal(prefix), t = normal(path);
+  const p = plainPath(prefix) || '/', t = plainPath(path) || '/';
   return p === '/' ? false : t === p || t.startsWith(p + '/');   // "/" is not a scope
 }
 
@@ -78,4 +87,4 @@ function inventedEmails(command, said) {
 // How many failures since the requester last spoke before the assistant must stop and report.
 const STUCK_AFTER = { standard: 4, careful: 3, strict: 2 };
 
-module.exports = { writeTargets, outside, covers, inventedEmails, STUCK_AFTER };
+module.exports = { plainPath, plainPaths, writeTargets, outside, covers, inventedEmails, STUCK_AFTER };
